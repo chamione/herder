@@ -75,7 +75,7 @@ struct MachineAttentionTests {
         let mine = Account(accountId: "claude-main", provider: "claude", label: "Main", configDir: nil,
                            email: "ada@example.com", usage: [], providedByHub: "vault-ada")
         let proxy = Account(accountId: "vault", provider: "claude", label: "Vault", configDir: "~/.herder/accounts/vault",
-                            email: nil, usage: [], endpoint: "http://172.20.40.200:8317", providedByHub: "vault-ada")
+                            email: nil, usage: [], endpoint: "http://172.20.40.200:8317", providedByHub: "hub-claude")
         let codex = Account(accountId: "codex-main", provider: "codex", label: "ChatGPT", configDir: nil, email: nil, usage: [])
         let devbox = machine("a", name: "trash-can-01", sessions: [], accounts: [mine, codex, proxy])
         let attention = MachineAttention(machine: devbox, versions: ProviderVersions(machines: [devbox]))
@@ -86,6 +86,8 @@ struct MachineAttentionTests {
                     == "trash-can-01 has 1 account your hub already provides")
         // The word Vault is never shown: the hub's proxy is the Hub proxy.
         #expect(attention.providedNames == "ada@example.com, Hub proxy")
+        // The confirmation says the proxy is replaced by Hub.
+        #expect(attention.replacedByHub == ["Hub proxy is replaced by Hub, the same proxy with nothing to set up."])
         #expect(!attention.isEmpty)
     }
 

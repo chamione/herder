@@ -91,8 +91,8 @@ pub fn default_provider(machine: &Machine, project_id: Option<&ProjectId>) -> Op
 }
 
 /// The account a new session runs on, so nobody has to pick one: the project's default
-/// account when it fits the provider, else, as the machine itself picks, one of the hub's
-/// logins before the machine's own accounts, a fallback-only one only once every other is
+/// account when it fits the provider, else, as the machine itself picks, Hub, then one of the
+/// hub's logins, before the machine's own accounts, a fallback-only one only once every other is
 /// used up, and of those the one with the most room left.
 pub fn default_account<'a>(
     machine: &'a Machine,
@@ -124,9 +124,20 @@ pub fn default_account<'a>(
         .filter(|a| busiest(a) < 100.0)
         .collect();
     let pool = if open.is_empty() { candidates } else { open };
+    // Hub, then the hub's logins, then the machine's own.
+    let rank = |a: &Account| {
+        let from = if a.hub_proxy {
+            0
+        } else if a.hub_login.is_some() {
+            1
+        } else {
+            2
+        };
+        (from, a.fallback)
+    };
     pool.into_iter().min_by(|a, b| {
-        (a.hub_login.is_none(), a.fallback)
-            .cmp(&(b.hub_login.is_none(), b.fallback))
+        rank(a)
+            .cmp(&rank(b))
             .then(busiest(a).total_cmp(&busiest(b)))
     })
 }
@@ -161,6 +172,10 @@ fn on_api_key(account: &Account) -> bool {
 /// What an account's row says: its email, else its label; "API key" after one on an API
 /// server's key.
 pub fn account_title(account: &Account) -> String {
+    // A session on Hub runs on whichever login the proxy picks, which the machine cannot tell.
+    if account.hub_proxy {
+        return "Hub".to_owned();
+    }
     let name = account
         .email
         .clone()
@@ -171,6 +186,50 @@ pub fn account_title(account: &Account) -> String {
     } else {
         name
     }
+}
+
+/// One provider's rows of the account menu: Hub first when the machine has it, then the
+/// machine's own, with the hub's logins apart, under "Use a specific account", to pin one;
+/// without Hub, every row is a top one.
+pub struct AccountGroup<'a> {
+    pub provider: &'a Provider,
+    pub top: Vec<&'a Account>,
+    pub logins: Vec<&'a Account>,
+}
+
+/// `rows`, as [`account_rows`] orders them, in a group per provider.
+pub fn account_groups<'a>(rows: &[&'a Account]) -> Vec<AccountGroup<'a>> {
+    let mut groups: Vec<AccountGroup<'a>> = Vec::new();
+    for row in rows {
+        match groups.iter_mut().find(|g| *g.provider == row.provider) {
+            Some(group) => group.top.push(row),
+            None => groups.push(AccountGroup {
+                provider: &row.provider,
+                top: vec![row],
+                logins: Vec::new(),
+            }),
+        }
+    }
+    for group in &mut groups {
+        if group.top.iter().any(|a| a.hub_proxy) {
+            let (logins, mut top): (Vec<&Account>, Vec<&Account>) =
+                group.top.iter().partition(|a| a.hub_login.is_some());
+            top.sort_by_key(|a| !a.hub_proxy);
+            group.top = top;
+            group.logins = logins;
+        }
+    }
+    groups
+}
+
+/// Under Hub: "3 accounts · picks one with room".
+pub fn hub_subtitle(logins: usize) -> String {
+    let accounts = if logins == 1 {
+        "1 account".to_owned()
+    } else {
+        format!("{logins} accounts")
+    };
+    format!("{accounts} · picks one with room")
 }
 
 /// A machine's accounts as the menu lists them, one per login, grouped by provider in the
@@ -708,23 +767,43 @@ impl DraftPage {
             machine.map(|m| m.accounts.as_slice()).unwrap_or_default(),
             account.map(|a| &a.account_id),
         );
-        let mut rotates = false;
-        for (i, row) in rows.iter().enumerate() {
-            if i > 0 && rows[i - 1].provider == row.provider {
-                rotates = true;
-                continue;
-            }
+        let groups = account_groups(&rows);
+        // Hub's logins are the proxy's to rotate, not the menu's.
+        let rotates = groups.iter().any(|g| g.top.len() > 1);
+        let item = |a: &Account| {
+            let title = if a.hub_proxy {
+                format!(
+                    "Hub · {}",
+                    hub_subtitle(
+                        rows.iter()
+                            .filter(|r| r.hub_login.is_some() && r.provider == a.provider)
+                            .count()
+                    )
+                )
+            } else {
+                account_title(a)
+            };
+            gio::MenuItem::new(
+                Some(&title),
+                Some(&gio::Action::print_detailed_name(
+                    "draft.account",
+                    Some(&a.account_id.as_str().to_variant()),
+                )),
+            )
+        };
+        for group in &groups {
             let section = gio::Menu::new();
-            for a in rows[i..].iter().take_while(|a| a.provider == row.provider) {
-                section.append(
-                    Some(&account_title(a)),
-                    Some(&gio::Action::print_detailed_name(
-                        "draft.account",
-                        Some(&a.account_id.as_str().to_variant()),
-                    )),
-                );
+            for a in &group.top {
+                section.append_item(&item(a));
             }
-            menu.append_section(Some(&provider_name(&row.provider)), &section);
+            if !group.logins.is_empty() {
+                let logins = gio::Menu::new();
+                for a in &group.logins {
+                    logins.append_item(&item(a));
+                }
+                section.append_submenu(Some("Use a specific account"), &logins);
+            }
+            menu.append_section(Some(&provider_name(group.provider)), &section);
         }
         if rotates {
             let caption = gio::Menu::new();
@@ -1030,6 +1109,42 @@ mod tests {
         assert_eq!(picked(Provider::Claude).as_deref(), Some("vault-work"));
         // The hub has no Codex login: the machine's own.
         assert_eq!(picked(Provider::Codex).as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn hub_comes_first_with_the_hubs_logins_apart() {
+        let mut machine = crate::lists::tests::machine("h1", "box", Vec::new());
+        let mut login = account("vault-work", "claude", 10.0, false);
+        login.hub_login = Some("claude-ada@example.com.json".to_owned());
+        let mut hub = account("hub-claude", "claude", 0.0, false);
+        hub.usage.clear();
+        hub.hub_proxy = true;
+        hub.endpoint = Some("http://127.0.0.1:1/_".to_owned());
+        machine.accounts = vec![
+            account("claude-main", "claude", 5.0, false),
+            login,
+            hub,
+            account("codex", "codex", 10.0, false),
+        ];
+        // A new session starts on Hub, which picks a login with room itself.
+        let picked = default_account(&machine, None, Some(&Provider::Claude));
+        assert_eq!(picked.map(|a| a.account_id.as_str()), Some("hub-claude"));
+        assert_eq!(picked.map(account_title).as_deref(), Some("Hub"));
+        let rows = account_rows(&machine.accounts, None);
+        let groups = account_groups(&rows);
+        let ids = |accounts: &[&Account]| {
+            accounts
+                .iter()
+                .map(|a| a.account_id.as_str().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&groups[0].top), ["hub-claude", "claude-main"]);
+        assert_eq!(ids(&groups[0].logins), ["vault-work"]);
+        // Without Hub, as for Codex, every row is a top one.
+        assert_eq!(ids(&groups[1].top), ["codex"]);
+        assert!(groups[1].logins.is_empty());
+        assert_eq!(hub_subtitle(3), "3 accounts · picks one with room");
+        assert_eq!(hub_subtitle(1), "1 account · picks one with room");
     }
 
     #[test]

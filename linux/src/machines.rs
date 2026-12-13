@@ -228,10 +228,12 @@ impl Machines {
             }
             card.append(&hosts);
         }
-        if !machine.accounts.is_empty() {
+        // Hub is the hub's logins, listed one by one: nothing to show or remove of its own.
+        let listed: Vec<&Account> = machine.accounts.iter().filter(|a| !a.hub_proxy).collect();
+        if !listed.is_empty() {
             let accounts = design::group("Accounts", None);
             let owner = machine.role == Some(Role::Owner);
-            for account in &machine.accounts {
+            for account in listed {
                 accounts.add(&self.account_row(machine, account, owner));
             }
             card.append(&accounts);

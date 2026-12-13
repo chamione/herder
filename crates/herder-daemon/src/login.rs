@@ -995,9 +995,24 @@ mod tests {
         assert!(refused.message.contains("hub's Logins page"), "{refused:?}");
         assert!(f.sessions.account(&id).is_some());
         assert!(!std::fs::exists(f.home.path().join("daemon.toml")).unwrap());
+        // Hub comes with the login: the proxy itself, unpinned, on the hub's key.
+        let hub = AccountId::new("hub-claude");
+        let account = f.sessions.account(&hub).unwrap();
+        assert_eq!(account.label, "Hub");
+        assert!(!account.fallback);
+        assert_eq!(account.endpoint.unwrap().url, proxy.unpinned_url());
+        let listed = f.sessions.accounts();
+        let listed = listed.iter().find(|a| a.account_id == hub).unwrap();
+        assert!(listed.hub_proxy && listed.hub_login.is_none());
+        assert_eq!(
+            listed.key_secret.as_ref().unwrap().to_string(),
+            "CLIPROXYAPI_KEY"
+        );
+        assert!(f.logins.remove(&hub).await.is_err());
 
         f.sessions.set_hub_logins(&[], &proxy, &dir);
         assert!(f.sessions.account(&id).is_none());
+        assert!(f.sessions.account(&hub).is_none());
         assert!(f.sessions.account(&AccountId::new("codex")).is_some());
     }
 

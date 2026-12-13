@@ -134,6 +134,7 @@ pub(super) fn herd() -> App {
         endpoint: None,
         key_secret: None,
         hub_login: None,
+        hub_proxy: false,
         provided_by_hub: None,
     }];
     machines[1].accounts = machines[0].accounts.clone();
@@ -1027,6 +1028,7 @@ fn the_add_account_dialog_picks_a_provider_and_names_the_account() {
         endpoint: None,
         key_secret: None,
         hub_login: None,
+        hub_proxy: false,
         provided_by_hub: None,
     }];
     app.update(Msg::Machines(machines));

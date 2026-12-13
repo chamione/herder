@@ -253,7 +253,7 @@ struct ProjectSettingsForm: View {
                     SettingRow(label: "Account", hint: "Rotates to another when it runs out", saved: saves["Account"]) {
                         ValueMenu(title: "Account", selection: $account, label: accountLabel) {
                             Text("Most room left").tag(AccountId?.none)
-                            ForEach(machine.accounts, id: \.accountId) { account in
+                            ForEach(machine.accounts.sorted { $0.hubProxy && !$1.hubProxy }, id: \.accountId) { account in
                                 Text("\(account.label) · \(ModelCatalog.providerName(account.provider))")
                                     .tag(Optional(account.accountId))
                             }

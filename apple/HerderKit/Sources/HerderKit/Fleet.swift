@@ -831,16 +831,16 @@ public final class Fleet {
         return pick(machine.accounts.filter { provider == nil || $0.provider == provider })
     }
 
-    /// Of `candidates`, as the machine picks: one of the hub's logins before the machine's own
-    /// accounts, a fallback-only one only once every other is used up, and of those the one
-    /// with the most room left.
+    /// Of `candidates`, as the machine picks: Hub, then one of the hub's logins, before the
+    /// machine's own accounts, a fallback-only one only once every other is used up, and of
+    /// those the one with the most room left.
     func pick(_ candidates: [Account]) -> Account? {
         let usable = candidates.filter { busiest($0) < 100 }
         return (usable.isEmpty ? candidates : usable).min { rank($0) < rank($1) }
     }
 
     private func rank(_ account: Account) -> (Int, Int, Double) {
-        (account.hubLogin == nil ? 1 : 0, account.fallback ? 1 : 0, busiest(account))
+        (account.hubProxy ? 0 : account.hubLogin != nil ? 1 : 2, account.fallback ? 1 : 0, busiest(account))
     }
 
     /// Removes `hostId`'s own accounts its hub already provides, which the hub's logins take

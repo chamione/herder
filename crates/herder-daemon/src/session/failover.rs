@@ -7,9 +7,9 @@
 //! prompt there, once ([`super::actor`]). Every account takes part, but a fallback account
 //! ([`super::AccountConfig::fallback`]) comes after every other available one, whatever its
 //! room: it is used only once every rotating account of the provider is limited. On a host
-//! whose hub gives it logins, the hub's logins come before every account of the host's own,
-//! which runs only once each hub login of the provider is limited, or when there is none of
-//! the provider. An account is
+//! whose hub gives it logins, Hub (the hub's proxy, which picks a login with room itself) comes
+//! first, then the hub's logins, then every account of the host's own, which runs only once
+//! the hub's accounts of the provider are limited, or when the hub has none of the provider. An account is
 //! available when it is of the session's own provider, is not the failing one, has an adapter,
 //! and is not limited: no window of its usage ([`crate::usage`]) is at 100% before it resets,
 //! it has not hit a limit since its reset time, nor been unreachable in the last
@@ -159,8 +159,9 @@ pub(crate) struct Choice<'a> {
 }
 
 /// The available account of `provider` with known usage and the most quota left, other than
-/// `except`, if any is available; one of the host's own accounts only when none of the hub's
-/// logins is, and a fallback account only when no rotating one is.
+/// `except`, if any is available: Hub, which picks one of the hub's logins itself, then one of
+/// those logins, and one of the host's own accounts only when none of the hub's is; a fallback
+/// account only when no rotating one is.
 pub(crate) fn best(
     choice: &Choice<'_>,
     provider: &Provider,
@@ -178,13 +179,13 @@ pub(crate) fn best(
         .filter_map(|(id, account)| {
             let usage = choice.usage.get(id);
             Some((
-                (!super::is_hub_login_account(id), account.fallback),
+                (hub_rank(id), account.fallback),
                 usage.is_none(),
                 room(usage, choice.now)?,
                 id,
             ))
         })
-        // The hub's logins first, then rotating accounts, then known usage, then refilled
+        // Hub first, then the hub's logins, then rotating accounts, then known usage, then refilled
         // soonest, then most quota left; ids break ties, as the map is ordered by id.
         .min_by(|(a_rank, a_unknown, a, _), (b_rank, b_unknown, b, _)| {
             a_rank
@@ -199,6 +200,17 @@ pub(crate) fn best(
                 .then(b.left.total_cmp(&a.left))
         })
         .map(|(_, _, _, id)| id.clone())
+}
+
+/// Where account `id` comes in the order [`best`] picks in: Hub, the hub's logins, the rest.
+fn hub_rank(id: &AccountId) -> u8 {
+    if super::is_hub_proxy_account(id) {
+        0
+    } else if super::is_hub_login_account(id) {
+        1
+    } else {
+        2
+    }
 }
 
 /// What an account has left.
@@ -410,6 +422,20 @@ mod tests {
         assert_eq!(case.next("vault-claude-bo").as_deref(), Some("claude-main"));
         // A provider the hub has no login of runs on the host's own.
         assert_eq!(case.any(Provider::Codex).as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn hub_comes_first_then_the_hubs_logins() {
+        let case = Case::new(&[
+            ("claude-main", Provider::Claude),
+            ("hub-claude", Provider::Claude),
+            ("vault-claude-ada", Provider::Claude),
+        ]);
+        // Hub picks a login with room itself: a new session starts on it.
+        assert_eq!(case.any(Provider::Claude).as_deref(), Some("hub-claude"));
+        assert_eq!(case.next("claude-main").as_deref(), Some("hub-claude"));
+        // Off Hub at a limit, a pinned hub login comes before the host's own.
+        assert_eq!(case.next("hub-claude").as_deref(), Some("vault-claude-ada"));
     }
 
     #[test]

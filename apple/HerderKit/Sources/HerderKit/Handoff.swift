@@ -37,7 +37,9 @@ extension Fleet {
         }.map { option in
             guard !option.current, option.unavailable == nil,
                   let machine = machines.first(where: { $0.hostId == option.id }) else { return option }
+            // A child has no children of its own: Hub stands for the hub's logins here.
             let accounts = SettingsOption.accounts(machine.accounts.filter { $0.provider == provider }, current: nil)
+                .filter(\.children.isEmpty)
             guard accounts.count > 1 else { return option }
             var option = option
             option.children = accounts

@@ -2582,7 +2582,7 @@ impl herder_adapters::Adapter for RecordingScripts {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn each_hub_login_is_an_account_pinned_to_it_that_fails_over_to_the_next() {
+async fn each_hub_login_is_an_account_pinned_to_it_that_fails_over_to_hub() {
     let tmp = tempfile::tempdir().unwrap();
     let (host_dir, hub_dir) = (tmp.path().join("host"), tmp.path().join("hub"));
     std::fs::create_dir_all(&host_dir).unwrap();
@@ -2628,11 +2628,12 @@ async fn each_hub_login_is_an_account_pinned_to_it_that_fails_over_to_the_next()
     let host =
         HostDaemon::start_with(&host_dir, hub.config(), HostSecrets::default(), adapters).await;
 
-    // Each login becomes an account, with the hub's label, fallback mark, email and usage.
+    // Each login becomes an account, with the hub's label, fallback mark, email and usage,
+    // and Hub comes with them: the proxy itself, unpinned.
     let deadline = tokio::time::Instant::now() + TIMEOUT;
     let accounts = loop {
         let accounts = host.sessions.accounts();
-        if accounts.len() == 3 && !accounts[0].usage.is_empty() {
+        if accounts.len() == 4 && !accounts[1].usage.is_empty() {
             break accounts;
         }
         assert!(
@@ -2645,12 +2646,15 @@ async fn each_hub_login_is_an_account_pinned_to_it_that_fails_over_to_the_next()
     assert_eq!(
         ids,
         [
+            "hub-claude",
             "vault-claude-ada-example.com",
             "vault-claude-bob-example.com",
             "vault-claude-carol-example.com"
         ]
     );
-    let (ada, bob, carol) = (&accounts[0], &accounts[1], &accounts[2]);
+    let (hub_account, ada, bob, carol) = (&accounts[0], &accounts[1], &accounts[2], &accounts[3]);
+    assert!(hub_account.hub_proxy && hub_account.label == "Hub");
+    assert_eq!(hub_account.key_secret, Some(secret("CLIPROXYAPI_KEY")));
     assert_eq!(ada.label, "Work");
     assert_eq!(
         ada.hub_login.as_deref(),
@@ -2707,8 +2711,8 @@ async fn each_hub_login_is_an_account_pinned_to_it_that_fails_over_to_the_next()
         )]
     );
 
-    // A session on ada that hits its limit moves to carol, the rotating login with room, not
-    // to bob, the fallback.
+    // A session pinned to ada that hits its limit moves to Hub, where the proxy picks a login
+    // with room.
     let repo = host_dir.join("app");
     std::fs::create_dir(&repo).unwrap();
     for args in [
@@ -2791,7 +2795,7 @@ async fn each_hub_login_is_an_account_pinned_to_it_that_fails_over_to_the_next()
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert!(bases[0].ends_with("/claude-ada-example.com"), "{bases:?}");
-    assert!(bases[1].ends_with("/claude-carol-example.com"), "{bases:?}");
+    assert!(bases[1].ends_with("/_"), "{bases:?}");
     host.runtime.kill().await;
     hub.runtime.kill().await;
 }
@@ -3283,8 +3287,8 @@ async fn a_host_reaches_the_hubs_cliproxyapi_through_the_hub() {
     let pin_proxy = PinProxy::start(upstream, CancellationToken::new())
         .await
         .unwrap();
-    let call = |path: &'static str, body: &'static str| {
-        let url = format!("{}{path}", pin_proxy.url("claude-ada"));
+    let at = |base: String, path: &'static str, body: &'static str| {
+        let url = format!("{base}{path}");
         tokio::task::spawn_blocking(move || {
             // A refusal is an answer here, not an error.
             let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -3301,6 +3305,7 @@ async fn a_host_reaches_the_hubs_cliproxyapi_through_the_hub() {
             (status, response.body_mut().read_to_string().unwrap())
         })
     };
+    let call = |path, body| at(pin_proxy.url("claude-ada"), path, body);
     let answered = call(
         "/v1/messages?beta=true",
         r#"{"model":"opus","max_tokens":1}"#,
@@ -3324,11 +3329,22 @@ async fn a_host_reaches_the_hubs_cliproxyapi_through_the_hub() {
     let body: serde_json::Value = serde_json::from_str(body).unwrap();
     assert_eq!(body["model"], "claude-ada/opus");
     assert!(seen[1].0.starts_with("POST /v1/messages/count_tokens "));
+    // Hub's CLI, on the unpinned URL, leaves the model as it is: the proxy picks the login.
+    let answered = at(
+        pin_proxy.unpinned_url(),
+        "/v1/messages",
+        r#"{"model":"opus","max_tokens":1}"#,
+    );
+    assert_eq!(answered.await.unwrap().0, 200);
+    let seen = requests.lock().unwrap().clone();
+    assert!(seen[2].0.starts_with("POST /v1/messages "), "{}", seen[2].0);
+    let body: serde_json::Value = serde_json::from_str(&seen[2].1).unwrap();
+    assert_eq!(body["model"], "opus");
     // The proxy's management API stays the hub's alone: a request for it is refused by
     // the hub and never reaches the proxy.
     let refused = call("/v8/management/config/access/api-keys", "[]");
     assert_eq!(refused.await.unwrap().0, 403);
-    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert_eq!(requests.lock().unwrap().len(), 3);
 
     // Only a host the hub forwards may come this way: not a client's device.
     let device = phone(&hub);

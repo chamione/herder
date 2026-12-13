@@ -1419,10 +1419,21 @@ impl SessionView {
     fn redraw_chrome(&self) {
         let state = self.state.borrow();
         let session = &state.session;
+        // Hub is named, not its id: the login the proxy picks is not known here.
         let account = session
             .account_id
             .as_ref()
-            .map(ToString::to_string)
+            .map(|id| {
+                let hub = state
+                    .accounts
+                    .iter()
+                    .any(|a| a.account_id == *id && a.hub_proxy);
+                if hub {
+                    "Hub".to_owned()
+                } else {
+                    id.to_string()
+                }
+            })
             .unwrap_or_default();
         self.page.set_title(&session.title());
         self.title.set_title(&session.title());
@@ -1619,53 +1630,28 @@ impl SessionView {
                     .css_classes(["picker-heading"])
                     .build(),
             );
-            let list = gtk::ListBox::builder()
-                .selection_mode(gtk::SelectionMode::None)
-                .css_classes(["navigation-sidebar"])
-                .build();
-            for account in accounts {
-                let current = Some(&account.account_id) == session.account_id.as_ref();
-                let row = picker_row(
-                    &account.label,
-                    &format!("{} · {}", account.account_id, account.provider.as_str()),
-                    current,
-                );
-                if let Some(window) = account
-                    .usage
-                    .iter()
-                    .max_by(|x, y| x.used_percent.total_cmp(&y.used_percent))
-                {
-                    let usage = gtk::Label::builder()
-                        .label(format!(
-                            "{} {:.0}%",
-                            window_label(&window.window),
-                            window.used_percent
-                        ))
-                        .css_classes(["usage"])
-                        .build();
-                    row.insert_child_after(&usage, row.first_child().as_ref());
-                }
-                list.append(&row);
-            }
-            let view = self.clone();
-            let accounts: Vec<Account> = state
-                .accounts
+            // Hub first, the hub's logins apart under "Use a specific account" to pin one.
+            let groups = crate::draft::account_groups(&accounts);
+            let top: Vec<Account> = groups
                 .iter()
-                .filter(|a| {
-                    (Some(&a.provider) == session.provider.as_ref()) == heading.starts_with("Same")
-                })
-                .cloned()
+                .flat_map(|g| g.top.iter().map(|a| (*a).clone()))
                 .collect();
-            list.connect_row_activated(move |_, row| {
-                let Some(account) = usize::try_from(row.index())
-                    .ok()
-                    .and_then(|at| accounts.get(at))
-                else {
-                    return;
-                };
-                view.switch_account(account);
-            });
-            c.accounts.append(&list);
+            let logins: Vec<Account> = groups
+                .iter()
+                .flat_map(|g| g.logins.iter().map(|a| (*a).clone()))
+                .collect();
+            c.accounts.append(&self.account_list(top, &logins, session));
+            if !logins.is_empty() {
+                let pinned = logins
+                    .iter()
+                    .any(|a| Some(&a.account_id) == session.account_id.as_ref());
+                let expander = gtk::Expander::builder()
+                    .label("Use a specific account")
+                    .expanded(pinned)
+                    .build();
+                expander.set_child(Some(&self.account_list(logins.clone(), &logins, session)));
+                c.accounts.append(&expander);
+            }
         }
 
         if !c.model_entry.has_focus() {
@@ -1693,6 +1679,66 @@ impl SessionView {
             at += 1;
             row = widget.next_sibling();
         }
+    }
+
+    /// A list of `accounts` to switch to, the current one checked, each with its busiest
+    /// window; Hub says how many of the hub's `logins` it picks from.
+    fn account_list(
+        &self,
+        accounts: Vec<Account>,
+        logins: &[Account],
+        session: &Session,
+    ) -> gtk::ListBox {
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["navigation-sidebar"])
+            .build();
+        for account in &accounts {
+            let current = Some(&account.account_id) == session.account_id.as_ref();
+            let subtitle = if account.hub_proxy {
+                crate::draft::hub_subtitle(
+                    logins
+                        .iter()
+                        .filter(|a| a.provider == account.provider)
+                        .count(),
+                )
+            } else {
+                format!("{} · {}", account.account_id, account.provider.as_str())
+            };
+            let title = if account.hub_proxy {
+                "Hub"
+            } else {
+                account.label.as_str()
+            };
+            let row = picker_row(title, &subtitle, current);
+            if let Some(window) = account
+                .usage
+                .iter()
+                .max_by(|x, y| x.used_percent.total_cmp(&y.used_percent))
+            {
+                let usage = gtk::Label::builder()
+                    .label(format!(
+                        "{} {:.0}%",
+                        window_label(&window.window),
+                        window.used_percent
+                    ))
+                    .css_classes(["usage"])
+                    .build();
+                row.insert_child_after(&usage, row.first_child().as_ref());
+            }
+            list.append(&row);
+        }
+        let view = self.clone();
+        list.connect_row_activated(move |_, row| {
+            let Some(account) = usize::try_from(row.index())
+                .ok()
+                .and_then(|at| accounts.get(at))
+            else {
+                return;
+            };
+            view.switch_account(account);
+        });
+        list
     }
 
     fn switch_account(&self, account: &Account) {

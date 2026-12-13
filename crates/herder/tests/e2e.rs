@@ -408,6 +408,7 @@ async fn a_paired_client_runs_a_claude_turn_with_an_approval() {
             endpoint: None,
             key_secret: None,
             hub_login: None,
+            hub_proxy: false,
             provided_by_hub: None,
         }]
     );

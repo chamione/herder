@@ -58,6 +58,10 @@ struct HubLoginAccountsTests {
         #expect(fleet.defaultAccount(on: "work-mbp", projectId: nil, provider: "claude")?.accountId == "vault-ops")
         let own = hubLoginFleetMachines()[0].accounts.filter { $0.hubLogin == nil }
         #expect(fleet.pick(own)?.accountId == "main")
+        // Hub, which picks a hub login with room itself, comes before them all.
+        let hub = Account(accountId: "hub-claude", provider: "claude", label: "Hub", configDir: nil, email: nil,
+                          usage: [], endpoint: "http://127.0.0.1:1/_", hubProxy: true)
+        #expect(fleet.pick(hubLoginFleetMachines()[0].accounts + [hub])?.accountId == "hub-claude")
     }
 
     @Test func eachHubLoginIsItsOwnAccountUnderItsLabel() throws {

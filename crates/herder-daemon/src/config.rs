@@ -206,7 +206,7 @@
 //! ]
 //! paths = ["~/src/herder-old"]     # clones of it whatever their remote; without `remotes`,
 //!                                  # this declares the project by path
-//! default_account = "claude-main"  # an `[[accounts]]` id, or a hub login's (`vault-<pin>`)
+//! default_account = "claude-main"  # an `[[accounts]]` id, Hub's (`hub-<provider>`), or a hub login's (`vault-<pin>`)
 //! default_permission_mode = "ask"  # read_only, ask, auto_edit or full_access
 //! setup_command = "make bootstrap" # run in each new worktree
 //! icon = "design/mark.svg"         # the project's icon, relative to its clone; found in the
@@ -1701,10 +1701,10 @@ fn resolve_projects(
                 })
                 .collect::<Result<_>>()?;
             let default_account = entry.default_account.map(AccountId::new);
-            // A hub login's account comes from the hub, not the file: its id is all there is.
+            // The hub's accounts come from the hub, not the file: their ids are all there is.
             if let Some(account) = &default_account {
                 ensure!(
-                    accounts.contains_key(account) || crate::session::is_hub_login_account(account),
+                    accounts.contains_key(account) || crate::session::is_hub_account(account),
                     "{which}: default_account {account} is not an account"
                 );
             }

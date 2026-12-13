@@ -48,6 +48,12 @@ struct MachineAttention: Equatable {
             .joined(separator: ", ")
     }
 
+    /// What the confirmation says of the hub's own proxy, when the machine has it as an
+    /// account of its own: it is replaced by Hub, the account the machine has on that proxy.
+    var replacedByHub: [String] {
+        providedByHub.contains { $0.endpoint != nil } ? ["Hub proxy is replaced by Hub, the same proxy with nothing to set up."] : []
+    }
+
     /// "2 CLI updates".
     var updatesTitle: String { updates.count == 1 ? "1 CLI update" : "\(updates.count) CLI updates" }
 
@@ -262,9 +268,9 @@ struct MachinePage: View {
         return DestructiveAction(
             verb: "Remove", object: count == 1 ? "machine’s account the hub provides" : "machine’s \(count) accounts the hub provides",
             identity: attention.providedNames, scope: .machine(name),
-            consequences: [
-                "New sessions and projects on \(name) use the hub’s logins instead.",
-                "Running sessions keep going; their next turn moves to a hub login.",
+            consequences: attention.replacedByHub + [
+                "New sessions and projects on \(name) use Hub instead, which picks one of the hub’s logins with room.",
+                "Running sessions keep going; their next turn moves to Hub or the hub login of the same email.",
                 "Other machines and the hub are not changed.",
             ],
             recovery: "Each CLI’s own login stays on \(name)’s disk; herder never reads or deletes it, so adding it again is instant.") {
@@ -287,10 +293,12 @@ struct MachinePage: View {
         }
         let running = fleet.activity.pendingIds(on: hostId).count
         return SettingsList(title: "Accounts", caption: "A session at its limit moves to another of its provider’s accounts here.") {
-            if machine.accounts.isEmpty {
+            // Hub is the hub's logins, listed one by one: it has no page of its own.
+            let listed = machine.accounts.filter { !$0.hubProxy }
+            if listed.isEmpty {
                 EmptyRow(text: "No accounts yet")
             }
-            ForEach(Array(machine.accounts.enumerated()), id: \.element.accountId) { index, account in
+            ForEach(Array(listed.enumerated()), id: \.element.accountId) { index, account in
                 if index > 0 { RowDivider() }
                 accountRow(account, login: logins[ProviderAccounts.key(account)])
             }

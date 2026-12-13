@@ -1276,10 +1276,11 @@ protocol has no plan and no daily usage. Screenshot:
   (`Account.providedByHub`: an endpoint on the hub's own CLIProxyAPI, a login of an email the
   hub has a login of), "trash-can-01 has 3 accounts your hub already provides", their names
   under it (the hub's proxy as **Hub proxy**), fixed by **Use the Hub’s…**. Its confirmation
-  (`DestructiveConfirmation`) names the accounts, says they go from this machine only, that
-  running sessions keep going and their next turn moves to a hub login, and that each CLI's own
-  login stays on the machine's disk; then `use_hub_accounts` removes them and points projects
-  that default to one at its hub login. Nothing is ever removed without it. Linux shows the
+  (`DestructiveConfirmation`) names the accounts, says the Hub proxy is replaced by Hub (the
+  same proxy, nothing to set up), that they go from this machine only, that running sessions
+  keep going and their next turn moves to Hub or the hub login of the same email, and that each
+  CLI's own login stays on the machine's disk; then `use_hub_accounts` removes them and points
+  projects that default to one at Hub, or at the hub login of its email. Nothing is ever removed without it. Linux shows the
   same row in Hub's Needs you, as it has no machine-page attention section. Only the owner can
   fix them; a member sees no updates.
 - **Accounts**: a row per account with what is left of its tightest limit as a bar, or "Signed
@@ -1333,14 +1334,22 @@ The account menu (and the model menu's Account section) has one row per login
 (`SettingsOption.accounts`), grouped by provider under its mark: a machine's own login and a hub
 login of the same email are one row, whichever is current, else whichever is not signed out
 there. A row is named by its email, else its label; an account on an API server's key (an
-endpoint account) says **API key** under it. No Hub or Fallback marks: when a provider has more
-than one account, one caption under the rows says "If an account hits its limit, the session
-moves to the next." The footer chip names the account the same way. A new session's draft
-follows its machine's accounts as they come (a hub's logins arrive once the machine has fetched
-them), so a machine just set up starts on them; with none it says "<machine> has no accounts
-yet." Unless the project names an account, a draft starts on a hub login of its provider
-before any of the machine's own (`Fleet.pick`), as the machine itself picks and fails over; the
-machine's own runs when picked, or when the hub has no login of that provider.
+endpoint account) says **API key** under it. On a machine linked to a hub whose CLIProxyAPI
+holds logins, each provider the proxy serves has one automatic account, **Hub**
+(`Account.hubProxy`): the hub's proxy, unpinned, so the proxy picks a login with room (fill-first,
+session affinity, rebind on quota only). It has no config and no key a client sees. It comes
+first, with a quiet subtitle, "3 accounts · picks one with room", then **Use a specific
+account**, which unfolds to the hub's logins with their usage bars, to pin a session to one;
+then the machine's own accounts. A session on Hub is labelled **Hub**: the machine cannot tell
+which login the proxy used. No Hub or Fallback marks: when a provider has more than one row
+that is not a hub login, one caption under the rows says "If an account hits its limit, the
+session moves to the next." The footer chip names the account the same way. A new session's
+draft follows its machine's accounts as they come (a hub's logins arrive once the machine has
+fetched them), so a machine just set up starts on them; with none it says "<machine> has no
+accounts yet." Unless the project names an account, a draft starts on Hub, else a hub login of
+its provider, before any of the machine's own (`Fleet.pick`), as the machine itself picks and
+fails over; the machine's own runs when picked, or when the hub has no login of that provider.
+Hub has no account page and no row on Providers or the machine page: its logins are listed.
 
 ### 8.9 You page (P22.7)
 

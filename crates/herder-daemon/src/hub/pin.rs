@@ -11,6 +11,10 @@
 //! the answer streams back unchanged. herder never sees a provider token: the CLIProxyAPI
 //! holds them.
 //!
+//! The host's account on the proxy itself, Hub, points its CLI at
+//! `http://127.0.0.1:<port>/_` ([`PinProxy::unpinned_url`]): its requests go to the proxy with
+//! no pin, so the proxy picks the login. No pin has a `_` ([`super::cliproxyapi::pin`]).
+//!
 //! A hub that names no address for its proxy forwards to it itself: each request then
 //! goes on a relay stream to the hub ([`herder_protocol::relay`]), inside the host's
 //! pinned connection to it, so a host reaches the proxy wherever it reaches its hub.
@@ -79,6 +83,9 @@ impl Through {
     }
 }
 
+/// The path segment of [`PinProxy::unpinned_url`], in place of a pin.
+const UNPINNED: &str = "_";
+
 type Failed = Box<dyn std::error::Error + Send + Sync>;
 
 type Body = BoxBody<Bytes, hyper::Error>;
@@ -141,10 +148,15 @@ impl PinProxy {
     pub fn url(&self, pin: &str) -> String {
         format!("http://{}/{pin}", self.addr)
     }
+
+    /// The base URL a CLI runs on whichever login the proxy picks with.
+    pub fn unpinned_url(&self) -> String {
+        self.url(UNPINNED)
+    }
 }
 
 /// Forwards `request`, for `/<pin>/<path>`, to the CLIProxyAPI's `/<path>` with its model
-/// pinned. When the proxy cannot be reached, the connection drops with no answer, as it would
+/// pinned, unless the pin is [`UNPINNED`]. When the proxy cannot be reached, the connection drops with no answer, as it would
 /// have reaching the proxy directly, so the CLI fails the turn as unreachable.
 async fn forward(state: Arc<State>, request: Request<Incoming>) -> Result<Response<Body>, Failed> {
     let (mut parts, body) = request.into_parts();
@@ -176,6 +188,7 @@ async fn forward(state: Arc<State>, request: Request<Incoming>) -> Result<Respon
         ));
     };
     let body = match Limited::new(body, MAX_REQUEST_BYTES).collect().await {
+        Ok(body) if pin == UNPINNED => body.to_bytes(),
         Ok(body) => pinned(body.to_bytes(), pin),
         Err(_) => {
             return Ok(refuse(

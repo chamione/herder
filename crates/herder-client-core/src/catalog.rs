@@ -329,6 +329,7 @@ mod tests {
                     endpoint: None,
                     key_secret: None,
                     hub_login: None,
+                    hub_proxy: false,
                     provided_by_hub: None,
                 })
                 .collect(),

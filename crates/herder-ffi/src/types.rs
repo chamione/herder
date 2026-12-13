@@ -2014,6 +2014,8 @@ pub struct Account {
     #[uniffi(default)]
     pub hub_login: Option<String>,
     #[uniffi(default)]
+    pub hub_proxy: bool,
+    #[uniffi(default)]
     pub provided_by_hub: Option<AccountId>,
 }
 

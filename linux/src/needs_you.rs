@@ -90,6 +90,9 @@ pub fn provided_title(machine: &str, count: usize) -> String {
     format!("{machine} has {accounts} your hub already provides")
 }
 
+/// What names the hub's own proxy among the accounts the hub provides: never its label.
+const HUB_PROXY: &str = "Hub proxy";
+
 /// What removing `machine`'s `count` accounts its hub already provides, `names`, asks first:
 /// they leave this machine alone, sessions keep running, and each CLI's own login stays.
 pub fn using_hub(machine: &str, names: &str, count: usize) -> DestructiveAction {
@@ -104,11 +107,24 @@ pub fn using_hub(machine: &str, names: &str, count: usize) -> DestructiveAction 
         detail: String::new(),
         scope: Scope::Machine(machine.to_owned()),
         preposition: "from".to_owned(),
-        consequences: vec![
-            format!("New sessions and projects on {machine} use the hub’s logins instead."),
-            "Running sessions keep going; their next turn moves to a hub login.".to_owned(),
-            "Other machines and the hub are not changed.".to_owned(),
-        ],
+        consequences: names
+            .split(", ")
+            .any(|name| name == HUB_PROXY)
+            .then(|| {
+                "Hub proxy is replaced by Hub, the same proxy with nothing to set up.".to_owned()
+            })
+            .into_iter()
+            .chain([
+                format!(
+                    "New sessions and projects on {machine} use Hub instead, which picks one of \
+                     the hub’s logins with room."
+                ),
+                "Running sessions keep going; their next turn moves to Hub or the hub login of \
+                 the same email."
+                    .to_owned(),
+                "Other machines and the hub are not changed.".to_owned(),
+            ])
+            .collect(),
         recovery: Some(format!(
             "Each CLI’s own login stays on {machine}’s disk; herder never reads or deletes it, \
              so adding it again is instant."
@@ -163,7 +179,7 @@ pub fn found(
             .map(|a| match (&a.email, &a.endpoint) {
                 (Some(email), _) => email.clone(),
                 // An endpoint the hub provides is the hub's own proxy.
-                (None, Some(_)) => "Hub proxy".to_owned(),
+                (None, Some(_)) => HUB_PROXY.to_owned(),
                 (None, None) => a.label.clone(),
             })
             .collect();
@@ -517,7 +533,7 @@ mod tests {
                 "vault",
                 None,
                 Some("http://172.20.40.200:8317"),
-                Some("vault-ada"),
+                Some("hub-claude"),
             ),
             account(
                 "vault-ada",
@@ -554,6 +570,13 @@ mod tests {
         assert_eq!(removal.confirm_title(), "Remove from trash-can-01");
         assert!(!removal.needs_typing());
         assert!(removal.recovery.unwrap().contains("trash-can-01’s disk"));
+        // The proxy is replaced by Hub, and says so.
+        assert_eq!(
+            removal.consequences[0],
+            "Hub proxy is replaced by Hub, the same proxy with nothing to set up."
+        );
+        let logins = using_hub(machine, "ada@example.com", 1);
+        assert!(logins.consequences[0].starts_with("New sessions"));
     }
 
     #[test]

@@ -122,6 +122,38 @@ struct SettingsMenuTests {
         #expect(current.map(\.current) == [true, false, false, false])
     }
 
+    @Test func hubComesFirstWithTheHubsLoginsUnderASpecificAccount() {
+        let login = { (id: AccountId, email: String, used: Double) in
+            Account(accountId: id, provider: "claude", label: email, configDir: nil, email: email,
+                    usage: [UsageWindow(window: "five_hour", usedPercent: used, resetsAt: nil)],
+                    endpoint: "http://127.0.0.1:1/\(id)", hubLogin: "\(id).json")
+        }
+        let accounts = [
+            Account(accountId: "main", provider: "claude", label: "Main", configDir: nil, email: "me@example.com", usage: []),
+            login("vault-claude-ada", "ada@example.com", 20),
+            login("vault-claude-bo", "bo@example.com", 90),
+            Account(accountId: "hub-claude", provider: "claude", label: "Hub", configDir: nil, email: nil, usage: [],
+                    endpoint: "http://127.0.0.1:1/_", hubProxy: true),
+        ]
+        let options = SettingsOption.accounts(accounts, current: "hub-claude")
+        #expect(options.map(\.title) == ["Hub", "Use a specific account", "me@example.com"])
+        #expect(options[0].subtitle == "2 accounts · picks one with room")
+        #expect(options[0].current && options[0].children.isEmpty)
+        // The hub's logins, with their usage, to pin one.
+        #expect(options[1].children.map(\.id) == ["vault-claude-ada", "vault-claude-bo"])
+        #expect(options[1].children.map(\.usage) == [20, 90])
+        // Pinned to a login: the disclosure names it, and its row is checked.
+        let pinned = SettingsOption.accounts(accounts, current: "vault-claude-bo")
+        #expect(pinned[1].subtitle == "bo@example.com")
+        #expect(pinned[1].children.map(\.current) == [false, true])
+        // Picking a login picks it.
+        var chosen: [String] = []
+        let section = SettingsSection.accounts(accounts, current: "hub-claude") { chosen.append($0) }
+        section.perform(.child(.account, options[1].id, "vault-claude-ada"))
+        section.perform(.option(.account, options[1].id))
+        #expect(chosen == ["vault-claude-ada"])
+    }
+
     @Test func machinesPutTheCurrentFirstAndSayWhyOthersCannotBePicked() {
         let machines = [machine("a", name: "Studio", sessions: []), machine("b", name: "Laptop", sessions: []),
                         machine("c", name: "Server", sessions: [])]

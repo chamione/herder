@@ -150,7 +150,8 @@ struct ProviderAccounts: Equatable {
     init(machines: [Machine], now: Date = .now) {
         let daemons = machines.filter { $0.hosts.isEmpty && $0.role != nil }
         var firsts: [String: Herder.Account] = [:]
-        for account in daemons.flatMap(\.accounts) where firsts[Self.key(account)] == nil {
+        // Hub is no login: it picks one of the hub's logins, which are listed.
+        for account in daemons.flatMap(\.accounts) where !account.hubProxy && firsts[Self.key(account)] == nil {
             firsts[Self.key(account)] = account
         }
         let logins = firsts.map { id, first in

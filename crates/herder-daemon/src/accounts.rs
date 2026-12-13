@@ -16,7 +16,10 @@ use herder_adapters::claude::{self, ClaudeAdapter, Cli};
 use herder_adapters::codex::{self, CodexAdapter};
 use herder_protocol::{Account, AccountId, Provider, Timestamp};
 
-use crate::session::{AccountConfig, Accounts, Adapters, EndpointKey, TitleCli, TitleClis};
+use crate::session::{
+    AccountConfig, Accounts, Adapters, EndpointKey, TitleCli, TitleClis, hub_proxy_account,
+    is_hub_login_account, is_hub_proxy_account,
+};
 use crate::usage::{Known, Probe, Probes};
 
 /// Every provider herder can run sessions on.
@@ -224,15 +227,18 @@ pub(crate) fn list(
                     EndpointKey::Secret(secret) => Some(secret.clone()),
                     EndpointKey::Held(_) => None,
                 }),
-            hub_login: hub_logins.get(id).cloned(),
+            hub_login: hub_logins
+                .get(id)
+                .filter(|_| !is_hub_proxy_account(id))
+                .cloned(),
+            hub_proxy: is_hub_proxy_account(id) && hub_logins.contains_key(id),
         })
         .collect()
 }
 
-/// The hub login that already provides account `id`, one of the host's own: for an endpoint
-/// account pointed at the hub's own CLIProxyAPI, the first hub login of its provider, as
-/// that proxy runs on them all; for a login, the hub login of its provider signed in as its
-/// email. An endpoint is the hub's proxy when it has the host and port of `proxy`, where the
+/// The hub's account that already provides account `id`, one of the host's own: for an
+/// endpoint account pointed at the hub's own CLIProxyAPI, Hub of its provider, which is that
+/// proxy; for a login, the hub login of its provider signed in as its email. An endpoint is the hub's proxy when it has the host and port of `proxy`, where the
 /// host reaches it, or runs on the client key the hub minted for the host
 /// ([`crate::hub::cliproxyapi::KEY_SECRET`]).
 fn provided_by_hub(
@@ -246,24 +252,22 @@ fn provided_by_hub(
     if hub_logins.contains_key(id) {
         return None;
     }
-    let mut hub = hub_logins.keys().filter(|hub_id| {
-        accounts
-            .get(*hub_id)
-            .is_some_and(|login| login.provider == account.provider)
-    });
     match &account.endpoint {
         Some(endpoint) => {
             let own_key = matches!(&endpoint.key, EndpointKey::Secret(secret)
                 if secret.name == crate::hub::cliproxyapi::KEY_SECRET);
             let same_place = proxy.is_some_and(|proxy| same_server(&endpoint.url, proxy));
-            if own_key || same_place {
-                hub.next().cloned()
-            } else {
-                None
-            }
+            let hub = hub_proxy_account(&account.provider);
+            ((own_key || same_place) && hub_logins.contains_key(&hub)).then_some(hub)
         }
         None => {
             let email = usage.emails.get(id)?;
+            let mut hub = hub_logins.keys().filter(|hub_id| {
+                is_hub_login_account(hub_id)
+                    && accounts
+                        .get(*hub_id)
+                        .is_some_and(|login| login.provider == account.provider)
+            });
             hub.find(|hub_id| {
                 usage
                     .emails
@@ -593,6 +597,10 @@ mod tests {
                 AccountId::new("vault-claude-bo"),
                 endpoint("http://127.0.0.1:1/claude-bo", hub_key()),
             ),
+            (
+                AccountId::new("hub-claude"),
+                endpoint("http://127.0.0.1:1/_", hub_key()),
+            ),
         ]);
         let usage = Known {
             windows: BTreeMap::new(),
@@ -607,6 +615,7 @@ mod tests {
         let hub_logins = BTreeMap::from([
             (AccountId::new("vault-claude-ada"), "claude-ada.json".into()),
             (AccountId::new("vault-claude-bo"), "claude-bo.json".into()),
+            (AccountId::new("hub-claude"), String::new()),
         ]);
         let listed = list(
             &accounts,
@@ -632,14 +641,22 @@ mod tests {
                 ("claude-other", None),
                 // The hub has no Codex login.
                 ("codex", None),
-                // The hub's proxy, by where the host reaches it or by the key it minted.
-                ("vault", Some("vault-claude-ada")),
-                ("vault-key", Some("vault-claude-ada")),
+                // The hub's proxy, by where the host reaches it or by the key it minted: Hub.
+                ("vault", Some("hub-claude")),
+                ("vault-key", Some("hub-claude")),
                 ("local-model", None),
                 ("vault-claude-ada", None),
                 ("vault-claude-bo", None),
+                ("hub-claude", None),
             ])
         );
+        // Hub is the proxy, named by no login.
+        let hub = listed
+            .iter()
+            .find(|account| account.account_id.as_str() == "hub-claude")
+            .unwrap();
+        assert!(hub.hub_proxy && hub.hub_login.is_none());
+        assert!(listed.iter().filter(|account| account.hub_proxy).count() == 1);
     }
 
     #[test]
@@ -677,6 +694,7 @@ mod tests {
                     endpoint: None,
                     key_secret: None,
                     hub_login: None,
+                    hub_proxy: false,
                     provided_by_hub: None,
                 },
                 Account {
@@ -691,6 +709,7 @@ mod tests {
                     endpoint: None,
                     key_secret: None,
                     hub_login: None,
+                    hub_proxy: false,
                     provided_by_hub: None,
                 }
             ]

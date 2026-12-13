@@ -63,7 +63,9 @@ struct SettingsOption: Hashable, Identifiable {
     /// A machine's accounts, one row per login, grouped by provider: a machine's own login and
     /// a hub login signed in as the same email are one row, the current one, else the one not
     /// signed out there, else the first. A row is named by its email, else its label; an
-    /// account on an API server's key says "API key" under it.
+    /// account on an API server's key says "API key" under it. A provider the machine has Hub
+    /// of (`Account.hubProxy`) shows Hub first, then "Use a specific account", which opens the
+    /// hub's logins with their usage for pinning one, then the machine's own.
     static func accounts(_ accounts: [Account], current: AccountId?) -> [SettingsOption] {
         let login = { (account: Account) in
             account.endpoint != nil && account.hubLogin == nil
@@ -87,19 +89,41 @@ struct SettingsOption: Hashable, Identifiable {
         let rows = order.compactMap { picked[$0] }
         var providers: [Provider] = []
         for row in rows where !providers.contains(row.provider) { providers.append(row.provider) }
-        return providers.flatMap { provider in rows.filter { $0.provider == provider } }.map { account in
-            let busiest = account.usage.max { $0.usedPercent < $1.usedPercent }
-            return SettingsOption(
-                id: account.accountId, title: title(of: account),
-                subtitle: account.endpoint != nil && account.hubLogin == nil ? "API key" : nil,
-                detail: busiest.map { "\(Lists.usageLabel($0.window)) \(Int(max(0, 100 - $0.usedPercent).rounded()))% left" },
-                provider: account.provider, usage: busiest?.usedPercent, current: account.accountId == current)
+        return providers.flatMap { provider -> [SettingsOption] in
+            let mine = rows.filter { $0.provider == provider }
+            guard let hub = mine.first(where: \.hubProxy) else { return mine.map { option($0, current: current) } }
+            let logins = mine.filter { $0.hubLogin != nil }
+            var options = [SettingsOption(id: hub.accountId, title: title(of: hub), subtitle: hubSubtitle(logins.count),
+                                          provider: provider, current: hub.accountId == current)]
+            if !logins.isEmpty {
+                let pinned = logins.first { $0.accountId == current }
+                options.append(SettingsOption(id: "\(hub.accountId)/specific", title: "Use a specific account",
+                                              subtitle: pinned.map(title(of:)),
+                                              children: logins.map { option($0, current: current) }))
+            }
+            return options + mine.filter { !$0.hubProxy && $0.hubLogin == nil }.map { option($0, current: current) }
         }
     }
 
-    /// What names an account: its email, else its label.
+    /// Under Hub: "3 accounts · picks one with room".
+    static func hubSubtitle(_ logins: Int) -> String {
+        "\(logins == 1 ? "1 account" : "\(logins) accounts") · picks one with room"
+    }
+
+    /// One account's row: its usage, and "API key" under an account on an API server's key.
+    private static func option(_ account: Account, current: AccountId?) -> SettingsOption {
+        let busiest = account.usage.max { $0.usedPercent < $1.usedPercent }
+        return SettingsOption(
+            id: account.accountId, title: title(of: account),
+            subtitle: account.endpoint != nil && account.hubLogin == nil ? "API key" : nil,
+            detail: busiest.map { "\(Lists.usageLabel($0.window)) \(Int(max(0, 100 - $0.usedPercent).rounded()))% left" },
+            provider: account.provider, usage: busiest?.usedPercent, current: account.accountId == current)
+    }
+
+    /// What names an account: Hub for the hub's proxy, else its email, else its label. A
+    /// session on Hub runs on whichever login the proxy picks, which the machine cannot tell.
     static func title(of account: Account) -> String {
-        account.email ?? ProviderAccounts.person(account) ?? account.label
+        account.hubProxy ? "Hub" : account.email ?? ProviderAccounts.person(account) ?? account.label
     }
 
     /// The machines, the current one first; the others say why they cannot be picked.
@@ -141,7 +165,9 @@ struct SettingsSection: Identifiable {
     var id: Kind { kind }
 
     /// A machine's accounts (`SettingsOption.accounts`), saying under them that a session
-    /// moves on at a limit when it has another account to move to.
+    /// moves on at a limit when it has another account of the menu's to move to; Hub's
+    /// logins, under "Use a specific account", are the proxy's to rotate. Picking one of them
+    /// pins the session to it.
     static func accounts(_ accounts: [Account], current: AccountId?,
                          choose: @escaping (SettingsOption.ID) -> Void) -> SettingsSection {
         let options = SettingsOption.accounts(accounts, current: current)
@@ -149,6 +175,7 @@ struct SettingsSection: Identifiable {
         let rotates = Set(providers).contains { provider in providers.filter { $0 == provider }.count > 1 }
         return SettingsSection(kind: .account, options: options,
                                caption: rotates ? "If an account hits its limit, the session moves to the next." : nil,
+                               chooseChild: { _, login in choose(login) },
                                choose: choose)
     }
 
@@ -455,6 +482,7 @@ struct SettingsSectionRows: View {
                         if let detail = child.detail {
                             Text(detail).font(Theme.meta).foregroundStyle(Theme.tertiary).lineLimit(1)
                         }
+                        Checkmark(shown: child.current)
                     }
                     .padding(.leading, Space.p24)
                 }

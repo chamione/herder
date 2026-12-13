@@ -264,7 +264,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use anyhow::Context;
-use herder_adapters::Adapter;
+use herder_adapters::{AccountUsage, Adapter};
 use herder_protocol::{
     Account, AccountId, Attachment, AttachmentId, Bot, BotFact, BotId, Bytes, CommandBody,
     CommandId, CommandResult, ErrorClass, ErrorCode, ErrorInfo, Event, EventBody, FactId, FollowUp,
@@ -360,6 +360,24 @@ fn hub_login_account(pin: &str) -> AccountId {
 /// Whether `account_id` names the account on a hub login ([`hub_login_account`]).
 pub(crate) fn is_hub_login_account(account_id: &AccountId) -> bool {
     account_id.as_str().starts_with(HUB_LOGIN_PREFIX)
+}
+
+/// The account on the hub's proxy itself, unpinned, for `provider`: Hub, whose sessions run on
+/// whichever of the hub's logins the proxy picks.
+pub(crate) fn hub_proxy_account(provider: &Provider) -> AccountId {
+    AccountId::new(format!("hub-{}", provider.as_str()))
+}
+
+/// Whether `account_id` names the account on the hub's proxy ([`hub_proxy_account`]).
+pub(crate) fn is_hub_proxy_account(account_id: &AccountId) -> bool {
+    [Provider::Claude, Provider::Codex]
+        .iter()
+        .any(|provider| hub_proxy_account(provider) == *account_id)
+}
+
+/// Whether `account_id` names an account the host's hub gives it: Hub, or a hub login.
+pub(crate) fn is_hub_account(account_id: &AccountId) -> bool {
+    is_hub_login_account(account_id) || is_hub_proxy_account(account_id)
 }
 
 /// What the host fetches endpoint account `account_id`'s key from its hub for, as the hub's
@@ -469,7 +487,8 @@ struct Inner {
     /// removes them ([`SessionManager::remove_account`]), and follows the hub's logins
     /// ([`SessionManager::use_hub_logins`]).
     accounts: RwLock<Accounts>,
-    /// The accounts that are the hub's logins, with each login's name on the hub.
+    /// The accounts the hub gives the host: its logins, with each login's name on the hub,
+    /// and Hub for each of their providers, with no name.
     hub_logins: RwLock<BTreeMap<AccountId, String>>,
     account_settings: Mutex<()>,
     turn_ids: TurnIds,
@@ -627,18 +646,18 @@ impl Inner {
         }
     }
 
-    /// Why `account_id`, which is not an account now, cannot run a turn. A hub login on a host
-    /// linked to a hub is `unreachable`: the host has yet to have it from the hub, as just
+    /// Why `account_id`, which is not an account now, cannot run a turn. Hub or a hub login on
+    /// a host linked to a hub is `unreachable`: the host has yet to have it from the hub, as just
     /// after the daemon starts, or the hub no longer lists it, so failover moves the session
     /// or it retries once the hub may be reached again. Any other is `fatal`.
     pub(super) fn missing_account(&self, account_id: &AccountId) -> TurnError {
         let linked = self.secrets.get().is_some_and(|secrets| secrets.linked());
-        if linked && is_hub_login_account(account_id) {
+        if linked && is_hub_account(account_id) {
             return TurnError {
                 class: ErrorClass::Unreachable,
                 message: format!(
-                    "account {account_id} is one of the hub's logins, which this host does not \
-                     have from its hub now; trying again shortly"
+                    "account {account_id} comes from the hub, which this host does not have it \
+                     from now; trying again shortly"
                 ),
             };
         }
@@ -2168,17 +2187,16 @@ impl SessionManager {
         Ok(())
     }
 
-    /// Makes the accounts on the hub's logins `logins` ([`hub_login_account`]), run through `proxy`, with config dirs
-    /// under `dir`.
+    /// Makes the accounts on the hub's logins `logins` ([`hub_login_account`]), and Hub for each
+    /// of their providers ([`hub_proxy_account`]), run through `proxy`, with config dirs under
+    /// `dir`.
     pub(crate) fn set_hub_logins(&self, logins: &[ProviderLogin], proxy: &PinProxy, dir: &Path) {
         let inner = &self.inner;
         let Ok(key) = KEY_SECRET.parse::<SecretRef>() else {
             return warn!("{KEY_SECRET} cannot name a secret");
         };
-        let mut wanted: BTreeMap<
-            AccountId,
-            (AccountConfig, String, herder_adapters::AccountUsage),
-        > = BTreeMap::new();
+        let mut wanted: BTreeMap<AccountId, (AccountConfig, String, AccountUsage)> =
+            BTreeMap::new();
         for login in logins {
             if login.pin.is_empty() || !matches!(login.provider, Provider::Claude | Provider::Codex)
             {
@@ -2204,11 +2222,41 @@ impl SessionManager {
                     key: EndpointKey::Secret(key.clone()),
                 }),
             };
-            let usage = herder_adapters::AccountUsage {
+            let usage = AccountUsage {
                 email: login.email.clone(),
                 windows: login.usage.clone(),
             };
             wanted.insert(account_id, (account, login.name.clone(), usage));
+        }
+        // Hub, for each provider with a login: the proxy itself, which picks the login.
+        let mut providers: Vec<Provider> = Vec::new();
+        for (account, ..) in wanted.values() {
+            if !providers.contains(&account.provider) {
+                providers.push(account.provider.clone());
+            }
+        }
+        for provider in providers {
+            let account_id = hub_proxy_account(&provider);
+            let config_dir = dir.join(account_id.as_str());
+            if let Err(err) = std::fs::create_dir_all(&config_dir) {
+                warn!(%account_id, "cannot make Hub's config dir: {err}");
+                continue;
+            }
+            let account = AccountConfig {
+                provider,
+                label: "Hub".to_owned(),
+                config_dir: Some(config_dir),
+                fallback: false,
+                endpoint: Some(Endpoint {
+                    url: proxy.unpinned_url(),
+                    key: EndpointKey::Secret(key.clone()),
+                }),
+            };
+            // No usage of its own: its logins' is the hub's.
+            wanted.insert(
+                account_id,
+                (account, String::new(), AccountUsage::default()),
+            );
         }
         let mut changed = false;
         // What the listing does to usage, done once the account locks are let go: listing the

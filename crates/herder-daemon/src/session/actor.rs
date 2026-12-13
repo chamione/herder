@@ -1779,11 +1779,11 @@ impl Actor {
 
     /// Moves the session, between turns, off an account of the host's own that is no longer
     /// configured, such as one the hub provides that `use_hub_accounts` removed: to the best
-    /// available account of its provider, which is one of the hub's logins when there is one.
-    /// A turn running on it kept going; a missing hub login waits for the hub instead.
+    /// available account of its provider, which is Hub when the hub has a login of it. A turn
+    /// running on it kept going; a missing account of the hub's waits for the hub instead.
     async fn leave_removed_account(&mut self) {
         let account_id = &self.session.account_id;
-        if super::is_hub_login_account(account_id) || self.inner.account(account_id).is_some() {
+        if super::is_hub_account(account_id) || self.inner.account(account_id).is_some() {
             return;
         }
         let Some(to) = self

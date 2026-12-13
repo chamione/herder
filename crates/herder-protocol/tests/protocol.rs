@@ -2381,6 +2381,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
             label: format!("{} work", provider.as_str()),
             needs_login: (provider == Provider::Claude).then(at),
             hub_login: (provider == Provider::Gemini).then(|| "gemini-ada.json".into()),
+            hub_proxy: false,
             provided_by_hub: (provider == Provider::Codex)
                 .then(|| AccountId::new("vault-codex-ada")),
             provider,

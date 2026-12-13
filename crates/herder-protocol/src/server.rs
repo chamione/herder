@@ -577,6 +577,12 @@ pub struct Account {
     /// `set_provider_login`, and it leaves the list when the hub drops the login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_login: Option<String>,
+    /// Whether it is the hub's proxy itself, unpinned: the account, named Hub, a host linked
+    /// to a hub whose CLIProxyAPI holds logins has for each provider those logins serve. Its
+    /// sessions run on whichever of them the proxy picks, one with room; the host adds it and
+    /// removes it with the logins, and its client key never leaves the host.
+    #[serde(default)]
+    pub hub_proxy: bool,
     /// Since when the account needs logging in again on this host: a turn on it failed as
     /// `auth`. Its sessions hold their prompts meanwhile (`needs_login`); herder never moves
     /// them to another account by itself. Cleared by logging in again, or by the next turn on

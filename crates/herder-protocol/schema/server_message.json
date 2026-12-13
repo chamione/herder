@@ -612,6 +612,11 @@
             "null"
           ]
         },
+        "hub_proxy": {
+          "description": "Whether it is the hub's proxy itself, unpinned: the account, named Hub, a host linked\nto a hub whose CLIProxyAPI holds logins has for each provider those logins serve. Its\nsessions run on whichever of them the proxy picks, one with room; the host adds it and\nremoves it with the logins, and its client key never leaves the host.",
+          "type": "boolean",
+          "default": false
+        },
         "key_secret": {
           "description": "The secret on the host's hub an endpoint account's client key is fetched from, when\nthe host does not keep the key itself; never the value.",
           "anyOf": [

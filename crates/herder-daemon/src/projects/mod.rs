@@ -228,7 +228,7 @@ impl Overrides {
     }
 
     /// Removes the accounts `replaced` names from the config file, pointing projects that
-    /// default to one at the hub login taking its place ([`crate::config::use_hub_accounts`]).
+    /// default to one at the hub's account taking its place ([`crate::config::use_hub_accounts`]).
     /// Blocks on the file system.
     pub fn use_hub_accounts(
         &self,
