@@ -1312,6 +1312,17 @@ The session's **Switch** sheet is gone: the composer's account menu (`FooterMenu
 account on the machine, the session's provider's first; another provider's account moves the
 session onto its default model, and the model menu picks the model.
 
+The account menu (and the model menu's Account section) has one row per login
+(`SettingsOption.accounts`), grouped by provider under its mark: a machine's own login and a hub
+login of the same email are one row, whichever is current, else whichever is not signed out
+there. A row is named by its email, else its label; an account on an API server's key (an
+endpoint account) says **API key** under it. No Hub or Fallback marks: when a provider has more
+than one account, one caption under the rows says "If an account hits its limit, the session
+moves to the next." The footer chip names the account the same way. A new session's draft
+follows its machine's accounts as they come (a hub's logins arrive once the machine has fetched
+them), so a machine just set up starts on them; with none it says "<machine> has no accounts
+yet."
+
 ### 8.9 You page (P22.7)
 
 `YouPage` replaces People › You: Hub's Your devices rows and your row in People open it

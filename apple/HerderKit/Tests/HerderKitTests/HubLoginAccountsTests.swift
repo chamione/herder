@@ -70,15 +70,31 @@ struct HubLoginAccountsTests {
         #expect(main.title == "ada@example.com" && main.subtitle == "Main" && main.hubLogin == nil)
     }
 
-    @Test func thePickerListsEachHubLoginMarked() {
+    @Test func thePickerListsEachLoginOnceByItsEmail() {
         let accounts = hubLoginFleetMachines()[0].accounts
         let options = SettingsOption.accounts(accounts, current: "main")
-        // Work shares the host login's email, yet is its own option.
-        #expect(options.map(\.id) == ["main", "vault-work", "vault-ops", "vault-spare"])
-        #expect(options.map(\.title) == ["Main", "Work", "ops@example.com", "Spare"])
-        #expect(options.map(\.subtitle) == ["ada@example.com", "ada@example.com", nil, nil])
-        #expect(options.map(\.badges) == [[], ["Hub"], ["Hub"], ["Hub", "Fallback"]])
-        #expect(options[1].usage == 81 && options[1].detail == "Weekly 19% left")
+        // Work is the hub's login of Main's email: one row, the current one.
+        #expect(options.map(\.id) == ["main", "vault-ops", "vault-spare"])
+        #expect(options.map(\.title) == ["ada@example.com", "ops@example.com", "Spare"])
+        #expect(options.allSatisfy { $0.subtitle == nil })
+        #expect(options[0].usage == 5)
+        // With none picked, the login is whichever of the two is not signed out here.
+        var signedOut = accounts
+        signedOut[0].needsLogin = "2026-12-01T00:00:00Z"
+        #expect(SettingsOption.accounts(signedOut, current: nil).map(\.id) == ["vault-work", "vault-ops", "vault-spare"])
+    }
+
+    @Test func anAccountOnAnApiServersKeySaysSo() {
+        let vault = Account(accountId: "vault", provider: "claude", label: "Vault", configDir: nil, email: nil,
+                            usage: [], endpoint: "https://cpa.lan:8317")
+        let cursor = Account(accountId: "cursor", provider: "cursor", label: "Cursor", configDir: nil, email: nil, usage: [])
+        let options = SettingsOption.accounts(hubLoginFleetMachines()[0].accounts + [cursor, vault], current: "main")
+        // Grouped by provider: Vault joins the Claude rows, above Cursor.
+        #expect(options.map(\.id) == ["main", "vault-ops", "vault-spare", "vault", "cursor"])
+        #expect(options[3].title == "Vault" && options[3].subtitle == "API key")
+        #expect(SettingsSection.accounts([cursor], current: nil) { _ in }.caption == nil)
+        #expect(SettingsSection.accounts([cursor, vault], current: nil) { _ in }.caption == nil)
+        #expect(SettingsSection.accounts(hubLoginFleetMachines()[0].accounts, current: nil) { _ in }.caption != nil)
     }
 
     @Test func pickingAHubLoginSwitchesTheSessionToIt() {

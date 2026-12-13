@@ -131,6 +131,88 @@ pub fn default_account<'a>(
         .min_by(|a, b| busiest(a).total_cmp(&busiest(b)))
 }
 
+/// Who `account` is signed in as: its email, else its label or its hub login's name when
+/// that reads as an email (the hub names a login `<provider>-<email>.json`).
+fn person(account: &Account) -> Option<String> {
+    let email_like = |text: &str| {
+        let text = text.trim();
+        let (user, domain) = text.split_once('@')?;
+        (!user.is_empty() && domain.contains('.') && !domain.contains('@') && !text.contains(' '))
+            .then(|| text.to_lowercase())
+    };
+    let hub = account.hub_login.as_deref().and_then(|name| {
+        let stem = name.strip_suffix(".json").unwrap_or(name);
+        let prefix = format!("{}-", account.provider.as_str());
+        email_like(stem.strip_prefix(&prefix).unwrap_or(stem))
+    });
+    account
+        .email
+        .as_deref()
+        .and_then(email_like)
+        .or_else(|| email_like(&account.label))
+        .or(hub)
+}
+
+/// Whether `account` runs on an API server's key the owner set up, not on a login.
+fn on_api_key(account: &Account) -> bool {
+    account.endpoint.is_some() && account.hub_login.is_none()
+}
+
+/// What an account's row says: its email, else its label; "API key" after one on an API
+/// server's key.
+pub fn account_title(account: &Account) -> String {
+    let name = account
+        .email
+        .clone()
+        .or_else(|| person(account))
+        .unwrap_or_else(|| account.label.clone());
+    if on_api_key(account) {
+        format!("{name} · API key")
+    } else {
+        name
+    }
+}
+
+/// A machine's accounts as the menu lists them, one per login, grouped by provider in the
+/// order each first comes: a machine's own login and a hub login signed in as the same email
+/// are one, the `current` one, else the one not signed out there, else the first.
+pub fn account_rows<'a>(accounts: &'a [Account], current: Option<&AccountId>) -> Vec<&'a Account> {
+    let login = |a: &Account| match person(a) {
+        Some(who) if !on_api_key(a) => format!("{}/{who}", a.provider.as_str()),
+        _ => a.account_id.as_str().to_owned(),
+    };
+    let mut rows: Vec<(String, &Account)> = Vec::new();
+    for account in accounts {
+        let key = login(account);
+        match rows.iter_mut().find(|(k, _)| *k == key) {
+            None => rows.push((key, account)),
+            Some((_, held)) => {
+                let keep = Some(&held.account_id) == current;
+                if !keep
+                    && (Some(&account.account_id) == current
+                        || held.needs_login.is_some() && account.needs_login.is_none())
+                {
+                    *held = account;
+                }
+            }
+        }
+    }
+    let mut providers: Vec<&Provider> = Vec::new();
+    for (_, row) in &rows {
+        if !providers.contains(&&row.provider) {
+            providers.push(&row.provider);
+        }
+    }
+    providers
+        .into_iter()
+        .flat_map(|p| {
+            rows.iter()
+                .filter(move |(_, a)| a.provider == *p)
+                .map(|(_, a)| *a)
+        })
+        .collect()
+}
+
 /// What the page holds while a draft is shown.
 #[derive(Default)]
 struct State {
@@ -428,7 +510,13 @@ impl DraftPage {
         if self.state.borrow().draft.is_none() {
             return;
         }
-        self.state.borrow_mut().machines = machines.to_vec();
+        {
+            let mut state = self.state.borrow_mut();
+            state.machines = machines.to_vec();
+            // A machine's accounts can come after the draft opens: a hub's logins do once the
+            // machine has fetched them from its hub, so a machine just set up has none at first.
+            settle_provider(&mut state);
+        }
         self.redraw();
     }
 
@@ -483,28 +571,8 @@ impl DraftPage {
             let Some(draft) = state.draft.as_mut() else {
                 return;
             };
-            draft.host_id = host_id.clone();
-            let project = draft.project_id.clone();
-            // The provider stays while the machine has an account of it.
-            let machine = state
-                .machines
-                .iter()
-                .find(|m| m.host_id == host_id)
-                .cloned();
-            if let Some(machine) = machine {
-                let keeps = state
-                    .provider
-                    .as_ref()
-                    .is_some_and(|p| machine.accounts.iter().any(|a| a.provider == *p));
-                if !keeps {
-                    state.provider = default_provider(&machine, project.as_ref());
-                    state.model = state
-                        .provider
-                        .as_ref()
-                        .map(|p| default_model(p).to_owned())
-                        .unwrap_or_default();
-                }
-            }
+            draft.host_id = host_id;
+            settle_provider(&mut state);
         });
         picked("account", |page, id| {
             let mut state = page.state.borrow_mut();
@@ -633,20 +701,43 @@ impl DraftPage {
             .set_child(Some(&control_label("computer-symbolic", &machine_name)));
 
         let account = machine.and_then(|m| current_account(&state, m));
+        // One section per provider, under its name; a line under them when a session has
+        // another account to move to at a limit.
         let menu = gio::Menu::new();
-        for a in machine.map(|m| m.accounts.as_slice()).unwrap_or_default() {
-            menu.append(
-                Some(&format!("{} · {}", a.label, provider_name(&a.provider))),
-                Some(&gio::Action::print_detailed_name(
-                    "draft.account",
-                    Some(&a.account_id.as_str().to_variant()),
-                )),
+        let rows = account_rows(
+            machine.map(|m| m.accounts.as_slice()).unwrap_or_default(),
+            account.map(|a| &a.account_id),
+        );
+        let mut rotates = false;
+        for (i, row) in rows.iter().enumerate() {
+            if i > 0 && rows[i - 1].provider == row.provider {
+                rotates = true;
+                continue;
+            }
+            let section = gio::Menu::new();
+            for a in rows[i..].iter().take_while(|a| a.provider == row.provider) {
+                section.append(
+                    Some(&account_title(a)),
+                    Some(&gio::Action::print_detailed_name(
+                        "draft.account",
+                        Some(&a.account_id.as_str().to_variant()),
+                    )),
+                );
+            }
+            menu.append_section(Some(&provider_name(&row.provider)), &section);
+        }
+        if rotates {
+            let caption = gio::Menu::new();
+            caption.append(
+                Some("If an account hits its limit, the session moves to the next."),
+                None,
             );
+            menu.append_section(None, &caption);
         }
         self.account.set_menu_model(Some(&menu));
         self.account.set_child(Some(&control_label(
             "avatar-default-symbolic",
-            account.map_or("No account", |a| a.label.as_str()),
+            &account.map_or_else(|| "No account".to_owned(), account_title),
         )));
 
         let menu = gio::Menu::new();
@@ -725,7 +816,7 @@ impl DraftPage {
             let Some(account) = machine.and_then(|m| current_account(&state, m)) else {
                 let error = match state.provider.as_ref().map(provider_name) {
                     Some(provider) => format!("{machine_name} has no {provider} account."),
-                    None => format!("{machine_name} has no account."),
+                    None => format!("{machine_name} has no accounts yet."),
                 };
                 drop(state);
                 self.show_error(Some(&error));
@@ -828,6 +919,29 @@ impl DraftPage {
     }
 }
 
+/// Keeps the draft's provider while its machine has an account of it, else takes the
+/// machine's default provider and its default model.
+fn settle_provider(state: &mut State) {
+    let Some(draft) = state.draft.as_ref() else {
+        return;
+    };
+    let Some(machine) = state.machines.iter().find(|m| m.host_id == draft.host_id) else {
+        return;
+    };
+    let keeps = state
+        .provider
+        .as_ref()
+        .is_some_and(|p| machine.accounts.iter().any(|a| a.provider == *p));
+    if !keeps {
+        let provider = default_provider(machine, draft.project_id.as_ref());
+        state.model = provider
+            .as_ref()
+            .map(|p| default_model(p).to_owned())
+            .unwrap_or_default();
+        state.provider = provider;
+    }
+}
+
 /// The account picked when it is of the provider on `machine`, else the default one.
 fn current_account<'a>(state: &State, machine: &'a Machine) -> Option<&'a Account> {
     let project = state.draft.as_ref().and_then(|d| d.project_id.as_ref());
@@ -894,5 +1008,53 @@ mod tests {
         assert_eq!(default_model(&claude), "claude-opus-5-5");
         assert_eq!(provider_name(&Provider::Opencode), "OpenCode");
         assert_eq!(provider_name(&Provider::Other("amp".to_owned())), "Amp");
+    }
+
+    #[test]
+    fn the_menu_lists_each_login_once_by_its_email() {
+        let mut own = account("claude/ada", "claude", 5.0, false);
+        own.email = Some("ada@example.com".to_owned());
+        let mut hub = account("vault-work", "claude", 40.0, false);
+        hub.label = "Work".to_owned();
+        hub.hub_login = Some("claude-ADA@example.com.json".to_owned());
+        hub.endpoint = Some("https://cpa.lan:8317".to_owned());
+        let mut vault = account("vault", "claude", 0.0, false);
+        vault.label = "Vault".to_owned();
+        vault.endpoint = Some("https://vault.lan".to_owned());
+        let cursor = account("cursor", "cursor", 0.0, false);
+        let accounts = vec![own.clone(), cursor, hub, vault];
+        let rows = |current: Option<&str>, accounts: &[Account]| {
+            account_rows(accounts, current.map(AccountId::new).as_ref())
+                .into_iter()
+                .map(|a| (a.account_id.as_str().to_owned(), account_title(a)))
+                .collect::<Vec<_>>()
+        };
+        let named = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(id, title)| ((*id).to_owned(), (*title).to_owned()))
+                .collect::<Vec<_>>()
+        };
+        // The hub's login of Ada's email is her own login's row; Claude's rows come first.
+        assert_eq!(
+            rows(None, &accounts),
+            named(&[
+                ("claude/ada", "ada@example.com"),
+                ("vault", "Vault · API key"),
+                ("cursor", "cursor"),
+            ])
+        );
+        assert_eq!(rows(Some("vault-work"), &accounts)[0].0, "vault-work");
+        // Signed out here, her own login gives way to the hub's.
+        let mut signed_out = accounts.clone();
+        signed_out[0] = serde_json::from_value(serde_json::json!({
+            "account_id": "claude/ada", "provider": "claude", "label": "claude/ada",
+            "email": "ada@example.com", "needs_login": "2026-12-01T00:00:00Z", "usage": [],
+        }))
+        .expect("an account");
+        assert_eq!(
+            rows(None, &signed_out)[0],
+            ("vault-work".to_owned(), "ada@example.com".to_owned())
+        );
     }
 }

@@ -947,7 +947,7 @@ private struct Composer: View {
                 FooterMenu(section: machineSection, text: handoffText ?? machine?.name ?? "Machine",
                            help: "Where it runs; pick another machine to hand it off there",
                            busy: handoffText != nil)
-                FooterMenu(section: accountSection(accounts), text: account?.label ?? model.accountId ?? "")
+                FooterMenu(section: accountSection(accounts), text: account.map(SettingsOption.title(of:)) ?? model.accountId ?? "")
                 Spacer()
                 if let branch = model.branch {
                     // Whole or not at all: the inspector's details name it too.
@@ -985,14 +985,11 @@ private struct Composer: View {
     }
 
     /// The machine's accounts, the session's provider's first; picking one moves the session to
-    /// it, onto another provider's default model when it is another provider's.
+    /// it, onto another provider's default model when it is another provider's, as the model
+    /// button then shows.
     private func accountSection(_ accounts: [Account]) -> SettingsSection {
         let ordered = accounts.filter { $0.provider == model.provider } + accounts.filter { $0.provider != model.provider }
-        return SettingsSection(
-            kind: .account,
-            options: SettingsOption.accounts(ordered, current: model.accountId),
-            hint: ordered.contains { $0.provider != model.provider } ? "Another provider’s starts on its default model" : nil
-        ) { id in
+        return SettingsSection.accounts(ordered, current: model.accountId) { id in
             guard let other = accounts.first(where: { $0.accountId == id }) else { return }
             Task { await fleet.switchSession(key, to: other, model: "") }
         }
@@ -1166,7 +1163,7 @@ struct DraftSessionView: View {
                 draftKey: draft.key
             ) {
                 FooterMenu(section: machineSection, text: machine?.name ?? "", help: "Where it runs")
-                FooterMenu(section: accountSection, text: account?.label ?? "No account",
+                FooterMenu(section: accountSection, text: account.map(SettingsOption.title(of:)) ?? "No account",
                            help: "The account it signs in with")
                 // A chat works in a folder of its own, with nothing to branch from.
                 if !draft.isChat {
@@ -1209,6 +1206,13 @@ struct DraftSessionView: View {
             PromptDrafts.shared.save(draftContent, for: draft.key)
         }
         .onChange(of: text, initial: true) { typed?.wrappedValue = text }
+        // A machine's accounts can come after the draft opens: a hub's logins do once the
+        // machine has fetched them from its hub, so a machine just set up has none at first.
+        // A draft with no provider yet, or one the machine has no account of now, takes the
+        // machine's default as they come.
+        .onChange(of: fleet.providers(on: hostId)) {
+            if !hostId.isEmpty { choice = fleet.draftChoice(choice, movedTo: hostId, projectId: draft.projectId) }
+        }
         // Cancelled on leaving: the session then starts without pulling you back to it.
         .task(id: sent) {
             if let sent { await follow(sent) }
@@ -1287,7 +1291,7 @@ struct DraftSessionView: View {
     /// switches to that provider's default model.
     private var accountSection: SettingsSection {
         let accounts = machine?.accounts ?? []
-        return SettingsSection(kind: .account, options: SettingsOption.accounts(accounts, current: account?.accountId)) { id in
+        return SettingsSection.accounts(accounts, current: account?.accountId) { id in
             guard let picked = accounts.first(where: { $0.accountId == id }) else { return }
             accountId = id
             if picked.provider != choice.provider {
@@ -1319,7 +1323,7 @@ struct DraftSessionView: View {
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty || !images.isEmpty || !files.isEmpty else { return }
         guard let account else {
-            error = "\(machine?.name ?? "This machine") has no \(ModelCatalog.providerName(choice.provider)) account."
+            error = Fleet.noAccount(on: machine?.name ?? "This machine", provider: choice.provider)
             return
         }
         ModePreference.remember(mode, for: draft)

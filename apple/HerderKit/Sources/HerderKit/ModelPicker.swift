@@ -47,7 +47,7 @@ struct ModelPicker: View {
 struct SettingsOption: Hashable, Identifiable {
     let id: String
     let title: String
-    /// A second line under the title, as an account's email.
+    /// A second line under the title, as "API key" under an account on an API server's key.
     var subtitle: String?
     var detail: String?
     /// The provider an account signs in to, shown as its mark.
@@ -59,34 +59,47 @@ struct SettingsOption: Hashable, Identifiable {
     var unavailable: String?
     /// What to pick within it instead, as a machine's accounts; it opens them when picked.
     var children: [SettingsOption] = []
-    /// Small marks after the title: Hub for one of the hub's logins, Fallback for a
-    /// fallback-only account.
-    var badges: [String] = []
 
-    /// Accounts on a machine, each with its provider, email and busiest usage window. Accounts
-    /// signed in to the same login, by provider and email, are one option, as they share its
-    /// limits: the current one, or else the first. Each of the hub's logins is its own
-    /// option, under the label the hub gives it, marked Hub.
+    /// A machine's accounts, one row per login, grouped by provider: a machine's own login and
+    /// a hub login signed in as the same email are one row, the current one, else the one not
+    /// signed out there, else the first. A row is named by its email, else its label; an
+    /// account on an API server's key says "API key" under it.
     static func accounts(_ accounts: [Account], current: AccountId?) -> [SettingsOption] {
         let login = { (account: Account) in
-            account.hubLogin.map { "hub:\($0)" } ?? account.email.map { "\(account.provider)/\($0)" } ?? account.accountId
+            account.endpoint != nil && account.hubLogin == nil
+                ? account.accountId
+                : ProviderAccounts.person(account).map { "\(account.provider)/\($0)" } ?? account.accountId
         }
-        let currentLogin = accounts.first { $0.accountId == current }.map(login)
-        var seen: Set<String> = []
-        return accounts.filter { account in
+        var order: [String] = []
+        var picked: [String: Account] = [:]
+        for account in accounts {
             let key = login(account)
-            if key == currentLogin && account.accountId != current { return false }
-            return seen.insert(key).inserted
+            guard let held = picked[key] else {
+                order.append(key)
+                picked[key] = account
+                continue
+            }
+            if held.accountId != current
+                && (account.accountId == current || held.needsLogin != nil && account.needsLogin == nil) {
+                picked[key] = account
+            }
         }
-        .map { account in
+        let rows = order.compactMap { picked[$0] }
+        var providers: [Provider] = []
+        for row in rows where !providers.contains(row.provider) { providers.append(row.provider) }
+        return providers.flatMap { provider in rows.filter { $0.provider == provider } }.map { account in
             let busiest = account.usage.max { $0.usedPercent < $1.usedPercent }
             return SettingsOption(
-                id: account.accountId, title: account.label,
-                subtitle: account.email == account.label ? nil : account.email,
+                id: account.accountId, title: title(of: account),
+                subtitle: account.endpoint != nil && account.hubLogin == nil ? "API key" : nil,
                 detail: busiest.map { "\(Lists.usageLabel($0.window)) \(Int(max(0, 100 - $0.usedPercent).rounded()))% left" },
-                provider: account.provider, usage: busiest?.usedPercent, current: account.accountId == current,
-                badges: (account.hubLogin == nil ? [] : ["Hub"]) + (account.fallback ? ["Fallback"] : []))
+                provider: account.provider, usage: busiest?.usedPercent, current: account.accountId == current)
         }
+    }
+
+    /// What names an account: its email, else its label.
+    static func title(of account: Account) -> String {
+        account.email ?? ProviderAccounts.person(account) ?? account.label
     }
 
     /// The machines, the current one first; the others say why they cannot be picked.
@@ -118,12 +131,26 @@ struct SettingsSection: Identifiable {
     let options: [SettingsOption]
     /// What picking another option does, when that is more than a switch.
     var hint: String?
+    /// A line under the options, as what happens when an account hits its limit.
+    var caption: String?
     /// A last row that is not an option, as "Fork Session" under the machines.
     var action: Action?
     /// Picks an option's child: the option, then the child.
     var chooseChild: ((SettingsOption.ID, SettingsOption.ID) -> Void)?
     let choose: (SettingsOption.ID) -> Void
     var id: Kind { kind }
+
+    /// A machine's accounts (`SettingsOption.accounts`), saying under them that a session
+    /// moves on at a limit when it has another account to move to.
+    static func accounts(_ accounts: [Account], current: AccountId?,
+                         choose: @escaping (SettingsOption.ID) -> Void) -> SettingsSection {
+        let options = SettingsOption.accounts(accounts, current: current)
+        let providers = options.compactMap(\.provider)
+        let rotates = Set(providers).contains { provider in providers.filter { $0 == provider }.count > 1 }
+        return SettingsSection(kind: .account, options: options,
+                               caption: rotates ? "If an account hits its limit, the session moves to the next." : nil,
+                               choose: choose)
+    }
 
     /// Picks an entry of the section: another option, one of an option's children, or its
     /// action; the current option, and one with children, change nothing.
@@ -433,6 +460,14 @@ struct SettingsSectionRows: View {
                 }
             }
         }
+        if let caption = section.caption {
+            Text(caption)
+                .font(Theme.meta)
+                .foregroundStyle(Theme.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, Space.p8)
+                .padding(.vertical, Space.p4)
+        }
         if let action = section.action {
             MenuRow(entry: .action(section.kind), highlighted: $highlighted, pick: pick) {
                 Image(systemName: action.symbol).foregroundStyle(Theme.secondary).frame(width: 16)
@@ -445,16 +480,13 @@ struct SettingsSectionRows: View {
     }
 }
 
-/// An option's title and its badges, with its subtitle under it in a smaller face.
+/// An option's title, with its subtitle under it in a smaller face.
 private struct OptionTitle: View {
     let option: SettingsOption
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 6) {
-                Text(option.title).foregroundStyle(Theme.text).layoutPriority(1)
-                ForEach(option.badges, id: \.self) { Badge(text: $0) }
-            }
+            Text(option.title).foregroundStyle(Theme.text)
             if let subtitle = option.subtitle {
                 Text(subtitle).font(Theme.meta).foregroundStyle(Theme.tertiary)
             }

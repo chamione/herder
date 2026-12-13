@@ -147,7 +147,7 @@ public enum ShortcutActions {
         let choice = fleet.draftChoice(on: draft.hostId, projectId: draft.projectId)
         guard let account = fleet.defaultAccount(on: draft.hostId, projectId: draft.projectId, provider: choice.provider)
         else {
-            throw Problem("\(machineName(draft.hostId, in: fleet)) has no \(ModelCatalog.providerName(choice.provider)) account.")
+            throw Problem(Fleet.noAccount(on: machineName(draft.hostId, in: fleet), provider: choice.provider))
         }
         let mode = fleet.machines.first { $0.hostId == draft.hostId }?.projects
             .first { $0.projectId == draft.projectId }?.defaultPermissionMode ?? ModePreference.mode(for: draft)

@@ -3475,11 +3475,37 @@ fn a_chat_draft_asks_anything_and_a_machine_without_accounts_says_so() {
     assert!(!has(&page.texts(), "New worktree"));
     page.start_with("hello");
     assert!(
-        has(&page.texts(), "box has no account."),
+        has(&page.texts(), "box has no accounts yet."),
         "{:?}",
         page.texts()
     );
     assert!(sent.borrow().is_empty());
+}
+
+#[gtk::test]
+fn a_draft_opened_before_its_machines_accounts_come_starts_on_them() {
+    let (window, sent) = drafting();
+    let mut fleet = machines(SessionStatus::Idle);
+    let accounts = std::mem::take(&mut fleet[0].accounts);
+    window.show_machines(&fleet);
+    window.open_draft(crate::draft::Draft {
+        host_id: HostId::new("h1"),
+        project_id: None,
+    });
+    // The hub's logins come once the machine has fetched them.
+    fleet[0].accounts = accounts;
+    window.show_machines(&fleet);
+    let page = window.draft_page();
+    assert!(has(&page.texts(), "claude-opus-5-5"), "{:?}", page.texts());
+    page.start_with("hello");
+    until("the session", || !sent.borrow().is_empty());
+    assert!(matches!(
+        &sent.borrow()[0],
+        CommandBody::CreateSession {
+            provider: Some(herder_protocol::Provider::Claude),
+            ..
+        }
+    ));
 }
 
 /// A folder of `/home/dev` as its machine lists it: a file, a folder and a repository.

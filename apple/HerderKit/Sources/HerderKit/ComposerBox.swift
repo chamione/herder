@@ -692,9 +692,16 @@ struct CircleButton: View {
 }
 
 extension Fleet {
-    /// The providers a machine has accounts for.
+    /// The providers a machine has accounts for, in a steady order, so a view can follow them.
     func providers(on hostId: HostId) -> [Provider] {
-        Array(Set(machines.first { $0.hostId == hostId }?.accounts.map(\.provider) ?? []))
+        Set(machines.first { $0.hostId == hostId }?.accounts.map(\.provider) ?? []).sorted()
+    }
+
+    /// Why a new session cannot start on machine `name`: it has no account of `provider`, or
+    /// none at all while no provider is picked.
+    static func noAccount(on name: String, provider: Provider) -> String {
+        provider.isEmpty ? "\(name) has no accounts yet."
+            : "\(name) has no \(ModelCatalog.providerName(provider)) account."
     }
 
     /// The model menu's groups on a machine: the providers' models with the ones used there.

@@ -90,13 +90,14 @@ struct SettingsMenuTests {
             Account(accountId: "work", provider: "claude", label: "Work", configDir: nil, email: nil, usage: []),
         ]
         let options = SettingsOption.accounts(accounts, current: "work")
-        #expect(options.map(\.id) == ["main", "gpt", "work"])
-        #expect(options.map(\.provider) == ["claude", "codex", "claude"])
+        // Grouped by provider, in the order each first comes.
+        #expect(options.map(\.id) == ["main", "work", "gpt"])
+        #expect(options.map(\.provider) == ["claude", "claude", "codex"])
         #expect(options[0].detail == "Weekly 38% left")
         #expect(options[0].usage == 61.6)
-        #expect(options.map(\.current) == [false, false, true])
+        #expect(options.map(\.current) == [false, true, false])
         // No usage reported: no detail and no meter.
-        #expect(options[2].detail == nil && options[2].usage == nil)
+        #expect(options[1].detail == nil && options[1].usage == nil)
     }
 
     @Test func accountsOfOneLoginAreOneOption() {
@@ -113,10 +114,11 @@ struct SettingsMenuTests {
         // The first of a login stands for it, or the current one; accounts without an email
         // are each their own.
         let first = SettingsOption.accounts(accounts, current: nil)
-        #expect(first.map(\.id) == ["main", "gpt", "other", "again"])
-        #expect(first.map(\.subtitle) == ["dev@example.com", "dev@example.com", nil, nil])
+        #expect(first.map(\.id) == ["main", "other", "again", "gpt"])
+        // Named by the email, else the label.
+        #expect(first.map(\.title) == ["dev@example.com", "Other", "Again", "dev@example.com"])
         let current = SettingsOption.accounts(accounts, current: "security")
-        #expect(current.map(\.id) == ["security", "gpt", "other", "again"])
+        #expect(current.map(\.id) == ["security", "other", "again", "gpt"])
         #expect(current.map(\.current) == [true, false, false, false])
     }
 
@@ -227,5 +229,21 @@ struct DraftModelTests {
         #expect(fleet.draftChoice(codex, movedTo: "b", projectId: nil) == .init(provider: "claude", model: "claude-opus-5-5"))
         let sonnet = ModelCatalog.Choice(provider: "claude", model: "claude-sonnet-5-5")
         #expect(fleet.draftChoice(sonnet, movedTo: "b", projectId: nil) == sonnet)
+    }
+
+    @Test func aMachineWhoseHubLoginsComeLaterStartsOnThem() throws {
+        // Just set up, the machine has no accounts until it fetches its hub's logins.
+        let fleet = try #require(makeFleet([machine("air", name: "MacBookAir", sessions: [])]))
+        let empty = fleet.draftChoice(on: "air", projectId: nil)
+        #expect(empty.provider.isEmpty)
+        #expect(Fleet.noAccount(on: "MacBookAir", provider: empty.provider) == "MacBookAir has no accounts yet.")
+        var air = machine("air", name: "MacBookAir", sessions: [])
+        air.accounts = [hubLoginAccount("work", name: "claude-ada@example.com.json", label: "Work", email: "ada@example.com")]
+        fleet.setMachinesForTesting([air])
+        // What the draft does as the machine's providers change.
+        let choice = fleet.draftChoice(empty, movedTo: "air", projectId: nil)
+        #expect(choice == .init(provider: "claude", model: "claude-opus-5-5"))
+        #expect(fleet.defaultAccount(on: "air", projectId: nil, provider: choice.provider)?.accountId == "vault-work")
+        #expect(Fleet.noAccount(on: "MacBookAir", provider: "codex") == "MacBookAir has no Codex account.")
     }
 }
