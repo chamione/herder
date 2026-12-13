@@ -329,6 +329,7 @@ mod tests {
                     endpoint: None,
                     key_secret: None,
                     hub_login: None,
+                    provided_by_hub: None,
                 })
                 .collect(),
             failover: FailoverSettings::default(),

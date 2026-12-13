@@ -71,6 +71,24 @@ struct MachineAttentionTests {
         #expect(HostNeed.github.title(on: air.name, project: true) == "MacBookAir can’t reach GitHub with SSH")
     }
 
+    @Test func listsTheAccountsTheHubProvidesAsOneCard() {
+        let mine = Account(accountId: "claude-main", provider: "claude", label: "Main", configDir: nil,
+                           email: "ada@example.com", usage: [], providedByHub: "vault-ada")
+        let proxy = Account(accountId: "vault", provider: "claude", label: "Vault", configDir: "~/.herder/accounts/vault",
+                            email: nil, usage: [], endpoint: "http://172.20.40.200:8317", providedByHub: "vault-ada")
+        let codex = Account(accountId: "codex-main", provider: "codex", label: "ChatGPT", configDir: nil, email: nil, usage: [])
+        let devbox = machine("a", name: "trash-can-01", sessions: [], accounts: [mine, codex, proxy])
+        let attention = MachineAttention(machine: devbox, versions: ProviderVersions(machines: [devbox]))
+        #expect(attention.providedByHub.map(\.accountId) == ["claude-main", "vault"])
+        #expect(MachineAttention.providedTitle(2, machine: "trash-can-01")
+                    == "trash-can-01 has 2 accounts your hub already provides")
+        #expect(MachineAttention.providedTitle(1, machine: "trash-can-01")
+                    == "trash-can-01 has 1 account your hub already provides")
+        // The word Vault is never shown: the hub's proxy is the Hub proxy.
+        #expect(attention.providedNames == "ada@example.com, Hub proxy")
+        #expect(!attention.isEmpty)
+    }
+
     @Test func aMemberHasNoUpdatesToRun() {
         let devbox = machine("a", name: "devbox", sessions: [],
                              providers: [status("claude", "2.1.9 (Claude Code)", latest: "2.1.20")], role: .member)

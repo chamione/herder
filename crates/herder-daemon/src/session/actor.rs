@@ -1777,6 +1777,26 @@ impl Actor {
         self.set_status(SessionStatus::Moved).await;
     }
 
+    /// Moves the session, between turns, off an account of the host's own that is no longer
+    /// configured, such as one the hub provides that `use_hub_accounts` removed: to the best
+    /// available account of its provider, which is one of the hub's logins when there is one.
+    /// A turn running on it kept going; a missing hub login waits for the hub instead.
+    async fn leave_removed_account(&mut self) {
+        let account_id = &self.session.account_id;
+        if super::is_hub_login_account(account_id) || self.inner.account(account_id).is_some() {
+            return;
+        }
+        let Some(to) = self
+            .inner
+            .available_account(&self.session.provider, Some(account_id))
+        else {
+            return;
+        };
+        if let Err(err) = self.switch(None, to, Switch::Account).await {
+            warn!(session_id = %self.session.session_id, "cannot leave a removed account: {}", err.message);
+        }
+    }
+
     /// Moves the session to `account_id` as `to` says, between turns: stops the current CLI
     /// and journals the switch, so the next prompt starts the new account's CLI seeded with
     /// the transcript.
@@ -1962,6 +1982,7 @@ impl Actor {
                 self.set_status(SessionStatus::WaitingForCapacity).await;
                 return;
             }
+            self.leave_removed_account().await;
             let Some(prompt) = self.queue.pop_front() else {
                 return;
             };

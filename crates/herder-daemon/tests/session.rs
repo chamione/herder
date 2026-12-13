@@ -4403,6 +4403,50 @@ async fn a_hub_login_the_host_has_yet_to_have_from_its_hub_waits_and_retries_ins
 }
 
 #[tokio::test]
+async fn a_session_on_a_removed_account_moves_to_a_hub_login_on_its_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Switching::open(
+        dir.path(),
+        &[(Provider::Claude, Scripted::new(&[]))],
+        &[("claude-main", Provider::Claude)],
+        Vec::new(),
+    )
+    .await;
+    let session = daemon.create("claude-main").await;
+    daemon.shutdown.cancel();
+    drop(daemon);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Started again without it, as `use_hub_accounts` leaves the host: one of the hub's
+    // logins comes before the host's other account, though that one's id sorts first.
+    let claude = Scripted::new(&["moved_off_removed_account.jsonl"]);
+    let mut daemon = Switching::open(
+        dir.path(),
+        &[(Provider::Claude, claude.clone())],
+        &[
+            ("claude-alt", Provider::Claude),
+            ("vault-claude-ada", Provider::Claude),
+        ],
+        Vec::new(),
+    )
+    .await;
+    daemon.send(&session, "Refactor the parser.").await;
+
+    let journal = daemon.settled(&session, SessionStatus::Idle).await;
+    let described = describe(&journal);
+    assert!(
+        described.contains(&"-: account_switched vault-claude-ada".to_owned()),
+        "{described:#?}"
+    );
+    let starts = claude.starts();
+    let [on_hub] = starts.as_slice() else {
+        panic!("expected one start, got {starts:?}");
+    };
+    assert_eq!(on_hub.config_dir, Some(dir.path().join("vault-claude-ada")));
+    daemon.shutdown.cancel();
+}
+
+#[tokio::test]
 async fn an_unreachable_codex_endpoint_account_fails_over_to_a_codex_login_account() {
     let dir = tempfile::tempdir().unwrap();
     let codex = Scripted::new(&["failover_unreachable_codex.jsonl", "failover_retry.jsonl"]);

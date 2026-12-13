@@ -358,7 +358,7 @@ fn hub_login_account(pin: &str) -> AccountId {
 }
 
 /// Whether `account_id` names the account on a hub login ([`hub_login_account`]).
-fn is_hub_login_account(account_id: &AccountId) -> bool {
+pub(crate) fn is_hub_login_account(account_id: &AccountId) -> bool {
     account_id.as_str().starts_with(HUB_LOGIN_PREFIX)
 }
 
@@ -575,6 +575,7 @@ impl Inner {
     /// Every account, with `usage`, as clients see them.
     fn account_list(&self, usage: &crate::usage::Known) -> Vec<Account> {
         let needs_login = self.limits.logins().borrow().clone();
+        let proxy = self.secrets.get().and_then(|secrets| secrets.cliproxyapi());
         // The accounts first, then the hub's logins: the order `set_hub_logins` writes them
         // in. The other order deadlocks with it.
         let accounts = self.accounts_lock();
@@ -582,7 +583,13 @@ impl Inner {
             .hub_logins
             .read()
             .unwrap_or_else(PoisonError::into_inner);
-        crate::accounts::list(&accounts, usage, &needs_login, &hub_logins)
+        crate::accounts::list(
+            &accounts,
+            usage,
+            &needs_login,
+            &hub_logins,
+            proxy.as_deref(),
+        )
     }
 
     /// Notes that `account_id` hit its limit just now; failover passes it over until it resets.
@@ -956,6 +963,7 @@ impl SessionManager {
             CommandBody::RemoveProject { project_id } => {
                 return self.remove_project(&project_id).await;
             }
+            CommandBody::UseHubAccounts => return self.use_hub_accounts().await,
             CommandBody::SetProjectIcon { project_id, icon } => {
                 return self.set_project_icon(&project_id, icon).await;
             }
@@ -2398,6 +2406,56 @@ impl SessionManager {
         self.skill_accounts();
         self.refresh_skills();
         Ok(())
+    }
+
+    /// Removes every account of the host's own that its hub already provides
+    /// ([`Account::provided_by_hub`]) from the config file and from the accounts sessions may
+    /// run on, pointing projects that default to one at the hub login taking its place, and
+    /// announces the new list. Config dirs stay on disk, unread. Sessions on them keep
+    /// running; the next turn of each moves to another account ([`actor`]).
+    async fn use_hub_accounts(&self) -> Result<CommandResult, ErrorInfo> {
+        let inner = &self.inner;
+        let _settings = inner.account_settings.lock().await;
+        let replaced: BTreeMap<AccountId, AccountId> = self
+            .accounts()
+            .into_iter()
+            .filter_map(|account| Some((account.account_id, account.provided_by_hub?)))
+            .collect();
+        if replaced.is_empty() {
+            return Err(error(
+                ErrorCode::BadRequest,
+                "the hub provides none of this machine's accounts",
+            ));
+        }
+        let (_, overrides) = self.projects()?;
+        let saved = replaced.clone();
+        tokio::task::spawn_blocking(move || overrides.use_hub_accounts(&saved))
+            .await
+            .map_err(|err| error(ErrorCode::Internal, format!("{err}")))?
+            .map_err(|err| {
+                error(
+                    ErrorCode::Conflict,
+                    format!("cannot use the hub's accounts: {err:#}"),
+                )
+            })?;
+        {
+            let mut accounts = inner
+                .accounts
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            for account_id in replaced.keys() {
+                accounts.remove(account_id);
+            }
+        }
+        for account_id in replaced.keys() {
+            inner.usage.forget(account_id);
+        }
+        info!(accounts = ?replaced.keys().collect::<Vec<_>>(), "accounts the hub provides removed");
+        inner.journal.sink().accounts_changed(&self.accounts());
+        inner.refresh_usage.stale();
+        self.skill_accounts();
+        self.refresh_skills();
+        Ok(CommandResult::Applied)
     }
 
     /// Starts probing every account's usage ([`crate::usage`]) until the manager's shutdown.

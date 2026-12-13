@@ -1,0 +1,5 @@
+# The first prompt of a session whose account was removed, on the hub login it moved to.
+{"expect": {"type": "send_prompt", "turn_id": "turn-1", "text": "Refactor the parser."}}
+{"emit": {"type": "turn_started", "turn_id": "turn-1"}}
+{"emit": {"type": "item_completed", "item": {"id": "b-1", "turn_id": "turn-1", "body": {"type": "assistant_message", "text": "Refactored the parser."}}}}
+{"emit": {"type": "turn_completed", "turn_id": "turn-1"}}

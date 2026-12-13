@@ -831,11 +831,27 @@ public final class Fleet {
         return pick(machine.accounts.filter { provider == nil || $0.provider == provider })
     }
 
-    /// Of `candidates`, the one with the most room left, a fallback-only one only once every
-    /// other is used up.
+    /// Of `candidates`, as the machine picks: one of the hub's logins before the machine's own
+    /// accounts, a fallback-only one only once every other is used up, and of those the one
+    /// with the most room left.
     func pick(_ candidates: [Account]) -> Account? {
-        let rotating = candidates.filter { !$0.fallback && busiest($0) < 100 }
-        return (rotating.isEmpty ? candidates : rotating).min { busiest($0) < busiest($1) }
+        let usable = candidates.filter { busiest($0) < 100 }
+        return (usable.isEmpty ? candidates : usable).min { rank($0) < rank($1) }
+    }
+
+    private func rank(_ account: Account) -> (Int, Int, Double) {
+        (account.hubLogin == nil ? 1 : 0, account.fallback ? 1 : 0, busiest(account))
+    }
+
+    /// Removes `hostId`'s own accounts its hub already provides, which the hub's logins take
+    /// the place of (`use_hub_accounts`). Nil once done; else the machine's refusal.
+    func useHubAccounts(on hostId: HostId) async -> String? {
+        do {
+            _ = try await client.send(hostId: hostId, command: .useHubAccounts)
+            return nil
+        } catch {
+            return describe(error)
+        }
     }
 
     private func busiest(_ account: Account) -> Double {

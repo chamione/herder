@@ -1023,6 +1023,7 @@ pub enum CommandBody {
     RemoveAccount {
         account_id: AccountId,
     },
+    UseHubAccounts,
     InstallProvider {
         provider: Provider,
         cols: u16,
@@ -2012,6 +2013,8 @@ pub struct Account {
     pub key_secret: Option<SecretRef>,
     #[uniffi(default)]
     pub hub_login: Option<String>,
+    #[uniffi(default)]
+    pub provided_by_hub: Option<AccountId>,
 }
 
 #[uniffi::remote(Record)]

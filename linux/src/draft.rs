@@ -91,8 +91,9 @@ pub fn default_provider(machine: &Machine, project_id: Option<&ProjectId>) -> Op
 }
 
 /// The account a new session runs on, so nobody has to pick one: the project's default
-/// account when it fits the provider, else the provider's account with the most room left, a
-/// fallback-only one only once every other is used up, as the machine itself picks.
+/// account when it fits the provider, else, as the machine itself picks, one of the hub's
+/// logins before the machine's own accounts, a fallback-only one only once every other is
+/// used up, and of those the one with the most room left.
 pub fn default_account<'a>(
     machine: &'a Machine,
     project_id: Option<&ProjectId>,
@@ -117,18 +118,17 @@ pub fn default_account<'a>(
             .fold(0.0_f64, f64::max)
     };
     let candidates: Vec<&Account> = machine.accounts.iter().filter(fits).collect();
-    let rotating: Vec<&Account> = candidates
+    let open: Vec<&Account> = candidates
         .iter()
         .copied()
-        .filter(|a| !a.fallback && busiest(a) < 100.0)
+        .filter(|a| busiest(a) < 100.0)
         .collect();
-    let pool = if rotating.is_empty() {
-        candidates
-    } else {
-        rotating
-    };
-    pool.into_iter()
-        .min_by(|a, b| busiest(a).total_cmp(&busiest(b)))
+    let pool = if open.is_empty() { candidates } else { open };
+    pool.into_iter().min_by(|a, b| {
+        (a.hub_login.is_none(), a.fallback)
+            .cmp(&(b.hub_login.is_none(), b.fallback))
+            .then(busiest(a).total_cmp(&busiest(b)))
+    })
 }
 
 /// Who `account` is signed in as: its email, else its label or its hub login's name when
@@ -1008,6 +1008,28 @@ mod tests {
         assert_eq!(default_model(&claude), "claude-opus-5-5");
         assert_eq!(provider_name(&Provider::Opencode), "OpenCode");
         assert_eq!(provider_name(&Provider::Other("amp".to_owned())), "Amp");
+    }
+
+    #[test]
+    fn a_draft_starts_on_a_hub_login_before_the_machines_own() {
+        let mut machine = crate::lists::tests::machine("h1", "box", Vec::new());
+        let mut busy_hub = account("vault-work", "claude", 60.0, false);
+        busy_hub.hub_login = Some("claude-ada@example.com.json".to_owned());
+        let mut spare_hub = account("vault-spare", "claude", 0.0, true);
+        spare_hub.hub_login = Some("claude-spare.json".to_owned());
+        machine.accounts = vec![
+            account("claude-main", "claude", 5.0, false),
+            spare_hub,
+            busy_hub,
+            account("codex", "codex", 10.0, false),
+        ];
+        let picked = |provider: Provider| {
+            default_account(&machine, None, Some(&provider)).map(|a| a.account_id.to_string())
+        };
+        // The hub's rotating login, though the machine's own has more room.
+        assert_eq!(picked(Provider::Claude).as_deref(), Some("vault-work"));
+        // The hub has no Codex login: the machine's own.
+        assert_eq!(picked(Provider::Codex).as_deref(), Some("codex"));
     }
 
     #[test]

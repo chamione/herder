@@ -795,6 +795,7 @@ fn client_fixtures() -> Vec<ClientMessage> {
         command(CommandBody::RemoveAccount {
             account_id: AccountId::new("claude-work"),
         }),
+        command(CommandBody::UseHubAccounts),
         command(CommandBody::InstallProvider {
             provider: Provider::Cursor,
             cols: 120,
@@ -2380,6 +2381,8 @@ fn server_fixtures() -> Vec<ServerMessage> {
             label: format!("{} work", provider.as_str()),
             needs_login: (provider == Provider::Claude).then(at),
             hub_login: (provider == Provider::Gemini).then(|| "gemini-ada.json".into()),
+            provided_by_hub: (provider == Provider::Codex)
+                .then(|| AccountId::new("vault-codex-ada")),
             provider,
             email: None,
             usage: vec![

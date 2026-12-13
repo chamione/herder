@@ -227,6 +227,18 @@ impl Overrides {
         Ok(())
     }
 
+    /// Removes the accounts `replaced` names from the config file, pointing projects that
+    /// default to one at the hub login taking its place ([`crate::config::use_hub_accounts`]).
+    /// Blocks on the file system.
+    pub fn use_hub_accounts(
+        &self,
+        replaced: &std::collections::BTreeMap<AccountId, AccountId>,
+    ) -> anyhow::Result<()> {
+        let config = crate::config::use_hub_accounts(&self.file, replaced)?;
+        self.replace(config);
+        Ok(())
+    }
+
     /// Removes `project`, as discovery last listed it, from this host's projects: its clones
     /// leave every entry and are excluded from discovery ([`crate::config::remove_project`]).
     /// Nothing on disk but the config file changes. Blocks on the file system.

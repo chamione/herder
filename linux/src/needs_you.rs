@@ -8,7 +8,7 @@ use adw::prelude::*;
 use herder_client_core::{ConnectionState, Machine};
 use herder_protocol::{HostId, HostNeed, Role};
 
-use crate::design::{self, Kind, Tone};
+use crate::design::{self, DestructiveAction, Kind, Scope, Tone};
 use crate::directory::{self, Directory, list};
 use crate::provider_versions::{self, is_newer, provider_name};
 
@@ -27,6 +27,14 @@ pub enum Fix {
     InstallDeveloperTools { host_id: HostId },
     /// Nothing to press here: the problem's line says what to do on the machine.
     OnTheMachine,
+    /// Remove the machine's own accounts its hub already provides, once confirmed
+    /// ([`using_hub`]): `machine` is its name, `names` the accounts', `count` how many.
+    UseHubAccounts {
+        host_id: HostId,
+        machine: String,
+        names: String,
+        count: usize,
+    },
 }
 
 /// Something on your machines with the one button that deals with it.
@@ -72,9 +80,46 @@ pub fn behind<'a>(machines: &'a [Machine], latest: Option<&str>) -> Vec<(&'a Mac
         .collect()
 }
 
+/// "trash-can-01 has 3 accounts your hub already provides".
+pub fn provided_title(machine: &str, count: usize) -> String {
+    let accounts = if count == 1 {
+        "1 account".to_owned()
+    } else {
+        format!("{count} accounts")
+    };
+    format!("{machine} has {accounts} your hub already provides")
+}
+
+/// What removing `machine`'s `count` accounts its hub already provides, `names`, asks first:
+/// they leave this machine alone, sessions keep running, and each CLI's own login stays.
+pub fn using_hub(machine: &str, names: &str, count: usize) -> DestructiveAction {
+    DestructiveAction {
+        verb: "Remove".to_owned(),
+        object: if count == 1 {
+            "machine’s account the hub provides".to_owned()
+        } else {
+            format!("machine’s {count} accounts the hub provides")
+        },
+        identity: names.to_owned(),
+        detail: String::new(),
+        scope: Scope::Machine(machine.to_owned()),
+        preposition: "from".to_owned(),
+        consequences: vec![
+            format!("New sessions and projects on {machine} use the hub’s logins instead."),
+            "Running sessions keep going; their next turn moves to a hub login.".to_owned(),
+            "Other machines and the hub are not changed.".to_owned(),
+        ],
+        recovery: Some(format!(
+            "Each CLI’s own login stays on {machine}’s disk; herder never reads or deletes it, \
+             so adding it again is instant."
+        )),
+        irreversible: None,
+    }
+}
+
 /// Everything to deal with across `machines`, problems first, then suggestions: a device of
 /// yours missing from a machine you own, what a machine lacks to get projects, a signed-out
-/// account, then herder and CLI updates.
+/// account, accounts its hub provides already, then herder and CLI updates.
 /// `latest` is the newest herder release, when known.
 pub fn found(
     machines: &[Machine],
@@ -108,6 +153,34 @@ pub fn found(
                 action: "Sign in…".to_owned(),
                 fix: Fix::SignIn {
                     host_id: machine.host_id.clone(),
+                },
+            });
+        }
+        let provided: Vec<String> = machine
+            .accounts
+            .iter()
+            .filter(|a| a.provided_by_hub.is_some())
+            .map(|a| match (&a.email, &a.endpoint) {
+                (Some(email), _) => email.clone(),
+                // An endpoint the hub provides is the hub's own proxy.
+                (None, Some(_)) => "Hub proxy".to_owned(),
+                (None, None) => a.label.clone(),
+            })
+            .collect();
+        if !provided.is_empty() {
+            let count = provided.len();
+            found.push(Problem {
+                id: format!("provided-by-hub.{}", machine.host_id),
+                suggestion: false,
+                icon: "avatar-default-symbolic",
+                title: provided_title(&machine.name, count),
+                detail: provided.join(", "),
+                action: "Use the hub’s…".to_owned(),
+                fix: Fix::UseHubAccounts {
+                    host_id: machine.host_id.clone(),
+                    machine: machine.name.clone(),
+                    names: provided.join(", "),
+                    count,
                 },
             });
         }
@@ -421,6 +494,66 @@ mod tests {
             ]
         );
         assert_eq!(status(&problems), "2 need you");
+    }
+
+    #[test]
+    fn a_machines_accounts_its_hub_provides_are_one_problem() {
+        let account = |id: &str, email: Option<&str>, endpoint: Option<&str>, by: Option<&str>| {
+            serde_json::from_value::<herder_protocol::Account>(serde_json::json!({
+                "account_id": id, "provider": "claude", "label": "Vault", "usage": [],
+                "email": email, "endpoint": endpoint, "provided_by_hub": by,
+            }))
+            .expect("an account")
+        };
+        let mut a = machine("a", "trash-can-01", Vec::new());
+        a.accounts = vec![
+            account(
+                "claude-main",
+                Some("ada@example.com"),
+                None,
+                Some("vault-ada"),
+            ),
+            account(
+                "vault",
+                None,
+                Some("http://172.20.40.200:8317"),
+                Some("vault-ada"),
+            ),
+            account(
+                "vault-ada",
+                Some("ada@example.com"),
+                Some("http://127.0.0.1:1"),
+                None,
+            ),
+        ];
+        let problems = found(&[a], None, None);
+        let [problem] = problems.as_slice() else {
+            panic!("expected one problem, got {problems:?}");
+        };
+        assert_eq!(
+            problem.title,
+            "trash-can-01 has 2 accounts your hub already provides"
+        );
+        // The word Vault is never shown: the hub's proxy is the Hub proxy.
+        assert_eq!(problem.detail, "ada@example.com, Hub proxy");
+        assert_eq!(problem.action, "Use the hub’s…");
+        let Fix::UseHubAccounts {
+            machine,
+            names,
+            count,
+            ..
+        } = &problem.fix
+        else {
+            panic!("expected Use the hub’s, got {:?}", problem.fix);
+        };
+        let removal = using_hub(machine, names, *count);
+        assert_eq!(
+            removal.title(),
+            "Remove this machine’s 2 accounts the hub provides?"
+        );
+        assert_eq!(removal.confirm_title(), "Remove from trash-can-01");
+        assert!(!removal.needs_typing());
+        assert!(removal.recovery.unwrap().contains("trash-can-01’s disk"));
     }
 
     #[test]

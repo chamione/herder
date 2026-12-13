@@ -1712,6 +1712,7 @@ pub fn authorize(role: Role, command: &CommandBody) -> Result<(), ErrorInfo> {
         CommandBody::SetAccountSettings { .. }
             | CommandBody::AddEndpointAccount { .. }
             | CommandBody::RemoveAccount { .. }
+            | CommandBody::UseHubAccounts
     ) && role != Role::Owner
     {
         return Err(forbidden(
@@ -2424,6 +2425,7 @@ mod tests {
             CommandBody::RemoveAccount {
                 account_id: herder_protocol::AccountId::new("work"),
             },
+            CommandBody::UseHubAccounts,
         ];
         for command in commands {
             alice.role = Role::Owner;

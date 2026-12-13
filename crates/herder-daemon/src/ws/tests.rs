@@ -74,6 +74,7 @@ impl Backend for TestBackend {
             endpoint: None,
             key_secret: None,
             hub_login: None,
+            provided_by_hub: None,
         }]
     }
 

@@ -18,6 +18,9 @@ struct MachineAttention: Equatable {
     let needs: [HostNeed]
     let signedOut: [SignedOut]
     let updates: [ProviderVersions.Cell]
+    /// The machine's own accounts its hub already provides (`Account.providedByHub`): its
+    /// endpoint on the hub's own proxy, and its logins of an email the hub has a login of.
+    let providedByHub: [Account]
 
     init(machine: Machine, versions: ProviderVersions) {
         needs = machine.needs
@@ -27,9 +30,23 @@ struct MachineAttention: Equatable {
             return SignedOut(account: account, waiting: waiting, since: Timestamp.date(since))
         }
         updates = versions.updatable.filter { $0.hostId == machine.hostId }
+        providedByHub = machine.accounts.filter { $0.providedByHub != nil }
     }
 
-    var isEmpty: Bool { needs.isEmpty && signedOut.isEmpty && updates.isEmpty }
+    var isEmpty: Bool { needs.isEmpty && signedOut.isEmpty && updates.isEmpty && providedByHub.isEmpty }
+
+    /// "trash-can-01 has 3 accounts your hub already provides".
+    static func providedTitle(_ count: Int, machine: String) -> String {
+        let accounts = count == 1 ? "1 account" : "\(count) accounts"
+        return "\(machine) has \(accounts) your hub already provides"
+    }
+
+    /// The accounts the hub provides, as the user knows them: "ops@acme.com, Hub proxy". An
+    /// endpoint the hub provides is the hub's own proxy.
+    var providedNames: String {
+        providedByHub.map { $0.email ?? ($0.endpoint != nil ? "Hub proxy" : $0.label) }
+            .joined(separator: ", ")
+    }
 
     /// "2 CLI updates".
     var updatesTitle: String { updates.count == 1 ? "1 CLI update" : "\(updates.count) CLI updates" }
@@ -222,7 +239,36 @@ struct MachinePage: View {
                         })
                     }
                 }
+                if !attention.providedByHub.isEmpty {
+                    if !attention.needs.isEmpty || !attention.signedOut.isEmpty || !attention.updates.isEmpty { RowDivider() }
+                    AttentionRow(title: MachineAttention.providedTitle(attention.providedByHub.count, machine: machine.name),
+                                 detail: attention.providedNames) {
+                        Button("Use the Hub’s…") { confirming = usingHub(machine.name, attention) }
+                            .buttonStyle(.secondary)
+                            .controlSize(.small)
+                            .disabled(!canFix)
+                            .help(canFix ? "" : "Only the machine’s owner can change its accounts, while it is connected.")
+                    }
+                }
             }
+        }
+    }
+
+    /// What using the hub's logins in place of the machine's own, `name`'s, asks first: which
+    /// accounts leave this machine alone, that sessions keep running, and that each CLI's own
+    /// login stays on its disk.
+    private func usingHub(_ name: String, _ attention: MachineAttention) -> DestructiveAction {
+        let count = attention.providedByHub.count
+        return DestructiveAction(
+            verb: "Remove", object: count == 1 ? "machine’s account the hub provides" : "machine’s \(count) accounts the hub provides",
+            identity: attention.providedNames, scope: .machine(name),
+            consequences: [
+                "New sessions and projects on \(name) use the hub’s logins instead.",
+                "Running sessions keep going; their next turn moves to a hub login.",
+                "Other machines and the hub are not changed.",
+            ],
+            recovery: "Each CLI’s own login stays on \(name)’s disk; herder never reads or deletes it, so adding it again is instant.") {
+            await fleet.useHubAccounts(on: hostId)
         }
     }
 

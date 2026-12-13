@@ -206,7 +206,7 @@
 //! ]
 //! paths = ["~/src/herder-old"]     # clones of it whatever their remote; without `remotes`,
 //!                                  # this declares the project by path
-//! default_account = "claude-main"  # an `[[accounts]]` id
+//! default_account = "claude-main"  # an `[[accounts]]` id, or a hub login's (`vault-<pin>`)
 //! default_permission_mode = "ask"  # read_only, ask, auto_edit or full_access
 //! setup_command = "make bootstrap" # run in each new worktree
 //! icon = "design/mark.svg"         # the project's icon, relative to its clone; found in the
@@ -1701,9 +1701,10 @@ fn resolve_projects(
                 })
                 .collect::<Result<_>>()?;
             let default_account = entry.default_account.map(AccountId::new);
+            // A hub login's account comes from the hub, not the file: its id is all there is.
             if let Some(account) = &default_account {
                 ensure!(
-                    accounts.contains_key(account),
+                    accounts.contains_key(account) || crate::session::is_hub_login_account(account),
                     "{which}: default_account {account} is not an account"
                 );
             }
@@ -1949,6 +1950,43 @@ pub(crate) fn remove_account(path: &Path, account_id: &AccountId) -> Result<()> 
         Ok(())
     })?;
     Ok(())
+}
+
+/// Removes the `[[accounts]]` entries of the keys of `replaced` from the config file at
+/// `path`, and points every `[[project]]` `default_account` naming one at its value, the hub
+/// login that takes its place; returns the projects as the file now resolves them. The rest
+/// of the file is kept as written. A bot or the titles naming a removed account fail to load,
+/// so the file stays as it was.
+pub(crate) fn use_hub_accounts(
+    path: &Path,
+    replaced: &BTreeMap<AccountId, AccountId>,
+) -> Result<ProjectsConfig> {
+    edit_config(path, |doc, _| {
+        if let Some(entries) = doc
+            .get_mut("accounts")
+            .and_then(toml_edit::Item::as_array_of_tables_mut)
+        {
+            entries.retain(|entry| {
+                let id = entry.get("id").and_then(toml_edit::Item::as_str);
+                !id.is_some_and(|id| replaced.contains_key(&AccountId::new(id)))
+            });
+        }
+        if let Some(entries) = doc
+            .get_mut("project")
+            .and_then(toml_edit::Item::as_array_of_tables_mut)
+        {
+            for entry in entries.iter_mut() {
+                let named = entry
+                    .get("default_account")
+                    .and_then(toml_edit::Item::as_str)
+                    .and_then(|id| replaced.get(&AccountId::new(id)));
+                if let Some(hub) = named {
+                    entry.insert("default_account", toml_edit::value(hub.as_str()));
+                }
+            }
+        }
+        Ok(())
+    })
 }
 
 /// The `[projects]` table and `[[project]]` entries of the config file at `path`, resolved as
@@ -2973,6 +3011,42 @@ mod tests {
         let path = dir.join("daemon.toml");
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    #[test]
+    fn using_the_hubs_accounts_removes_them_and_points_projects_at_the_hub_logins() {
+        let home = tempfile::tempdir().unwrap();
+        let path = write(
+            home.path(),
+            "[[accounts]]\nid = \"claude-main\"\nprovider = \"claude\"\n\n\
+             [[accounts]]\nid = \"codex-main\"\nprovider = \"codex\"\n\n\
+             [[project]]\npaths = [\"/a\"]\ndefault_account = \"claude-main\"\n\n\
+             [[project]]\npaths = [\"/b\"]\ndefault_account = \"codex-main\"\n",
+        );
+        let replaced = BTreeMap::from([(
+            AccountId::new("claude-main"),
+            AccountId::new("vault-claude-ada"),
+        )]);
+        let projects = use_hub_accounts(&path, &replaced).unwrap();
+        let defaults: Vec<_> = projects
+            .entries
+            .iter()
+            .map(|entry| entry.default_account.clone())
+            .collect();
+        assert_eq!(
+            defaults,
+            [
+                Some(AccountId::new("vault-claude-ada")),
+                Some(AccountId::new("codex-main"))
+            ]
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("\"claude-main\""), "{text}");
+        let config = Config::load_file(&path).unwrap();
+        assert_eq!(
+            config.accounts.keys().collect::<Vec<_>>(),
+            [&AccountId::new("codex-main")]
+        );
     }
 
     #[test]

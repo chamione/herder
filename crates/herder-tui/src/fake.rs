@@ -483,6 +483,7 @@ pub fn account(id: &str, label: &str) -> herder_protocol::Account {
         endpoint: None,
         key_secret: None,
         hub_login: None,
+        provided_by_hub: None,
     }
 }
 
@@ -498,6 +499,7 @@ pub fn endpoint_account(id: &str, label: &str, endpoint: &str) -> herder_protoco
 pub fn hub_login_account(pin: &str, name: &str, label: &str) -> herder_protocol::Account {
     herder_protocol::Account {
         hub_login: Some(name.to_owned()),
+        provided_by_hub: None,
         ..endpoint_account(&format!("vault-{pin}"), label, "https://cpa.lan:8317")
     }
 }

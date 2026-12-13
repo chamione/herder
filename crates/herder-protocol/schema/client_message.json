@@ -1657,6 +1657,19 @@
           ]
         },
         {
+          "description": "Use the hub's logins in place of every account of this daemon its hub already provides\n(`Account.provided_by_hub`); owners only. Each leaves the daemon's config and its account\nlist, as `remove_account` removes one, and every project's `default_account` naming one\nnames the hub login that provides it instead. Config dirs stay on disk as they are:\nherder never reads, moves or deletes a provider's login. Sessions on them keep running;\nthe next turn of each starts on the best available account of its provider. Answered\nwith `applied` and `accounts`. Refused with `forbidden` for members, `bad_request` when\nthe hub provides none of them, and `conflict` while a bot or the titles name one.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "use_hub_accounts"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "description": "Install or update a provider's CLI on this host, in a terminal this connection is\nattached to; owners only. The command is the vendor's documented installer or updater.\nRefused with `forbidden` for members, `unsupported` when this OS has no recipe, and\n`bad_request` for a provider herder cannot run.",
           "type": "object",
           "properties": {

@@ -584,6 +584,12 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<crate::TimestampSchema>")]
     pub needs_login: Option<Timestamp>,
+    /// The hub login that already provides this account, for one of the host's own accounts
+    /// its hub makes redundant: an endpoint account pointed at the hub's own CLIProxyAPI, or a
+    /// login signed in as the email of one of the hub's logins of its provider.
+    /// `use_hub_accounts` removes every such account. Absent for the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provided_by_hub: Option<AccountId>,
 }
 
 /// How a daemon's sessions fail over when their account hits a limit: they rotate to the

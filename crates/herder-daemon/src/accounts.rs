@@ -188,16 +188,20 @@ pub(crate) fn endpoint_env(account: &AccountConfig, env: &mut BTreeMap<String, S
 
 /// `accounts` as clients see them, ordered by id, each with the email and windows `usage`
 /// holds for it, none until its provider reports them, and since when it needs logging in
-/// again, as `needs_login` says, and the hub login it is, as `hub_logins` says.
+/// again, as `needs_login` says, the hub login it is, as `hub_logins` says, and the hub login
+/// that already provides it ([`provided_by_hub`]), with `proxy` where the host reaches its
+/// hub's CLIProxyAPI.
 pub(crate) fn list(
     accounts: &Accounts,
     usage: &Known,
     needs_login: &BTreeMap<AccountId, Timestamp>,
     hub_logins: &BTreeMap<AccountId, String>,
+    proxy: Option<&str>,
 ) -> Vec<Account> {
     accounts
         .iter()
         .map(|(id, account)| Account {
+            provided_by_hub: provided_by_hub(id, account, accounts, usage, hub_logins, proxy),
             config_dir: account
                 .config_dir
                 .as_ref()
@@ -223,6 +227,64 @@ pub(crate) fn list(
             hub_login: hub_logins.get(id).cloned(),
         })
         .collect()
+}
+
+/// The hub login that already provides account `id`, one of the host's own: for an endpoint
+/// account pointed at the hub's own CLIProxyAPI, the first hub login of its provider, as
+/// that proxy runs on them all; for a login, the hub login of its provider signed in as its
+/// email. An endpoint is the hub's proxy when it has the host and port of `proxy`, where the
+/// host reaches it, or runs on the client key the hub minted for the host
+/// ([`crate::hub::cliproxyapi::KEY_SECRET`]).
+fn provided_by_hub(
+    id: &AccountId,
+    account: &AccountConfig,
+    accounts: &Accounts,
+    usage: &Known,
+    hub_logins: &BTreeMap<AccountId, String>,
+    proxy: Option<&str>,
+) -> Option<AccountId> {
+    if hub_logins.contains_key(id) {
+        return None;
+    }
+    let mut hub = hub_logins.keys().filter(|hub_id| {
+        accounts
+            .get(*hub_id)
+            .is_some_and(|login| login.provider == account.provider)
+    });
+    match &account.endpoint {
+        Some(endpoint) => {
+            let own_key = matches!(&endpoint.key, EndpointKey::Secret(secret)
+                if secret.name == crate::hub::cliproxyapi::KEY_SECRET);
+            let same_place = proxy.is_some_and(|proxy| same_server(&endpoint.url, proxy));
+            if own_key || same_place {
+                hub.next().cloned()
+            } else {
+                None
+            }
+        }
+        None => {
+            let email = usage.emails.get(id)?;
+            hub.find(|hub_id| {
+                usage
+                    .emails
+                    .get(*hub_id)
+                    .is_some_and(|hub_email| hub_email.eq_ignore_ascii_case(email))
+            })
+            .cloned()
+        }
+    }
+}
+
+/// Whether URLs `a` and `b` name the same host and port.
+fn same_server(a: &str, b: &str) -> bool {
+    match (url::Url::parse(a), url::Url::parse(b)) {
+        (Ok(a), Ok(b)) => {
+            a.host_str().is_some()
+                && a.host_str() == b.host_str()
+                && a.port_or_known_default() == b.port_or_known_default()
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -491,6 +553,96 @@ mod tests {
     }
 
     #[test]
+    fn the_accounts_the_hub_provides_already_are_marked_with_its_login() {
+        let endpoint = |url: &str, key: EndpointKey| AccountConfig {
+            endpoint: Some(crate::session::Endpoint {
+                url: url.into(),
+                key,
+            }),
+            ..account(Provider::Claude, None)
+        };
+        let held = || EndpointKey::Held(herder_protocol::SecretValue::new("k").unwrap());
+        let hub_key = || EndpointKey::Secret("CLIPROXYAPI_KEY".parse().unwrap());
+        let accounts = Accounts::from([
+            (
+                AccountId::new("claude-main"),
+                account(Provider::Claude, None),
+            ),
+            (
+                AccountId::new("claude-other"),
+                account(Provider::Claude, None),
+            ),
+            (AccountId::new("codex"), account(Provider::Codex, None)),
+            (
+                AccountId::new("vault"),
+                endpoint("http://172.20.40.200:8317", held()),
+            ),
+            (
+                AccountId::new("vault-key"),
+                endpoint("https://cpa.example.com", hub_key()),
+            ),
+            (
+                AccountId::new("local-model"),
+                endpoint("http://172.20.40.200:11434", held()),
+            ),
+            (
+                AccountId::new("vault-claude-ada"),
+                endpoint("http://127.0.0.1:1/claude-ada", hub_key()),
+            ),
+            (
+                AccountId::new("vault-claude-bo"),
+                endpoint("http://127.0.0.1:1/claude-bo", hub_key()),
+            ),
+        ]);
+        let usage = Known {
+            windows: BTreeMap::new(),
+            emails: BTreeMap::from([
+                (AccountId::new("claude-main"), "Bo@example.com".into()),
+                (AccountId::new("claude-other"), "cy@example.com".into()),
+                (AccountId::new("codex"), "bo@example.com".into()),
+                (AccountId::new("vault-claude-ada"), "ada@example.com".into()),
+                (AccountId::new("vault-claude-bo"), "bo@example.com".into()),
+            ]),
+        };
+        let hub_logins = BTreeMap::from([
+            (AccountId::new("vault-claude-ada"), "claude-ada.json".into()),
+            (AccountId::new("vault-claude-bo"), "claude-bo.json".into()),
+        ]);
+        let listed = list(
+            &accounts,
+            &usage,
+            &BTreeMap::new(),
+            &hub_logins,
+            Some("http://172.20.40.200:8317/"),
+        );
+        let provided: BTreeMap<&str, Option<&str>> = listed
+            .iter()
+            .map(|account| {
+                (
+                    account.account_id.as_str(),
+                    account.provided_by_hub.as_ref().map(AccountId::as_str),
+                )
+            })
+            .collect();
+        assert_eq!(
+            provided,
+            BTreeMap::from([
+                // A login of a hub login's email, whatever its case.
+                ("claude-main", Some("vault-claude-bo")),
+                ("claude-other", None),
+                // The hub has no Codex login.
+                ("codex", None),
+                // The hub's proxy, by where the host reaches it or by the key it minted.
+                ("vault", Some("vault-claude-ada")),
+                ("vault-key", Some("vault-claude-ada")),
+                ("local-model", None),
+                ("vault-claude-ada", None),
+                ("vault-claude-bo", None),
+            ])
+        );
+    }
+
+    #[test]
     fn list_shows_each_account_with_its_usage_and_whether_it_needs_login() {
         let accounts = Accounts::from([
             (
@@ -511,7 +663,7 @@ mod tests {
         let since: Timestamp = "2026-10-25T09:00:00Z".parse().unwrap();
         let needs_login = BTreeMap::from([(AccountId::new("codex"), since)]);
         assert_eq!(
-            list(&accounts, &usage, &needs_login, &BTreeMap::new()),
+            list(&accounts, &usage, &needs_login, &BTreeMap::new(), None),
             [
                 Account {
                     config_dir: Some("/secret/dir".into()),
@@ -525,6 +677,7 @@ mod tests {
                     endpoint: None,
                     key_secret: None,
                     hub_login: None,
+                    provided_by_hub: None,
                 },
                 Account {
                     config_dir: None,
@@ -538,6 +691,7 @@ mod tests {
                     endpoint: None,
                     key_secret: None,
                     hub_login: None,
+                    provided_by_hub: None,
                 }
             ]
         );

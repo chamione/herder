@@ -1272,7 +1272,16 @@ protocol has no plan and no daily usage. Screenshot:
   login` there, or its SSH key on GitHub; public projects still clone over HTTPS). Then each
   account signed out there, with the sessions it holds up and since when, fixed by **Sign in again** (a relogin job in Activity); and the CLI
   updates herder can run there, fixed by **Update** / **Update both** / **Update all** (install
-  jobs in Activity). Only the owner can fix them; a member sees no updates.
+  jobs in Activity); and, as one row, the machine's own accounts its hub already provides
+  (`Account.providedByHub`: an endpoint on the hub's own CLIProxyAPI, a login of an email the
+  hub has a login of), "trash-can-01 has 3 accounts your hub already provides", their names
+  under it (the hub's proxy as **Hub proxy**), fixed by **Use the Hub’s…**. Its confirmation
+  (`DestructiveConfirmation`) names the accounts, says they go from this machine only, that
+  running sessions keep going and their next turn moves to a hub login, and that each CLI's own
+  login stays on the machine's disk; then `use_hub_accounts` removes them and points projects
+  that default to one at its hub login. Nothing is ever removed without it. Linux shows the
+  same row in Hub's Needs you, as it has no machine-page attention section. Only the owner can
+  fix them; a member sees no updates.
 - **Accounts**: a row per account with what is left of its tightest limit as a bar, or "Signed
   out"; it opens the account's page, where its settings are edited; then **Add Account**. The
   logins the user's other machines have that this one lacks are optional, so they fold into one
@@ -1329,7 +1338,9 @@ than one account, one caption under the rows says "If an account hits its limit,
 moves to the next." The footer chip names the account the same way. A new session's draft
 follows its machine's accounts as they come (a hub's logins arrive once the machine has fetched
 them), so a machine just set up starts on them; with none it says "<machine> has no accounts
-yet."
+yet." Unless the project names an account, a draft starts on a hub login of its provider
+before any of the machine's own (`Fleet.pick`), as the machine itself picks and fails over; the
+machine's own runs when picked, or when the hub has no login of that provider.
 
 ### 8.9 You page (P22.7)
 

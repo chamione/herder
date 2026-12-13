@@ -762,6 +762,7 @@ fn target(command: &CommandBody) -> Option<&SessionId> {
         | CommandBody::ClearBotMemory { .. }
         | CommandBody::AddAccount { .. }
         | CommandBody::RemoveAccount { .. }
+        | CommandBody::UseHubAccounts
         | CommandBody::InstallProvider { .. }
         | CommandBody::LogInAccount { .. }
         | CommandBody::AttachTerminal { .. }

@@ -598,6 +598,27 @@ impl HubPage {
                 });
             }
             Fix::OnTheMachine => {}
+            Fix::UseHubAccounts {
+                host_id,
+                machine,
+                names,
+                count,
+            } => {
+                let Some(sender) = sender else {
+                    return;
+                };
+                let host_id = host_id.clone();
+                let removal = needs_you::using_hub(machine, names, *count);
+                crate::design::confirm_destructive(&self.page, &removal, move || {
+                    let reply = sender(host_id.clone(), CommandBody::UseHubAccounts);
+                    glib::spawn_future_local(async move {
+                        // The accounts leave the machine's list as it announces them.
+                        if let Err(err) = reply.await {
+                            glib::g_warning!("herder", "using the hub's accounts: {err}");
+                        }
+                    });
+                });
+            }
         }
     }
 

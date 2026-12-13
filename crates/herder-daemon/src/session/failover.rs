@@ -6,7 +6,10 @@
 //! session then rotates to the best available account ([`best`]) and retries the failed turn's
 //! prompt there, once ([`super::actor`]). Every account takes part, but a fallback account
 //! ([`super::AccountConfig::fallback`]) comes after every other available one, whatever its
-//! room: it is used only once every rotating account of the provider is limited. An account is
+//! room: it is used only once every rotating account of the provider is limited. On a host
+//! whose hub gives it logins, the hub's logins come before every account of the host's own,
+//! which runs only once each hub login of the provider is limited, or when there is none of
+//! the provider. An account is
 //! available when it is of the session's own provider, is not the failing one, has an adapter,
 //! and is not limited: no window of its usage ([`crate::usage`]) is at 100% before it resets,
 //! it has not hit a limit since its reset time, nor been unreachable in the last
@@ -156,7 +159,8 @@ pub(crate) struct Choice<'a> {
 }
 
 /// The available account of `provider` with known usage and the most quota left, other than
-/// `except`, if any is available; a fallback account only when no rotating one is.
+/// `except`, if any is available; one of the host's own accounts only when none of the hub's
+/// logins is, and a fallback account only when no rotating one is.
 pub(crate) fn best(
     choice: &Choice<'_>,
     provider: &Provider,
@@ -174,28 +178,26 @@ pub(crate) fn best(
         .filter_map(|(id, account)| {
             let usage = choice.usage.get(id);
             Some((
-                account.fallback,
+                (!super::is_hub_login_account(id), account.fallback),
                 usage.is_none(),
                 room(usage, choice.now)?,
                 id,
             ))
         })
-        // Rotating accounts first, then known usage, then refilled soonest, then most quota
-        // left; ids break ties, as the map is ordered by id.
-        .min_by(
-            |(a_fallback, a_unknown, a, _), (b_fallback, b_unknown, b, _)| {
-                a_fallback
-                    .cmp(b_fallback)
-                    .then(a_unknown.cmp(b_unknown))
-                    .then_with(|| match (a.refilled, b.refilled) {
-                        (Some(a), Some(b)) => a.cmp(&b),
-                        (Some(_), None) => Ordering::Less,
-                        (None, Some(_)) => Ordering::Greater,
-                        (None, None) => Ordering::Equal,
-                    })
-                    .then(b.left.total_cmp(&a.left))
-            },
-        )
+        // The hub's logins first, then rotating accounts, then known usage, then refilled
+        // soonest, then most quota left; ids break ties, as the map is ordered by id.
+        .min_by(|(a_rank, a_unknown, a, _), (b_rank, b_unknown, b, _)| {
+            a_rank
+                .cmp(b_rank)
+                .then(a_unknown.cmp(b_unknown))
+                .then_with(|| match (a.refilled, b.refilled) {
+                    (Some(a), Some(b)) => a.cmp(&b),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => Ordering::Equal,
+                })
+                .then(b.left.total_cmp(&a.left))
+        })
         .map(|(_, _, _, id)| id.clone())
 }
 
@@ -370,6 +372,44 @@ mod tests {
         assert_eq!(case.any(Provider::Claude).as_deref(), Some("c"));
         case.limits.hit(&AccountId::new("c"), &[], case.now);
         assert_eq!(case.any(Provider::Claude).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn the_hubs_logins_come_before_the_hosts_own_accounts() {
+        let mut case = Case::new(&[
+            ("claude-main", Provider::Claude),
+            ("vault-claude-ada", Provider::Claude),
+            ("vault-claude-bo", Provider::Claude),
+            ("codex", Provider::Codex),
+        ]);
+        // Even a fallback hub login with less room left comes before the host's own.
+        case.fallback("vault-claude-ada");
+        case.usage("claude-main", vec![window(0.0, "2026-10-02T13:00:00Z")]);
+        case.usage(
+            "vault-claude-ada",
+            vec![window(80.0, "2026-10-02T13:00:00Z")],
+        );
+        case.usage(
+            "vault-claude-bo",
+            vec![window(90.0, "2026-10-02T13:00:00Z")],
+        );
+        assert_eq!(
+            case.any(Provider::Claude).as_deref(),
+            Some("vault-claude-bo")
+        );
+        assert_eq!(case.next("claude-main").as_deref(), Some("vault-claude-bo"));
+        assert_eq!(
+            case.next("vault-claude-bo").as_deref(),
+            Some("vault-claude-ada")
+        );
+        // Only once every hub login is limited does the host's own run.
+        case.usage(
+            "vault-claude-ada",
+            vec![window(100.0, "2026-10-02T13:00:00Z")],
+        );
+        assert_eq!(case.next("vault-claude-bo").as_deref(), Some("claude-main"));
+        // A provider the hub has no login of runs on the host's own.
+        assert_eq!(case.any(Provider::Codex).as_deref(), Some("codex"));
     }
 
     #[test]

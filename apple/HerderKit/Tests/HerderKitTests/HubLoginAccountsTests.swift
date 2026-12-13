@@ -48,6 +48,18 @@ func hubLoginFleetMachines(member: Bool = false, now: Date = .now) -> [Machine] 
 }
 
 struct HubLoginAccountsTests {
+    @MainActor @Test func aNewSessionStartsOnAHubLoginBeforeTheMachinesOwn() throws {
+        guard case .opened(let fleet) = Profile.open(at: temporaryProfile(), client: "test") else {
+            throw CancellationError()
+        }
+        fleet.setMachinesForTesting(hubLoginFleetMachines())
+        // work-mbp's own Main has the most room, but the hub's Ops comes first; Spare, a
+        // fallback, comes after every other hub login.
+        #expect(fleet.defaultAccount(on: "work-mbp", projectId: nil, provider: "claude")?.accountId == "vault-ops")
+        let own = hubLoginFleetMachines()[0].accounts.filter { $0.hubLogin == nil }
+        #expect(fleet.pick(own)?.accountId == "main")
+    }
+
     @Test func eachHubLoginIsItsOwnAccountUnderItsLabel() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let logins = ProviderAccounts(machines: hubLoginFleetMachines(now: now), now: now).groups.flatMap(\.logins)

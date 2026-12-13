@@ -525,6 +525,15 @@ pub enum CommandBody {
         /// Account to remove.
         account_id: AccountId,
     },
+    /// Use the hub's logins in place of every account of this daemon its hub already provides
+    /// (`Account.provided_by_hub`); owners only. Each leaves the daemon's config and its account
+    /// list, as `remove_account` removes one, and every project's `default_account` naming one
+    /// names the hub login that provides it instead. Config dirs stay on disk as they are:
+    /// herder never reads, moves or deletes a provider's login. Sessions on them keep running;
+    /// the next turn of each starts on the best available account of its provider. Answered
+    /// with `applied` and `accounts`. Refused with `forbidden` for members, `bad_request` when
+    /// the hub provides none of them, and `conflict` while a bot or the titles name one.
+    UseHubAccounts,
     /// Install or update a provider's CLI on this host, in a terminal this connection is
     /// attached to; owners only. The command is the vendor's documented installer or updater.
     /// Refused with `forbidden` for members, `unsupported` when this OS has no recipe, and
