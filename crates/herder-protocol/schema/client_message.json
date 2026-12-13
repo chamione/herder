@@ -1909,7 +1909,7 @@
           ]
         },
         {
-          "description": "Clone a git repository into a new folder on the host and register the clone as a\nproject, as `add_project` does; owners only. Answered with `project_added`. git\nauthenticates as the host's user does, with its SSH keys or credential helpers. Refused\nwith `conflict` when `path` exists, and with `bad_request` when the clone fails; either\nway nothing is left behind.",
+          "description": "Clone a git repository into a new folder on the host and register the clone as a\nproject, as `add_project` does; owners only. Answered with `project_added`. git\nauthenticates as the host's user does, with its SSH keys or credential helpers; a GitHub\nrepository the host cannot reach over SSH is cloned over HTTPS, with `gh`'s\ncredentials when it has `gh`. Refused with `conflict` when `path` exists,\n`needs_developer_tools` when the host has no git, `needs_github` when GitHub refuses\nit, and `bad_request` when the clone fails otherwise; either way nothing is left\nbehind.",
           "type": "object",
           "properties": {
             "path": {
@@ -1931,6 +1931,19 @@
           "required": [
             "type",
             "url"
+          ]
+        },
+        {
+          "description": "Ask the host to install Apple's developer tools, which git comes with on macOS\n([`crate::HostNeed::DeveloperTools`]): `xcode-select --install`, which shows Apple's\ninstaller on the host, for someone there to finish; owners only. Answered with\n`applied` once asked. Refused with `unsupported` on any other OS, and `conflict`\nwhen they are installed.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "install_developer_tools"
+            }
+          },
+          "required": [
+            "type"
           ]
         },
         {

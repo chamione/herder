@@ -1081,6 +1081,10 @@ struct DraftSessionView: View {
     @State private var images: [Herder.Image] = []
     @State private var files: [PromptFile] = []
     @State private var error: String?
+    /// What the machine lacks that the start failed on, said plainly in place of `error`, with
+    /// the machine's own words behind Details.
+    @State private var need: (what: HostNeed, words: String)?
+    @State private var details: Toast?
     /// The first message while the session is being created.
     @State private var starting: String?
     /// The fleet's start of the session, followed while this view is open.
@@ -1177,7 +1181,16 @@ struct DraftSessionView: View {
             }
             .frame(maxWidth: 760)
             .disabled(starting != nil)
-            if let error {
+            if let need, let machine {
+                let title = need.what.title(on: machine.name, project: true)
+                Callout(tone: .warning, title: title,
+                        message: need.what.fix(on: machine.name, asked: fleet.developerToolsAsked.contains(machine.hostId))) {
+                    HostNeedFix(fleet: fleet, machine: machine, need: need.what)
+                    Button("Details") { details = Toast(text: title, detail: need.words, failed: true) }
+                        .buttonStyle(.secondary)
+                }
+                .frame(maxWidth: 760)
+            } else if let error {
                 Text(error).font(.footnote).foregroundStyle(Theme.failure)
             }
             if starting == nil {
@@ -1188,6 +1201,9 @@ struct DraftSessionView: View {
         .padding(.bottom, starting == nil ? 0 : 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.ground)
+        .sheet(item: $details) { ToastDetails(toast: $0) }
+        // The need was the machine's the start failed on.
+        .onChange(of: hostId) { need = nil }
         .onAppear {
             hostId = draft.hostId
             choice = fleet.draftChoice(on: hostId, projectId: draft.projectId)
@@ -1323,6 +1339,7 @@ struct DraftSessionView: View {
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty || !images.isEmpty || !files.isEmpty else { return }
         guard let account else {
+            need = nil
             error = Fleet.noAccount(on: machine?.name ?? "This machine", provider: choice.provider)
             return
         }
@@ -1334,6 +1351,7 @@ struct DraftSessionView: View {
         withAnimation(.smooth(duration: 0.4)) {
             starting = prompt
             error = nil
+            need = nil
             text = ""
             images = []
             files = []
@@ -1355,6 +1373,7 @@ struct DraftSessionView: View {
                 text = kept?.text ?? ""
                 images = kept?.herderImages ?? []
                 files = kept?.promptFiles ?? []
+                need = HostNeed.of(failure, on: machine).map { (what: $0, words: describe(failure)) }
                 error = describe(failure)
             }
         }

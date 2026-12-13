@@ -226,7 +226,7 @@ pub use wireguard::{WireGuardKind, WireGuardTunnel};
 /// The version of this crate's public API, `API.md`. It goes up by one with every change
 /// that can break a client: anything removed, renamed or changed in what is listed there.
 /// Additions keep it.
-pub const CLIENT_API_VERSION: u32 = 30;
+pub const CLIENT_API_VERSION: u32 = 31;
 
 /// An account to add with [`Client::add_account`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -341,6 +341,9 @@ pub struct Machine {
     pub failover: FailoverSettings,
     /// Each runnable provider's CLI on the machine, as last listed.
     pub providers: Vec<herder_protocol::ProviderStatus>,
+    /// What the machine lacks to get a project's code, as last listed with its providers.
+    #[serde(default)]
+    pub needs: Vec<herder_protocol::HostNeed>,
     /// Open terminals, as last listed; owners only, so empty for members.
     pub terminals: Vec<Terminal>,
     /// The host's load and turn admission, as last sent; `None` while not connected.

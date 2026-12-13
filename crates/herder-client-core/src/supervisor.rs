@@ -421,6 +421,7 @@ struct State {
     accounts: Vec<herder_protocol::Account>,
     failover: FailoverSettings,
     providers: Vec<herder_protocol::ProviderStatus>,
+    needs: Vec<herder_protocol::HostNeed>,
     terminals: Vec<herder_protocol::Terminal>,
     /// The live values as the machine shows them.
     live: Live,
@@ -715,6 +716,7 @@ impl Supervisor {
             accounts: machine.accounts,
             failover: machine.failover,
             providers: machine.providers,
+            needs: machine.needs,
             terminals: machine.terminals,
             live: Live {
                 resources: machine.resources,
@@ -971,6 +973,7 @@ impl Supervisor {
             accounts: state.accounts.clone(),
             failover: state.failover.clone(),
             providers: state.providers.clone(),
+            needs: state.needs.clone(),
             terminals: state.terminals.clone(),
             resources: state.live.resources.clone(),
             session_usage: state.live.session_usage.clone(),
@@ -1658,8 +1661,9 @@ impl Supervisor {
                 state.failover = failover;
                 return self.notify_after(state);
             }
-            ServerMessage::Providers { providers } => {
+            ServerMessage::Providers { providers, needs } => {
                 state.providers = providers;
+                state.needs = needs;
                 return self.notify_after(state);
             }
             ServerMessage::Terminals { terminals } => {

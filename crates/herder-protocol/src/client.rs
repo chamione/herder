@@ -633,9 +633,12 @@ pub enum CommandBody {
     },
     /// Clone a git repository into a new folder on the host and register the clone as a
     /// project, as `add_project` does; owners only. Answered with `project_added`. git
-    /// authenticates as the host's user does, with its SSH keys or credential helpers. Refused
-    /// with `conflict` when `path` exists, and with `bad_request` when the clone fails; either
-    /// way nothing is left behind.
+    /// authenticates as the host's user does, with its SSH keys or credential helpers; a GitHub
+    /// repository the host cannot reach over SSH is cloned over HTTPS, with `gh`'s
+    /// credentials when it has `gh`. Refused with `conflict` when `path` exists,
+    /// `needs_developer_tools` when the host has no git, `needs_github` when GitHub refuses
+    /// it, and `bad_request` when the clone fails otherwise; either way nothing is left
+    /// behind.
     CloneProject {
         /// The repository: a git URL, or `owner/repo` for one on GitHub; a project's `remote`
         /// clones it onto another host.
@@ -645,6 +648,12 @@ pub enum CommandBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
+    /// Ask the host to install Apple's developer tools, which git comes with on macOS
+    /// ([`crate::HostNeed::DeveloperTools`]): `xcode-select --install`, which shows Apple's
+    /// installer on the host, for someone there to finish; owners only. Answered with
+    /// `applied` once asked. Refused with `unsupported` on any other OS, and `conflict`
+    /// when they are installed.
+    InstallDeveloperTools,
     /// Replace a project's settings on this host, kept in its `[[project]]` entry of the
     /// daemon's config; owners only. An absent setting is cleared.
     SetProjectSettings {

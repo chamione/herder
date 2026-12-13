@@ -30,6 +30,7 @@ fn demo() -> Demo {
         accounts: Vec::new(),
         failover: FailoverSettings::default(),
         providers: Vec::new(),
+        needs: Vec::new(),
         terminals: Vec::new(),
         resources: None,
         session_usage: HashMap::new(),

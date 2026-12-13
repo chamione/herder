@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use herder_client_core::{ConnectionState, Machine};
-use herder_protocol::{HostId, Role};
+use herder_protocol::{HostId, HostNeed, Role};
 
 use crate::design::{self, Kind, Tone};
 use crate::directory::{self, Directory, list};
@@ -23,6 +23,10 @@ pub enum Fix {
     UpdateClis,
     /// Sign the account in again on its machine.
     SignIn { host_id: HostId },
+    /// Ask a Mac to install Apple's developer tools: Apple's installer shows there.
+    InstallDeveloperTools { host_id: HostId },
+    /// Nothing to press here: the problem's line says what to do on the machine.
+    OnTheMachine,
 }
 
 /// Something on your machines with the one button that deals with it.
@@ -69,7 +73,8 @@ pub fn behind<'a>(machines: &'a [Machine], latest: Option<&str>) -> Vec<(&'a Mac
 }
 
 /// Everything to deal with across `machines`, problems first, then suggestions: a device of
-/// yours missing from a machine you own, a signed-out account, then herder and CLI updates.
+/// yours missing from a machine you own, what a machine lacks to get projects, a signed-out
+/// account, then herder and CLI updates.
 /// `latest` is the newest herder release, when known.
 pub fn found(
     machines: &[Machine],
@@ -81,6 +86,10 @@ pub fn found(
         found.extend(missing_devices(directory));
     }
     for machine in machines.iter().filter(|m| m.role == Some(Role::Owner)) {
+        // A hub runs no sessions, so gets no projects.
+        if machine.hosts.is_empty() {
+            found.extend(machine.needs.iter().map(|need| lacks(machine, *need)));
+        }
         for account in machine.accounts.iter().filter(|a| a.needs_login.is_some()) {
             let who = account
                 .email
@@ -171,6 +180,46 @@ pub fn found(
     found
 }
 
+/// What `machine` lacks to get a project's code, as the Mac app's machine page says it, with
+/// Install for Apple's developer tools.
+fn lacks(machine: &Machine, need: HostNeed) -> Problem {
+    let name = &machine.name;
+    let (title, detail, action, fix) = match need {
+        HostNeed::DeveloperTools => (
+            format!("{name} needs Apple’s developer tools to get projects"),
+            format!("Install opens Apple’s installer on {name}. Finish it there, then try again."),
+            "Install",
+            Fix::InstallDeveloperTools {
+                host_id: machine.host_id.clone(),
+            },
+        ),
+        HostNeed::Git => (
+            format!("{name} needs git to get projects"),
+            format!("Install git on {name} with its package manager, then try again."),
+            "",
+            Fix::OnTheMachine,
+        ),
+        HostNeed::Github => (
+            format!("{name} can’t reach GitHub with SSH"),
+            format!(
+                "Public projects still clone over HTTPS. For a private one, run gh auth login on \
+                 {name}, or add its SSH key to GitHub."
+            ),
+            "",
+            Fix::OnTheMachine,
+        ),
+    };
+    Problem {
+        id: format!("needs.{}/{need:?}", machine.host_id),
+        suggestion: false,
+        icon: "dialog-warning-symbolic",
+        title,
+        detail,
+        action: action.to_owned(),
+        fix,
+    }
+}
+
 /// Your other devices that are not signed in to every machine you own. A terminal signs in to
 /// one machine with `herder login`, so it misses none.
 pub fn missing_devices(directory: &Directory) -> Vec<Problem> {
@@ -222,11 +271,16 @@ pub fn section(problems: &[Problem], fix: &Rc<dyn Fn(&Fix)>) -> adw::Preferences
         let button = design::button(&problem.action, Kind::Secondary);
         let (fix, wanted) = (Rc::clone(fix), problem.fix.clone());
         button.connect_clicked(move |_| fix(&wanted));
+        let buttons = if problem.fix == Fix::OnTheMachine {
+            Vec::new()
+        } else {
+            vec![button]
+        };
         group.add(&design::callout(
             Tone::Warning,
             &problem.title,
             &problem.detail,
-            &[button],
+            &buttons,
         ));
     }
     group
@@ -338,6 +392,35 @@ mod tests {
             ]
         );
         assert_eq!(status(&problems), "1 needs you");
+    }
+
+    #[test]
+    fn what_a_machine_lacks_to_get_projects_needs_you() {
+        let mut air = machine("a", "MacBookAir", Vec::new());
+        air.needs = vec![HostNeed::DeveloperTools, HostNeed::Github];
+        let problems = found(&[air], None, None);
+        let said: Vec<(&str, &str, &Fix)> = problems
+            .iter()
+            .map(|p| (p.title.as_str(), p.action.as_str(), &p.fix))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (
+                    "MacBookAir needs Apple’s developer tools to get projects",
+                    "Install",
+                    &Fix::InstallDeveloperTools {
+                        host_id: HostId::new("a")
+                    }
+                ),
+                (
+                    "MacBookAir can’t reach GitHub with SSH",
+                    "",
+                    &Fix::OnTheMachine
+                ),
+            ]
+        );
+        assert_eq!(status(&problems), "2 need you");
     }
 
     #[test]

@@ -123,6 +123,10 @@ pub enum ServerMessage {
     Providers {
         /// The providers herder can run sessions on, in a stable order.
         providers: Vec<ProviderStatus>,
+        /// What the host lacks to get a project's code, rechecked every minute; empty when it
+        /// has everything, and before the daemon first checked.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        needs: Vec<HostNeed>,
     },
     /// Every open terminal on this daemon; sent to owners only, after hello and whenever the set changes.
     Terminals {
@@ -517,6 +521,20 @@ pub struct ProviderStatus {
     /// Whether herder can update it the way it was installed: Homebrew, npm or bun, else the
     /// CLI's own updater.
     pub can_update: bool,
+}
+
+/// Something a host lacks to get a project's code, which its owner sets up there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HostNeed {
+    /// Apple's developer tools, which git comes with on macOS (`xcode-select -p` fails):
+    /// `install_developer_tools` asks the host to install them.
+    DeveloperTools,
+    /// git, on any other OS: installed with the host's package manager.
+    Git,
+    /// Access to GitHub: neither SSH (`ssh -T git@github.com`) nor a signed-in `gh`
+    /// authenticates. A public repository still clones over HTTPS.
+    Github,
 }
 
 /// A provider login on this host, used through its own config dir.
@@ -981,4 +999,10 @@ pub enum ErrorCode {
     /// The caller is a person and this needs a fresh assertion by their passkey: ask for a
     /// `passkey_challenge` and send the command again with one.
     AssertionRequired,
+    /// The host lacks git: Apple's developer tools on macOS ([`HostNeed::DeveloperTools`]),
+    /// else git itself ([`HostNeed::Git`]). The message is the host's own words.
+    NeedsDeveloperTools,
+    /// The host cannot get a repository from GitHub ([`HostNeed::Github`]). The message is
+    /// git's own words.
+    NeedsGithub,
 }

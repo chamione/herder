@@ -1734,6 +1734,7 @@ pub fn authorize(role: Role, command: &CommandBody) -> Result<(), ErrorInfo> {
         CommandBody::ListDirectory { .. }
             | CommandBody::AddProject { .. }
             | CommandBody::CloneProject { .. }
+            | CommandBody::InstallDeveloperTools
             | CommandBody::SetProjectSettings { .. }
             | CommandBody::RemoveProject { .. }
             | CommandBody::SetProjectIcon { .. }
@@ -3552,6 +3553,14 @@ mod people_tests {
         ] {
             assert!(super::authorize(Role::Member, &body).is_ok());
         }
+    }
+
+    #[test]
+    fn only_owners_install_developer_tools() {
+        let body = CommandBody::InstallDeveloperTools;
+        assert!(super::authorize(Role::Owner, &body).is_ok());
+        let refused = super::authorize(Role::Member, &body).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Forbidden);
     }
 
     fn dummy_assertion() -> herder_protocol::PasskeyAssertion {

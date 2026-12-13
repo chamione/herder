@@ -344,6 +344,7 @@ mod tests {
                     can_update: true,
                 })
                 .collect(),
+            needs: Vec::new(),
             terminals: Vec::new(),
             resources: None,
             session_usage: Default::default(),

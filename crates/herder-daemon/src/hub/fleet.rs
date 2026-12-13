@@ -679,6 +679,7 @@ fn target(command: &CommandBody) -> Option<&SessionId> {
         | CommandBody::ListDirectory { .. }
         | CommandBody::AddProject { .. }
         | CommandBody::CloneProject { .. }
+        | CommandBody::InstallDeveloperTools
         | CommandBody::SetProjectSettings { .. }
         | CommandBody::RemoveProject { .. }
         | CommandBody::SetProjectIcon { .. }

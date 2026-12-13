@@ -18,14 +18,14 @@ use herder_protocol::{
     CommandResult, Constraint, Container, ContainerState, DaemonSettings, DeviceCard, DeviceId,
     DirectoryEntry, ErrorClass, ErrorCode, ErrorInfo, EscalationReason, Event, EventBody, FactId,
     FailoverSettings, FailoverTotal, FleetHost, FollowUp, FollowUpReason, FollowUpSettings,
-    HistoryPart, HostId, HostReplication, HostResources, HostUsage, HubFailoverTotal, HubStatus,
-    HubUsageTotal, HubVolume, Image, Item, ItemBody, ItemId, LeftoverDecision, LibrarySkill,
-    LinkedHub, LogFormat, LogSettings, McpServerSettings, McpTransport, Mergeable, NewPerson,
-    PasskeyAssertion, PasskeyChallenge, PasskeyCreation, PasskeyKey, PasskeyRegistration,
-    PermissionMode, PersonCard, PersonId, PersonInfo, PersonPasskey, PrState, Pressure, Project,
-    ProjectDiscovery, ProjectId, PromptFile, PromptId, Provider, ProviderBinary, ProviderLogin,
-    ProviderLoginState, ProviderReload, ProviderStatus, PublishedArtifact, PullRequest,
-    PushEnvironment, PushRegistration, QuestionId, QueuedPrompt, RefusedPasskey,
+    HistoryPart, HostId, HostNeed, HostReplication, HostResources, HostUsage, HubFailoverTotal,
+    HubStatus, HubUsageTotal, HubVolume, Image, Item, ItemBody, ItemId, LeftoverDecision,
+    LibrarySkill, LinkedHub, LogFormat, LogSettings, McpServerSettings, McpTransport, Mergeable,
+    NewPerson, PasskeyAssertion, PasskeyChallenge, PasskeyCreation, PasskeyKey,
+    PasskeyRegistration, PermissionMode, PersonCard, PersonId, PersonInfo, PersonPasskey, PrState,
+    Pressure, Project, ProjectDiscovery, ProjectId, PromptFile, PromptId, Provider, ProviderBinary,
+    ProviderLogin, ProviderLoginState, ProviderReload, ProviderStatus, PublishedArtifact,
+    PullRequest, PushEnvironment, PushRegistration, QuestionId, QueuedPrompt, RefusedPasskey,
     RegistrationResponse, Relay, RelayGrant, RemoteAccess, RemoteAccessSettings, ResourceSettings,
     ReviewStatus, Role, Route, RouteState, RouteStatus, SecretAccess, SecretInfo, SecretRef,
     SecretRequest, SecretSet, SecretStoreRequest, SecretValue, SessionHead, SessionId,
@@ -138,6 +138,8 @@ pub struct Machine {
     pub failover: FailoverSettings,
     #[uniffi(default)]
     pub providers: Vec<ProviderStatus>,
+    #[uniffi(default)]
+    pub needs: Vec<HostNeed>,
     pub terminals: Vec<Terminal>,
     pub resources: Option<HostResources>,
     pub session_usage: HashMap<SessionId, SessionUsage>,
@@ -779,6 +781,7 @@ pub enum CommandBody {
         url: String,
         path: Option<String>,
     },
+    InstallDeveloperTools,
     SetProjectSettings {
         project_id: ProjectId,
         name: Option<String>,
@@ -1831,6 +1834,8 @@ pub enum ErrorCode {
     ReadOnly,
     Internal,
     AssertionRequired,
+    NeedsDeveloperTools,
+    NeedsGithub,
 }
 
 // Machine lists
@@ -2020,6 +2025,13 @@ pub struct ProviderStatus {
     pub binary: Option<String>,
     pub can_install: bool,
     pub can_update: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum HostNeed {
+    DeveloperTools,
+    Git,
+    Github,
 }
 
 #[uniffi::remote(Record)]

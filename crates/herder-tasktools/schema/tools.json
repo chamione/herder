@@ -1345,6 +1345,7 @@
                   "list_directory",
                   "add_project",
                   "clone_project",
+                  "install_developer_tools",
                   "set_project_settings",
                   "remove_project",
                   "set_project_icon",

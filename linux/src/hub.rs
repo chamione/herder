@@ -587,6 +587,17 @@ impl HubPage {
             }
             // The account's page is not on Linux yet: its machine's lists its accounts.
             Fix::SignIn { host_id } => self.open(host_id),
+            Fix::InstallDeveloperTools { host_id } => {
+                let Some(sender) = sender else {
+                    return;
+                };
+                let reply = sender(host_id.clone(), CommandBody::InstallDeveloperTools);
+                glib::spawn_future_local(async move {
+                    // The need clears once someone there finishes Apple's installer.
+                    let _ = reply.await;
+                });
+            }
+            Fix::OnTheMachine => {}
         }
     }
 

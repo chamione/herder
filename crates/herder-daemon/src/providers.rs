@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use herder_adapters::claude::Cli;
-use herder_protocol::{ErrorCode, ErrorInfo, Provider, ProviderStatus};
+use herder_protocol::{ErrorCode, ErrorInfo, HostNeed, Provider, ProviderStatus};
 use portable_pty::CommandBuilder;
 use tracing::{debug, warn};
 
@@ -32,6 +32,11 @@ use crate::fanout::Fanout;
 
 /// How often the daemon re-probes CLIs that may have appeared or been updated outside herder.
 pub const INTERVAL: Duration = Duration::from_secs(60);
+
+/// How often the daemon checks GitHub takes the host while it does, and while it does not:
+/// it goes over the network, and a hub may never have access.
+const GITHUB_INTERVAL: Duration = Duration::from_secs(30 * 60);
+const GITHUB_MISSING_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// How often the daemon asks the vendors for their newest releases; first one [`INTERVAL`]
 /// after it starts.
@@ -76,6 +81,8 @@ struct Inner {
     /// Each provider's last probe and the binary it ran, so an unchanged one is not run again.
     probed: Mutex<HashMap<Provider, Probed>>,
     current: Mutex<Vec<ProviderStatus>>,
+    /// What the host lacks to get a project's code, as last checked ([`crate::needs`]).
+    needs: Mutex<Vec<HostNeed>>,
     fanout: Mutex<Option<Arc<Fanout>>>,
 }
 
@@ -131,6 +138,7 @@ impl Providers {
             latest: Mutex::new(HashMap::new()),
             probed: Mutex::new(HashMap::new()),
             current: Mutex::new(Vec::new()),
+            needs: Mutex::new(Vec::new()),
             fanout: Mutex::new(None),
         };
         let providers = Self {
@@ -155,6 +163,7 @@ impl Providers {
                 latest: Mutex::new(latest),
                 probed: Mutex::new(HashMap::new()),
                 current: Mutex::new(current),
+                needs: Mutex::new(Vec::new()),
                 fanout: Mutex::new(fanout),
             }),
         };
@@ -179,6 +188,28 @@ impl Providers {
     /// The latest probe.
     pub fn snapshot(&self) -> Vec<ProviderStatus> {
         lock(&self.inner.current).clone()
+    }
+
+    /// What the host lacks, as last checked.
+    pub fn needs(&self) -> Vec<HostNeed> {
+        lock(&self.inner.needs).clone()
+    }
+
+    /// Checks what the host lacks, GitHub access too when `github`, else keeping the last
+    /// answer about it. Announces a change.
+    async fn check_needs(&self, github: bool) {
+        let mut needs = crate::needs::check(github).await;
+        let git = !needs.contains(&HostNeed::DeveloperTools) && !needs.contains(&HostNeed::Git);
+        if !github && git && lock(&self.inner.needs).contains(&HostNeed::Github) {
+            needs.push(HostNeed::Github);
+        }
+        let mut current = lock(&self.inner.needs);
+        if *current == needs {
+            return;
+        }
+        *current = needs;
+        drop(current);
+        self.publish();
     }
 
     /// Probes each runnable provider whose binary changed since its last probe, and announces
@@ -334,11 +365,32 @@ impl Providers {
     }
 
     /// Probes on `INTERVAL`, and checks the newest releases on `LATEST_INTERVAL`, until
-    /// `shutdown`.
+    /// `shutdown`. What the host lacks is checked at once, then on `INTERVAL`: GitHub access
+    /// every [`GITHUB_MISSING_INTERVAL`] while the host lacks it, else every
+    /// [`GITHUB_INTERVAL`].
     pub async fn run(&self, shutdown: tokio_util::sync::CancellationToken) {
         let start = tokio::time::Instant::now() + INTERVAL;
         let mut latest = tokio::time::interval_at(start, LATEST_INTERVAL);
+        let mut github_checked: Option<tokio::time::Instant> = None;
         loop {
+            let every = if lock(&self.inner.needs).contains(&HostNeed::Github) {
+                GITHUB_MISSING_INTERVAL
+            } else {
+                GITHUB_INTERVAL
+            };
+            let github = github_checked.is_none_or(|at| at.elapsed() >= every);
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                () = self.check_needs(github) => {
+                    // GitHub goes unchecked while git is missing.
+                    let needs = lock(&self.inner.needs).clone();
+                    let git = !needs.contains(&HostNeed::DeveloperTools)
+                        && !needs.contains(&HostNeed::Git);
+                    if github && git {
+                        github_checked = Some(tokio::time::Instant::now());
+                    }
+                }
+            }
             tokio::select! {
                 () = shutdown.cancelled() => return,
                 () = tokio::time::sleep(INTERVAL) => self.refresh(),
@@ -359,7 +411,7 @@ impl Providers {
         let Some(fanout) = lock(&self.inner.fanout).clone() else {
             return;
         };
-        fanout.providers_changed(&self.snapshot());
+        fanout.providers_changed(&self.snapshot(), &self.needs());
     }
 }
 
@@ -702,7 +754,7 @@ fn node_global(resolved: &Path) -> Option<InstallRecipe> {
 }
 
 /// `name` on the daemon's `PATH`: an executable file in one of its absolute directories.
-fn on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn on_path(name: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|dir| dir.is_absolute())

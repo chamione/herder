@@ -222,6 +222,13 @@
       "description": "Each runnable provider's CLI on this host; sent after hello and whenever the set\nchanges (a probe, an install finishing, a binary appearing).",
       "type": "object",
       "properties": {
+        "needs": {
+          "description": "What the host lacks to get a project's code, rechecked every minute; empty when it\nhas everything, and before the daemon first checked.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HostNeed"
+          }
+        },
         "providers": {
           "description": "The providers herder can run sessions on, in a stable order.",
           "type": "array",
@@ -2666,6 +2673,16 @@
           "description": "The caller is a person and this needs a fresh assertion by their passkey: ask for a\n`passkey_challenge` and send the command again with one.",
           "type": "string",
           "const": "assertion_required"
+        },
+        {
+          "description": "The host lacks git: Apple's developer tools on macOS ([`HostNeed::DeveloperTools`]),\nelse git itself ([`HostNeed::Git`]). The message is the host's own words.",
+          "type": "string",
+          "const": "needs_developer_tools"
+        },
+        {
+          "description": "The host cannot get a repository from GitHub ([`HostNeed::Github`]). The message is\ngit's own words.",
+          "type": "string",
+          "const": "needs_github"
         }
       ]
     },
@@ -3761,6 +3778,26 @@
     "HostId": {
       "description": "Identifies a host running a daemon; a ULID string, opaque to receivers.",
       "type": "string"
+    },
+    "HostNeed": {
+      "description": "Something a host lacks to get a project's code, which its owner sets up there.",
+      "oneOf": [
+        {
+          "description": "Apple's developer tools, which git comes with on macOS (`xcode-select -p` fails):\n`install_developer_tools` asks the host to install them.",
+          "type": "string",
+          "const": "developer_tools"
+        },
+        {
+          "description": "git, on any other OS: installed with the host's package manager.",
+          "type": "string",
+          "const": "git"
+        },
+        {
+          "description": "Access to GitHub: neither SSH (`ssh -T git@github.com`) nor a signed-in `gh`\nauthenticates. A public repository still clones over HTTPS.",
+          "type": "string",
+          "const": "github"
+        }
+      ]
     },
     "HostReplication": {
       "description": "How far one host's replication to a hub got.",

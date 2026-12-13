@@ -414,6 +414,7 @@ fn client_fixtures() -> Vec<ClientMessage> {
             url: "git@github.com:herder-sh/herder.git".into(),
             path: None,
         }),
+        command(CommandBody::InstallDeveloperTools),
         command(CommandBody::SetProjectSettings {
             project_id: ProjectId::new("github.com/herder-sh/herder"),
             name: Some("herder".into()),
@@ -2232,6 +2233,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
                     can_update: false,
                 },
             ],
+            needs: vec![HostNeed::DeveloperTools, HostNeed::Git, HostNeed::Github],
         },
     ];
     for (by, decision) in [
@@ -2405,6 +2407,8 @@ fn server_fixtures() -> Vec<ServerMessage> {
         ErrorCode::ReadOnly,
         ErrorCode::Internal,
         ErrorCode::AssertionRequired,
+        ErrorCode::NeedsDeveloperTools,
+        ErrorCode::NeedsGithub,
     ] {
         let error = ErrorInfo {
             code,

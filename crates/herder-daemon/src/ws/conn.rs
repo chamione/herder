@@ -415,14 +415,12 @@ async fn read<B: Backend>(
     shared
         .fanout
         .initial_accounts(outbox, shared.backend.accounts());
-    shared.fanout.initial_providers(
-        outbox,
-        shared
-            .providers
-            .get()
-            .map(|providers| providers.snapshot())
-            .unwrap_or_default(),
-    );
+    let (providers, needs) = shared
+        .providers
+        .get()
+        .map(|providers| (providers.snapshot(), providers.needs()))
+        .unwrap_or_default();
+    shared.fanout.initial_providers(outbox, providers, needs);
     shared.backend.refresh_usage();
     shared.backend.refresh_skills();
     shared

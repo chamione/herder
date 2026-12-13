@@ -70,6 +70,9 @@ public final class Fleet {
     var renaming: SessionKey?
     /// A short note about something that just finished, shown briefly.
     var toast: Toast?
+    /// The Macs asked to install Apple's developer tools (`installDeveloperTools`), whose
+    /// installer someone there finishes.
+    var developerToolsAsked: Set<HostId> = []
     /// The sessions sent from a draft that their machine has not created yet; see `start`.
     private(set) var starting: [StartingSession] = []
     /// A session started away from its list, as Fix with AI starts one, for the window to show.
@@ -887,8 +890,16 @@ public final class Fleet {
             } catch {
                 drafts.restore(PromptDrafts.Content(text: prompt, images: images, files: files, draft: draft),
                                for: draft.key)
-                let name = machines.first { $0.hostId == draft.hostId }?.name ?? draft.hostId
-                toast = .failure("Could not start the session on \(name)", error)
+                let machine = machines.first { $0.hostId == draft.hostId }
+                let name = machine?.name ?? draft.hostId
+                if let need = HostNeed.of(error, on: machine) {
+                    // The plain line and its fix; the machine's own words behind Details.
+                    var failure = Toast.failure(need.title(on: name, project: true), error)
+                    failure.summary = need.fix(on: name, asked: developerToolsAsked.contains(draft.hostId))
+                    toast = failure
+                } else {
+                    toast = .failure("Could not start the session on \(name)", error)
+                }
                 return .failure(error)
             }
         }
@@ -1519,6 +1530,8 @@ struct Toast: Identifiable, Equatable {
     var reveal: URL?
     /// Says what went wrong, rather than what finished. It stays until dismissed.
     var failed = false
+    /// The line under the headline in place of the error's first cause, which Details keeps.
+    var summary: String?
 
     /// A failure: `headline` says what could not be done, the error why.
     static func failure(_ headline: String, _ error: any Error) -> Toast {

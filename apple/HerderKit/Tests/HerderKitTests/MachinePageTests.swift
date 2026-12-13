@@ -48,6 +48,29 @@ struct MachineAttentionTests {
         #expect(MachineAttention(machine: studio, versions: versions).isEmpty)
     }
 
+    @Test func listsWhatTheMachineLacksToGetProjects() {
+        var air = machine("a", name: "MacBookAir", sessions: [])
+        #expect(MachineAttention(machine: air, versions: ProviderVersions(machines: [air])).isEmpty)
+        air.needs = [.developerTools]
+        let attention = MachineAttention(machine: air, versions: ProviderVersions(machines: [air]))
+        #expect(attention.needs == [.developerTools])
+        #expect(!attention.isEmpty)
+        #expect(HostNeed.developerTools.title(on: air.name) == "MacBookAir needs Apple’s developer tools to get projects")
+        #expect(HostNeed.developerTools.fix(on: air.name, asked: true)
+            == "Finish the installer on MacBookAir, then try again.")
+    }
+
+    @Test func aRefusedCloneSaysWhatTheMachineLacks() {
+        var air = machine("a", name: "MacBookAir", sessions: [])
+        let refused = { (code: ErrorCode) in HerderError.Rejected(info: ErrorInfo(code: code, message: "xcode-select: note: …")) }
+        #expect(HostNeed.of(refused(.needsDeveloperTools), on: air) == .developerTools)
+        #expect(HostNeed.of(refused(.needsGithub), on: air) == .github)
+        #expect(HostNeed.of(refused(.badRequest), on: air) == nil)
+        air.needs = [.git]
+        #expect(HostNeed.of(refused(.needsDeveloperTools), on: air) == .git)
+        #expect(HostNeed.github.title(on: air.name, project: true) == "MacBookAir can’t reach GitHub with SSH")
+    }
+
     @Test func aMemberHasNoUpdatesToRun() {
         let devbox = machine("a", name: "devbox", sessions: [],
                              providers: [status("claude", "2.1.9 (Claude Code)", latest: "2.1.20")], role: .member)

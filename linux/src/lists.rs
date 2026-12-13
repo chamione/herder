@@ -922,6 +922,7 @@ pub mod tests {
             accounts: Vec::new(),
             failover: Default::default(),
             providers: Vec::new(),
+            needs: Vec::new(),
             terminals: Vec::new(),
             resources: None,
             session_usage: Default::default(),

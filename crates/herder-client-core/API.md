@@ -1,6 +1,6 @@
 # herder-client-core public API
 
-`CLIENT_API_VERSION = 30`
+`CLIENT_API_VERSION = 31`
 
 This is the reviewed reference for the API the TUI, the `herder` CLI and the native apps
 (SwiftUI, GTK4, Compose) build on. The rustdoc of each item is the detailed contract; this file
@@ -999,3 +999,15 @@ the host counts its own, so a host's `HubUsage` rows add up to the rows of its o
 sessions the hub dropped after its retention period, counts less. The login's limit windows
 are its `ProviderLogin.usage` (`ListProviderLogins`). A daemon that is not a hub refuses it
 with `unsupported`. The wire change is additive (protocol 6).
+
+### What a machine lacks to get a project (client API 31)
+
+`Machine::needs` lists what the machine lacks to get a project's code, as its daemon last
+said with its providers, rechecked every minute: `HostNeed::DeveloperTools` while a Mac
+lacks Apple's developer tools, which git comes with and `send(host, InstallDeveloperTools)`
+asks it to install; `HostNeed::Git` while any other machine has no git; and `HostNeed::Github` while GitHub takes neither its SSH key nor a signed-in `gh`. A clone
+says which one it failed on: `CloneProject` is refused with `ErrorCode::NeedsDeveloperTools`
+or `NeedsGithub`, its message the host's own words. A GitHub repository named by its SSH URL
+is cloned over HTTPS when GitHub does not take the machine's SSH key, with `gh`'s
+credentials when it has `gh`, so a public repository clones on a machine with neither. The
+wire change is additive (protocol 6); the new `Machine` field moves `CLIENT_API_VERSION` to 31.

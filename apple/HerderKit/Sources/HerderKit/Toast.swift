@@ -82,9 +82,12 @@ struct ToastView: View {
 }
 
 extension Toast {
-    /// Why a failure failed, its first cause, on the toast's second line; Details has the rest.
+    /// Why a failure failed, its summary or else its first cause, on the toast's second line;
+    /// Details has the rest.
     var cause: String? {
-        guard failed, let detail else { return nil }
+        guard failed else { return nil }
+        if let summary { return summary }
+        guard detail != nil else { return nil }
         return causes.first
     }
 

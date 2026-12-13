@@ -2,8 +2,9 @@ import AuthenticationServices
 import Herder
 import SwiftUI
 
-/// What is wrong on a machine that its page can fix: the accounts signed out there, each with
-/// the sessions it holds up, and the provider CLIs herder can update there now.
+/// What is wrong on a machine that its page can fix: what it lacks to get a project's code,
+/// the accounts signed out there, each with the sessions it holds up, and the provider CLIs
+/// herder can update there now.
 struct MachineAttention: Equatable {
     struct SignedOut: Equatable, Identifiable {
         let account: Account
@@ -14,10 +15,12 @@ struct MachineAttention: Equatable {
         var id: AccountId { account.accountId }
     }
 
+    let needs: [HostNeed]
     let signedOut: [SignedOut]
     let updates: [ProviderVersions.Cell]
 
     init(machine: Machine, versions: ProviderVersions) {
+        needs = machine.needs
         signedOut = machine.accounts.compactMap { account in
             guard let since = account.needsLogin else { return nil }
             let waiting = machine.sessions.filter { $0.accountId == account.accountId && $0.status == .needsLogin }.count
@@ -26,7 +29,7 @@ struct MachineAttention: Equatable {
         updates = versions.updatable.filter { $0.hostId == machine.hostId }
     }
 
-    var isEmpty: Bool { signedOut.isEmpty && updates.isEmpty }
+    var isEmpty: Bool { needs.isEmpty && signedOut.isEmpty && updates.isEmpty }
 
     /// "2 CLI updates".
     var updatesTitle: String { updates.count == 1 ? "1 CLI update" : "\(updates.count) CLI updates" }
@@ -174,8 +177,9 @@ struct MachinePage: View {
 
     // MARK: Needs attention
 
-    /// The accounts signed out here, to sign in again, and the CLIs to update; for the owner,
-    /// as only they may.
+    /// What it lacks to get a project's code, first as nothing runs without it; the accounts
+    /// signed out here, to sign in again; and the CLIs to update; for the owner, as only they
+    /// may.
     @ViewBuilder private func attention(_ machine: Machine) -> some View {
         // The sessions waiting on a signed-out account count from the live heads, read only then,
         // so the page does not redraw on every turn the machine runs.
@@ -185,20 +189,28 @@ struct MachinePage: View {
         let canFix = machine.role == .owner && machine.connection == .connected
         if !attention.isEmpty {
             NeedsAttention {
-                ForEach(Array(attention.signedOut.enumerated()), id: \.element.id) { index, signedOut in
+                ForEach(Array(attention.needs.enumerated()), id: \.element) { index, need in
                     if index > 0 { RowDivider() }
+                    AttentionRow(title: need.title(on: machine.name),
+                                 detail: need.fix(on: machine.name, asked: fleet.developerToolsAsked.contains(hostId))) {
+                        HostNeedFix(fleet: fleet, machine: machine, need: need)
+                    }
+                }
+                ForEach(Array(attention.signedOut.enumerated()), id: \.element.id) { index, signedOut in
+                    if index > 0 || !attention.needs.isEmpty { RowDivider() }
                     let account = signedOut.account
                     AttentionRow(title: "\(ModelCatalog.providerName(account.provider)) · \(account.label) is signed out",
                                  detail: MachineAttention.detail(signedOut, now: .now)) {
-                        // One primary in the card: the first sign-in.
+                        // One primary in the card: the first sign-in, unless Install has it.
                         Button("Sign In Again") { fleet.relogin(account.accountId, on: hostId) }
-                            .buttonStyle(HerderButtonStyle(index == 0 ? .primary : .secondary))
+                            .buttonStyle(HerderButtonStyle(index == 0 && !attention.needs.contains(.developerTools)
+                                                               ? .primary : .secondary))
                             .controlSize(.small)
                             .disabled(!canFix || fleet.activity.phase(JobKey(hostId: hostId, kind: .relogin(account.accountId))) != .ended)
                     }
                 }
                 if !attention.updates.isEmpty {
-                    if !attention.signedOut.isEmpty { RowDivider() }
+                    if !attention.signedOut.isEmpty || !attention.needs.isEmpty { RowDivider() }
                     AttentionRow(title: attention.updatesTitle, detail: attention.updatesDetail) {
                         Button(attention.updateTitle) {
                             for cell in attention.updates { fleet.install(cell.provider, on: hostId) }

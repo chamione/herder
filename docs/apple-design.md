@@ -964,7 +964,10 @@ Its machine menu lists every connected machine that is not a hub, not only those
 of the project, so a machine just added runs a session at once. One without a clone says
 "Clones it first": starting there clones the project's remote into the machine's projects
 folder, then creates the session (`Fleet.start`). It cannot when the project has no remote
-("No clone") or the user is not the machine's owner ("Owner only").
+("No clone") or the user is not the machine's owner ("Owner only"). A clone refused for what
+the machine lacks (`needs_developer_tools`, `needs_github`) shows under the composer as one
+warning `Callout` with the need's line and fix, **Install** for Apple's developer tools, and
+**Details** with the machine's own words; its toast says the same line.
 
 Screenshots: `mac-session.png`, `mac-session-approval.png`, `mac-session-running.png`,
 `mac-session-terminal.png`, `ios-session.png`, `ios-session-keyboard.png`,
@@ -1261,8 +1264,13 @@ protocol has no plan and no daily usage. Screenshot:
   trip ("Connected · 38 ms"); the status sentence is the user's role and how many sessions run.
   There is no Open Terminal yet: terminals open in a session's worktree only, and a machine
   terminal needs a protocol change.
-- **Needs attention** (`MachineAttention`): each account signed out there, with the sessions it
-  holds up and since when, fixed by **Sign in again** (a relogin job in Activity); and the CLI
+- **Needs attention** (`MachineAttention`): first what the machine lacks to get a project's code
+  (`Machine.needs`, `MachineNeeds.swift`), so a machine just set up says it before a session
+  fails on it: "MacBookAir needs Apple’s developer tools to get projects" with **Install**, which
+  shows Apple's installer on that Mac ("Finish the installer on MacBookAir, then try again."),
+  "needs git" on another OS, and "can’t reach GitHub with SSH" with the plain fix (`gh auth
+  login` there, or its SSH key on GitHub; public projects still clone over HTTPS). Then each
+  account signed out there, with the sessions it holds up and since when, fixed by **Sign in again** (a relogin job in Activity); and the CLI
   updates herder can run there, fixed by **Update** / **Update both** / **Update all** (install
   jobs in Activity). Only the owner can fix them; a member sees no updates.
 - **Accounts**: a row per account with what is left of its tightest limit as a bar, or "Signed

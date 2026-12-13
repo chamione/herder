@@ -909,6 +909,10 @@ impl SessionManager {
             CommandBody::CloneProject { url, path } => {
                 return self.clone_project(&url, path.as_deref()).await;
             }
+            CommandBody::InstallDeveloperTools => {
+                crate::needs::install_developer_tools().await?;
+                return Ok(CommandResult::Applied);
+            }
             CommandBody::UploadHistory { session_id, part } => {
                 self.upload_history(by, session_id, part).await?;
                 return Ok(CommandResult::Applied);

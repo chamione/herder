@@ -33,9 +33,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use herder_protocol::{
-    Account, Event, EventBody, FailoverSettings, FleetHost, HostResources, HubStatus, Item,
-    ItemBody, ItemId, Project, ProviderStatus, Role, Seq, ServerMessage, SessionHead, SessionId,
-    SessionSkill, SessionUsage, SkillsStatus, Terminal, TerminalId, UpdateStage,
+    Account, Event, EventBody, FailoverSettings, FleetHost, HostNeed, HostResources, HubStatus,
+    Item, ItemBody, ItemId, Project, ProviderStatus, Role, Seq, ServerMessage, SessionHead,
+    SessionId, SessionSkill, SessionUsage, SkillsStatus, Terminal, TerminalId, UpdateStage,
 };
 
 use crate::session::EventSink;
@@ -472,20 +472,27 @@ impl Fanout {
 
     /// Queues the provider list read after [`Fanout::connect`], unless a change already reached
     /// the client, as [`Fanout::initial_accounts`] does for accounts.
-    pub(crate) fn initial_providers(&self, outbox: &Outbox, providers: Vec<ProviderStatus>) {
+    pub(crate) fn initial_providers(
+        &self,
+        outbox: &Outbox,
+        providers: Vec<ProviderStatus>,
+        needs: Vec<HostNeed>,
+    ) {
         let _state = self.lock();
         let mut inner = outbox.lock();
         if !inner.providers_sent {
-            inner.push(ServerMessage::Providers { providers });
+            inner.push(ServerMessage::Providers { providers, needs });
         }
         drop(inner);
         outbox.wake();
     }
 
-    /// Sends the provider list to every client whenever a probe or install changes it.
-    pub fn providers_changed(&self, providers: &[ProviderStatus]) {
+    /// Sends the provider list, with what the host lacks, to every client whenever a probe,
+    /// an install or a check of its needs changes it.
+    pub fn providers_changed(&self, providers: &[ProviderStatus], needs: &[HostNeed]) {
         let message = ServerMessage::Providers {
             providers: providers.to_vec(),
+            needs: needs.to_vec(),
         };
         let state = self.lock();
         for outbox in &state.outboxes {

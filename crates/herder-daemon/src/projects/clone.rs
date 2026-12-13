@@ -1,6 +1,12 @@
 //! Cloning a repository onto the host, for `clone_project`. git authenticates as the host's
 //! user does, with its SSH keys or credential helpers (`gh auth setup-git`, say); herder never
 //! sees a credential.
+//!
+//! A host just set up often lacks what a clone needs ([`crate::needs`]): the clone checks first
+//! and says which, rather than relaying git's stderr. A GitHub repository named by its SSH URL
+//! is cloned over HTTPS when GitHub does not take the host's SSH key, as on a new Mac: with
+//! `gh`'s credentials when the host has `gh`, kept in the clone's config for its pushes, else
+//! as anyone, which a public repository takes. Both URLs name the same project.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -29,6 +35,17 @@ pub(crate) async fn clone(url: &str, into: &Path) -> Result<(), ErrorInfo> {
             format!("{} exists already", into.display()),
         ));
     }
+    if let Err(why) = crate::needs::developer_tools().await {
+        return Err(error(
+            ErrorCode::NeedsDeveloperTools,
+            format!("cannot clone {}: {why}", redact(&url)),
+        ));
+    }
+    // Over HTTPS when GitHub does not take this host's SSH key.
+    let (url, over_https) = match github_https(&url) {
+        Some(https) if !crate::needs::github_ssh().await => (https, true),
+        _ => (url, false),
+    };
     let Some(parent) = into.parent() else {
         return Err(error(
             ErrorCode::BadRequest,
@@ -41,19 +58,15 @@ pub(crate) async fn clone(url: &str, into: &Path) -> Result<(), ErrorInfo> {
             format!("cannot create {}: {err}", parent.display()),
         )
     })?;
-    let run = crate::worktree::command(
-        parent,
-        [
-            OsStr::new("clone"),
-            OsStr::new("--quiet"),
-            OsStr::new("--"),
-            OsStr::new(&url),
-            into.as_os_str(),
-        ],
-    )
-    // Fail rather than wait on a password prompt nobody sees.
-    .env("GIT_TERMINAL_PROMPT", "0")
-    .output();
+    let mut args = vec![OsStr::new("clone"), OsStr::new("--quiet")];
+    if url.starts_with("https://github.com/") && crate::needs::has_gh() {
+        args.extend([OsStr::new("--config"), OsStr::new(GH_HELPER)]);
+    }
+    args.extend([OsStr::new("--"), OsStr::new(&url), into.as_os_str()]);
+    let run = crate::worktree::command(parent, args)
+        // Fail rather than wait on a password prompt nobody sees.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output();
     let failed = match tokio::time::timeout(TIMEOUT, run).await {
         Ok(Ok(output)) if output.status.success() => return Ok(()),
         Ok(Ok(output)) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
@@ -65,14 +78,37 @@ pub(crate) async fn clone(url: &str, into: &Path) -> Result<(), ErrorInfo> {
     {
         tracing::warn!("cannot remove the failed clone {}: {err}", into.display());
     }
+    // Refused over HTTPS too: the host has no way into GitHub that git can use.
+    let code = if over_https {
+        ErrorCode::NeedsGithub
+    } else {
+        ErrorCode::BadRequest
+    };
     Err(error(
-        ErrorCode::BadRequest,
+        code,
         format!(
             "cannot clone {}: {}",
             redact(&url),
             redact_in(&failed, &url)
         ),
     ))
+}
+
+/// `gh`'s credentials for GitHub over HTTPS, set in a clone's config.
+const GH_HELPER: &str = "credential.https://github.com.helper=!gh auth git-credential";
+
+/// The HTTPS URL of the GitHub repository `url` names over SSH, `git@github.com:org/repo.git`
+/// or `ssh://git@github.com/org/repo`; `None` for any other URL.
+fn github_https(url: &str) -> Option<String> {
+    let path = url.strip_prefix("git@github.com:").or_else(|| {
+        let rest = url.strip_prefix("ssh://git@github.com")?;
+        rest.strip_prefix(":22/").or_else(|| rest.strip_prefix('/'))
+    })?;
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, repo) = path.split_once('/')?;
+    (!owner.is_empty() && !repo.is_empty() && !repo.contains('/'))
+        .then(|| format!("https://github.com/{owner}/{repo}.git"))
 }
 
 /// The folder in `dir` a clone of `url` goes into when none is given: one named after the
@@ -138,7 +174,32 @@ fn error(code: ErrorCode, message: impl Into<String>) -> ErrorInfo {
 mod tests {
     use std::path::Path;
 
-    use super::{folder, git_url, without_password};
+    use super::{folder, git_url, github_https, without_password};
+
+    #[test]
+    fn a_github_ssh_url_has_an_https_one_to_fall_back_to() {
+        for url in [
+            "git@github.com:herder-sh/herder.git",
+            "git@github.com:herder-sh/herder",
+            "ssh://git@github.com/herder-sh/herder.git",
+            "ssh://git@github.com:22/herder-sh/herder/",
+        ] {
+            assert_eq!(
+                github_https(url).as_deref(),
+                Some("https://github.com/herder-sh/herder.git"),
+                "{url}"
+            );
+        }
+        for url in [
+            "https://github.com/herder-sh/herder.git",
+            "git@gitlab.com:team/app.git",
+            "git@github.com:herder-sh",
+            "git@github.com:a/b/c",
+            "/srv/git/app",
+        ] {
+            assert_eq!(github_https(url), None, "{url}");
+        }
+    }
 
     #[test]
     fn a_clone_goes_into_the_projects_dir_under_the_repositorys_name() {

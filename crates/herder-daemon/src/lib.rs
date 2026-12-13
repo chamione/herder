@@ -15,6 +15,7 @@ pub mod logging;
 pub mod login;
 pub mod mcp;
 mod migrate;
+mod needs;
 pub mod projects;
 pub mod providers;
 pub mod prs;
