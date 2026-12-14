@@ -369,8 +369,13 @@ async fn read<B: Backend>(
     let identity = match identity {
         Ok(identity) => identity,
         Err(auth::SignInRefused { error, refusal }) => {
+            // Logged where the connection closes: why, as the device is told.
+            let reason = match &refusal {
+                Some(refusal) => format!("{:?}: {} ({refusal:?})", error.code, error.message),
+                None => format!("{:?}: {}", error.code, error.message),
+            };
             outbox.push(ServerMessage::Error { error, refusal });
-            bail!("device {device} refused");
+            bail!("device {device} refused: {reason}");
         }
     };
     // Authenticated: no longer one of the strangers a gate counts, nor limited in what it sends.

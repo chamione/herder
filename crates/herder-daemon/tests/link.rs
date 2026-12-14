@@ -262,10 +262,14 @@ async fn an_owner_links_a_host_to_the_hub_and_unlinks_it() {
         m.host_id == host_id && m.role == Some(Role::Owner)
     })
     .await;
-    machine_when(&owner, |m| {
+    let hub_machine = machine_when(&owner, |m| {
         m.host_id == hub_id && m.role == Some(Role::Owner)
     })
     .await;
+    // On one machine, the hub and the daemon next to it go by names of their own.
+    let host_name = herder_daemon::host_name();
+    assert_eq!(hub_machine.name, format!("{host_name} · Hub"));
+    assert_eq!(on_host.name, host_name);
 
     // Which machine is a hub, and where the host backs up: nowhere yet.
     // The hub says how full its disk is, for the fleet view's warning.

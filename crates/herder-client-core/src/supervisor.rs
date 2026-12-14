@@ -3016,9 +3016,40 @@ async fn open_in_turn(
         .map(|((ws, opened, timing), address)| (ws, opened, address, timing))
 }
 
+/// The next address of `queue` that may start now, setting each route of an imported tunnel
+/// whose plain address (`plain_of`) is not `ready` to fail aside in `held`.
+fn next_ready<'a>(
+    queue: &mut std::slice::Iter<'a, String>,
+    held: &mut Vec<&'a String>,
+    plain_of: impl Fn(&str) -> Option<&'a str>,
+    ready: impl Fn(&str) -> bool,
+) -> Option<&'a String> {
+    for address in queue.by_ref() {
+        match plain_of(address) {
+            Some(inner) if !ready(inner) => held.push(address),
+            _ => return Some(address),
+        }
+    }
+    None
+}
+
+/// The plain address a route through a WireGuard tunnel imported here wraps; `None` for any
+/// other address, the hub's own WireGuard among them, whose key is this device's alone.
+fn own_vpn_inner(address: &str) -> Option<&str> {
+    match crate::address::wireguard(address) {
+        Some((tunnel, inner)) if tunnel != crate::wireguard::HUB => Some(inner),
+        _ => None,
+    }
+}
+
 /// What the first `attempt` on one of `addresses` to succeed made, and its address; else why
 /// each failed. Each starts [`HEAD_START`] after the one before, or as soon as every attempt
 /// so far failed. While an address has not answered yet, one that failed is tried again.
+///
+/// A route through a WireGuard tunnel imported here to an address the race also dials
+/// plainly starts only once that address failed: where the plain address is reached, as
+/// through the system's own VPN with the same config, dialling the tunnel would hand the
+/// router's peer to herder's copy of the key, and cut every connection on the system's.
 pub(crate) async fn race<T, A>(
     addresses: &[String],
     attempt: impl Fn(String) -> A,
@@ -3035,6 +3066,16 @@ where
     };
     let mut queue = addresses.iter();
     let distinct = addresses.iter().collect::<HashSet<_>>().len();
+    // Each imported tunnel's route held back until the plain address it wraps fails.
+    let mut held: Vec<&String> = Vec::new();
+    let plain_of = |address: &str| {
+        let inner = own_vpn_inner(address)?;
+        addresses
+            .iter()
+            .find(|plain| plain.as_str() == inner)
+            .map(String::as_str)
+    };
+    let mut failed_plain: HashSet<String> = HashSet::new();
     let mut running = FuturesUnordered::new();
     // Each address that failed, in the order they first did: its latest error, how many
     // times it failed, and how it last did.
@@ -3043,7 +3084,13 @@ where
     tokio::pin!(next_start);
     loop {
         if running.is_empty() {
-            let Some(address) = queue.next() else { break };
+            // Nothing else is out: a held route goes, as its plain address is not.
+            let ready = |inner: &str| failed_plain.contains(inner);
+            let Some(address) =
+                next_ready(&mut queue, &mut held, plain_of, ready).or_else(|| held.pop())
+            else {
+                break;
+            };
             running.push(attempt(address, Duration::ZERO));
             next_start.as_mut().reset(Instant::now() + HEAD_START);
         }
@@ -3052,6 +3099,15 @@ where
             Some((address, result)) = running.next() => match result {
                 Ok(made) => return Ok((made, address)),
                 Err(err) => {
+                    // The routes through imported tunnels to this address go now.
+                    failed_plain.insert(address.clone());
+                    let (go, wait): (Vec<&String>, Vec<&String>) = held
+                        .drain(..)
+                        .partition(|route| plain_of(route) == Some(address.as_str()));
+                    held = wait;
+                    for route in go {
+                        running.push(attempt(route, Duration::ZERO));
+                    }
                     let error = format!("{address}: {err:#}");
                     let class = failure_class(&err);
                     let failed = match errors.iter_mut().find(|(failed, ..)| *failed == address) {
@@ -3088,7 +3144,8 @@ where
                 }
             },
             () = &mut next_start, if waiting => {
-                if let Some(address) = queue.next() {
+                let ready = |inner: &str| failed_plain.contains(inner);
+                if let Some(address) = next_ready(&mut queue, &mut held, plain_of, ready) {
                     running.push(attempt(address, Duration::ZERO));
                     next_start.as_mut().reset(Instant::now() + HEAD_START);
                 }
@@ -3487,6 +3544,49 @@ mod tests {
                 .count();
             assert_eq!(blocked > 1, again, "{kind:?}: dialled {blocked} times");
         }
+    }
+
+    /// A home address reached through the system's own VPN, slower than the head start, is
+    /// not raced through a WireGuard tunnel imported here with the same config: dialling it
+    /// would take the router's peer from the system's VPN. The tunnel goes once the plain
+    /// address failed, and the hub's own WireGuard, of a key of this device's, races as ever.
+    #[tokio::test(start_paused = true)]
+    async fn an_imported_tunnel_waits_for_its_plain_address_to_fail() {
+        let dials = Arc::new(Mutex::new(Vec::new()));
+        let addresses = [
+            "192.168.2.10:7447".to_owned(),
+            "wg://home/192.168.2.10:7447".to_owned(),
+        ];
+        let attempt = |answers: bool| {
+            let dials = Arc::clone(&dials);
+            move |address: String| {
+                let dials = Arc::clone(&dials);
+                async move {
+                    dials.lock().unwrap().push(address.clone());
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    if answers || address.starts_with("wg://") {
+                        Ok(())
+                    } else {
+                        bail!("no answer")
+                    }
+                }
+            }
+        };
+        let ((), address) = race(&addresses, attempt(true)).await.unwrap();
+        assert_eq!(address, "192.168.2.10:7447");
+        assert_eq!(*dials.lock().unwrap(), ["192.168.2.10:7447"]);
+
+        dials.lock().unwrap().clear();
+        let ((), address) = race(&addresses, attempt(false)).await.unwrap();
+        assert_eq!(address, "wg://home/192.168.2.10:7447");
+
+        let hub = [
+            "192.168.2.10:7447".to_owned(),
+            format!("wg://{}/10.77.0.1:7447", crate::wireguard::HUB),
+        ];
+        dials.lock().unwrap().clear();
+        race(&hub, attempt(true)).await.unwrap();
+        assert_eq!(dials.lock().unwrap().len(), 2, "the hub's WireGuard races");
     }
 
     /// After a wake the network may take seconds to come up: an address with no route until

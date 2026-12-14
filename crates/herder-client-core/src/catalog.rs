@@ -291,13 +291,13 @@ fn compare_versions(text: &str) -> Vec<u32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use herder_protocol::{Account, AccountId, FailoverSettings, HostId, Provider, ProviderStatus};
 
     use super::*;
     use crate::{ConnectionQuality, ConnectionState, Machine};
 
-    fn machine(
+    pub(crate) fn machine(
         id: &str,
         name: &str,
         accounts: &[Provider],

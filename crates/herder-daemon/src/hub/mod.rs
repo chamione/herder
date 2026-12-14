@@ -413,6 +413,13 @@ pub async fn serve(config: &Config, shutdown: CancellationToken) -> Result<()> {
     serve_with(config, secrets_key, cloudflare, shutdown).await
 }
 
+/// The name a hub on the machine `host` goes by: its own, as a hub installed next to a
+/// daemon (`herder hub install`) shares the machine's host name, and two rows of one name
+/// leave a person guessing which is the hub.
+pub fn hub_name(host: &str) -> String {
+    format!("{host} · Hub")
+}
+
 /// Where the hub reaches Cloudflare: its API, and the `cloudflared` it runs.
 struct Cloudflare<'a> {
     api: &'a str,
@@ -430,9 +437,9 @@ async fn serve_with(
     crate::migrate::start(config, data_dir.root())?;
     let host = Host {
         id: HostId::new(data_dir.host_id().to_string()),
-        name: crate::host_name(),
+        name: hub_name(&crate::host_name()),
     };
-    let tls = Tls::load_or_create(&data_dir.root().join("tls"), &host.name)?;
+    let tls = Tls::load_or_create(&data_dir.root().join("tls"), &crate::host_name())?;
     let auth = Arc::new(Auth::open(data_dir.root())?);
     let store_path = data_dir.root().join("db/hub.db");
     let store = HubStore::open(&store_path)
