@@ -427,7 +427,7 @@ struct MachinePage: View {
             // A daemon installed from Terminal, which the app offers to run instead.
             if ThisMacAgent.bundled && ThisMacAgent.shared.offersSwitch && thisMac {
                 RowDivider()
-                SwitchToAppRow(version: machine.herderVersion)
+                SwitchToAppRow(fleet: fleet, hostId: hostId, version: machine.herderVersion)
             }
             #endif
         }

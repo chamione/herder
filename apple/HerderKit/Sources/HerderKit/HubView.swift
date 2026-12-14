@@ -22,6 +22,8 @@ struct HubProblem: Identifiable, Equatable {
         case setUpRemoteAccess(HostId)
         /// Let the app run this Mac's daemon, installed from Terminal (`ThisMacAgent.switchToApp`).
         case switchToApp(HostId)
+        /// Switch without waiting for this Mac's sessions, which it stops; asks first.
+        case switchToAppNow(HostId)
     }
 
     let id: String
@@ -157,6 +159,11 @@ extension HubProblem {
               let host = MachineRow.thisMac(fleet.machines.filter { !$0.isHub }, names: MachineRow.localNames)
         else { return nil }
         let version = fleet.machines.first { $0.hostId == host }?.herderVersion
+        if ThisMacAgent.shared.waiting {
+            return HubProblem(id: "herder-this-mac", suggestion: true, symbol: "desktopcomputer",
+                              title: "herder on this Mac", detail: SwitchToAppRow.waitingHint,
+                              action: "Switch Now…", fix: .switchToAppNow(host))
+        }
         return HubProblem(id: "herder-this-mac", suggestion: true, symbol: "desktopcomputer",
                           title: "herder on this Mac", detail: SwitchToAppRow.question(version),
                           action: "Switch", fix: .switchToApp(host))
@@ -229,6 +236,8 @@ struct HubView: View {
     @State private var linkError: String?
     /// The hub whose herder's VPN Needs you's Set Up… sets up.
     @State private var settingUp: HostId?
+    /// Switch Now's confirmation (`ThisMacAgent.switchingNow`).
+    @State private var switchingNow: DestructiveAction?
 
     var body: some View {
         let machines = fleet.machines
@@ -291,6 +300,7 @@ struct HubView: View {
         .sheet(isPresented: Binding(get: { settingUp != nil }, set: { if !$0 { settingUp = nil } })) {
             if let settingUp { RemoteAccessSetupSheet(fleet: fleet, hub: settingUp) }
         }
+        .destructiveConfirmation($switchingNow)
         .navigationTitle("Hub")
         .toolbar {
             #if os(iOS)
@@ -313,7 +323,13 @@ struct HubView: View {
             // This Mac's page shows the switch going, and then offers the herder command.
             pages.open(.machine(host))
             #if os(macOS)
-            Task { await ThisMacAgent.shared.switchToApp() }
+            ThisMacAgent.shared.switchWhenIdle(fleet: fleet, host: host)
+            #endif
+        case .switchToAppNow(let host):
+            #if os(macOS)
+            switchingNow = ThisMacAgent.shared.switchingNow(fleet: fleet, host: host)
+            #else
+            _ = host
             #endif
         }
     }

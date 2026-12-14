@@ -35,9 +35,12 @@ final class ThisMacAgent {
     private(set) var switching = false
     /// Switch moved it, in this run of the app.
     private(set) var switched = false
+    /// Switch waits for the sessions running on this Mac to finish (`switchWhenIdle`).
+    private(set) var waiting = false
+    private var waiter: Task<Void, Never>?
 
     /// Whether This Mac's page and Hub › Updates show Switch, or how it went.
-    var offersSwitch: Bool { Self.bundled && (terminalInstall || switching || switched) }
+    var offersSwitch: Bool { Self.bundled && (terminalInstall || waiting || switching || switched) }
 
     var on: Bool { status == .enabled || status == .requiresApproval }
     /// macOS waits for the person to allow herder in Login Items.
@@ -63,6 +66,54 @@ final class ThisMacAgent {
 
     /// Where the install script puts `herder`, which Switch links to the app's binary.
     nonisolated private static let localBinary = URL.homeDirectory.appending(path: ".local/bin/herder")
+
+    /// The sessions running on `host`, this Mac, which switching stops.
+    static func running(_ fleet: Fleet, on host: HostId) -> Int {
+        Int(fleet.machines.first { $0.hostId == host }?.resources?.runningTurns ?? 0)
+    }
+
+    /// Switch: moves the daemon to the app once no session runs on `host`, this Mac, as a
+    /// herder update waits for idle; switching restarts the daemon, which stops them.
+    func switchWhenIdle(fleet: Fleet, host: HostId) {
+        guard terminalInstall, !waiting, !switching else { return }
+        waiting = true
+        waiter = Task {
+            while !Task.isCancelled, Self.running(fleet, on: host) > 0 {
+                try? await Task.sleep(for: .seconds(2))
+            }
+            guard !Task.isCancelled else { return }
+            waiting = false
+            await switchToApp()
+        }
+    }
+
+    /// Switch Now: switches without waiting, which stops the sessions running on this Mac.
+    func switchNow() async {
+        waiter?.cancel()
+        waiter = nil
+        waiting = false
+        await switchToApp()
+    }
+
+    /// Switch Now's confirmation: how many sessions stop on `host`, this Mac.
+    func switchingNow(fleet: Fleet, host: HostId) -> DestructiveAction {
+        let running = Self.running(fleet, on: host)
+        let machine = fleet.machines.first { $0.hostId == host }
+        let name = machine?.name ?? host
+        var consequences = ["herder restarts on \(name), run by the app."]
+        if running > 0 {
+            consequences.append(running == 1 ? "The session running on \(name) stops."
+                                : "The \(running) sessions running on \(name) stop.")
+        }
+        return DestructiveAction(
+            verb: "Switch", object: "herder", identity: machine?.herderVersion.map { "herder \($0)" } ?? "herder",
+            scope: .machine(name), preposition: "on",
+            consequences: consequences,
+            recovery: "Resume them once it is back; their conversations stay on \(name).") {
+            Task { await self.switchNow() }
+            return nil
+        }
+    }
 
     /// Moves this Mac's daemon from the Terminal install to the app's agent, which updates with
     /// the app: boots the Terminal agent out and removes its plist, registers the app's under
@@ -275,21 +326,31 @@ struct ThisMacClaimError: LocalizedError {
 /// Mac's page: Switch hands it to the app (`ThisMacAgent.switchToApp`), then offers the
 /// `herder` command. Declining leaves the Version row's Update, which updates it where it is.
 struct SwitchToAppRow: View {
+    let fleet: Fleet
+    /// This Mac.
+    let hostId: HostId
     /// The herder this Mac runs.
     let version: String?
     @State private var agent = ThisMacAgent.shared
+    @State private var confirming: DestructiveAction?
 
     var body: some View {
         SettingRow(label: "herder on this Mac", hint: hint, saved: agent.error.map { SaveState.failed($0) }) {
             if agent.switching {
                 ProgressView().controlSize(.small)
+            } else if agent.waiting {
+                Button("Switch Now…") { confirming = agent.switchingNow(fleet: fleet, host: hostId) }
+                    .buttonStyle(.secondary)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("switch-to-app-now")
             } else if agent.terminalInstall {
-                Button("Switch") { Task { await agent.switchToApp() } }
+                Button("Switch") { agent.switchWhenIdle(fleet: fleet, host: hostId) }
                     .buttonStyle(.secondary)
                     .controlSize(.small)
                     .accessibilityIdentifier("switch-to-app")
             }
         }
+        .destructiveConfirmation($confirming)
         if agent.switched {
             InstallCommandLineToolButton()
                 .padding(.horizontal, Theme.cellPadding)
@@ -299,9 +360,13 @@ struct SwitchToAppRow: View {
 
     private var hint: String {
         if agent.switching { return "Moving herder to the app…" }
+        if agent.waiting { return Self.waitingHint }
         if agent.switched { return "The app runs herder now, and updates it with itself." }
         return Self.question(version)
     }
+
+    /// While Switch waits for this Mac's sessions, here and in Hub › Updates.
+    static let waitingHint = "Switches when nothing is running here."
 
     /// Switch's question, here and in Hub › Updates.
     static func question(_ version: String?) -> String {
