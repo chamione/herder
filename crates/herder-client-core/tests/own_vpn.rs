@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use herder_client_core::{Client, ConnectionState, Machine, RouteKind, route_kind};
+use herder_client_core::{Client, ConnectionState, FleetMachine, Machine, RouteKind, route_kind};
 use herder_daemon::auth::authenticator::Join;
 use herder_daemon::auth::control::{self, Request, Response};
 use herder_protocol::{AccountId, EventBody, PermissionMode, Provider, SessionId, Timestamp};
@@ -406,6 +406,55 @@ async fn away_from_home_the_machine_is_reached_through_the_own_vpn() {
     client.remove_wireguard("home".into()).unwrap();
     machine_when(&client, |m| !m.addresses.contains(&through)).await;
 
+    drop(client);
+    daemon.stop().await;
+}
+
+/// A device away from home, set up from another device's link, has no machine yet: a
+/// WireGuard config it imports first takes the sign-in to the machine's home address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_device_signs_in_through_a_config_it_imports_before_any_machine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("host");
+    seed(&dir.join("data"), "s1");
+    let daemon = Daemon::start(&dir).await;
+    let (_, addresses, fingerprint) = daemon.claim_code().await;
+    let daemon_addr: SocketAddr = addresses[0].parse().unwrap();
+    let client = Client::open(
+        tmp.path().join("client").to_str().unwrap().to_owned(),
+        "herder-test".into(),
+    )
+    .unwrap();
+    assert!(client.machines().is_empty());
+
+    // Away: the home address does not answer.
+    let home = SocketAddr::new(HOME.into(), 7447).to_string();
+    let shared = FleetMachine::at(vec![home.clone()], fingerprint);
+    assert!(matches!(
+        client.sign_in_shared(shared.clone(), Vec::new()).await,
+        Err(herder_client_core::Error::Unreachable { .. })
+    ));
+
+    let device = Key::generate().unwrap();
+    let endpoint = server(device, daemon_addr).await;
+    let path = Path::to(endpoint.local_addr()).await;
+    let config = format!(
+        "[Interface]\nPrivateKey = {}\nAddress = {DEVICE}/32\n\n\
+         [Peer]\nPublicKey = {}\nAllowedIPs = 10.77.0.0/24\nEndpoint = {}\n",
+        device.to_base64(),
+        endpoint.public_key().to_base64(),
+        path.addr
+    );
+    client.import_wireguard("Home".into(), config).unwrap();
+    assert!(client.machines().is_empty());
+
+    // The sign-in reaches the machine through the tunnel, and saves nothing yet.
+    let pending = client.sign_in_shared(shared, Vec::new()).await;
+    assert!(pending.is_ok(), "{:?}", pending.err());
+    tunnel_up(&client, true, Duration::ZERO).await;
+    assert!(client.machines().is_empty());
+
+    drop(pending);
     drop(client);
     daemon.stop().await;
 }

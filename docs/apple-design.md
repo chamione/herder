@@ -369,7 +369,13 @@ hub): "Can't reach it: Tailscale may be off on this iPhone" for a Tailscale addr
 one, "may be on another network" otherwise, with its fix. When no machine answers, a warning
 `Callout` over the list says it once, "This Mac can't reach your hub or machines. Join the Wi-Fi
 they're on, or turn on Tailscale.", and each row only "Can't reach it". One **Try Again** under
-the list tries every machine that needs you again. One button, **Sign In with Face ID**, signs
+the list tries every machine that needs you again. While a machine can't be reached, the step
+offers **Import WireGuard config…** under it, the import of Remote access (`OwnVpnFacts`), for a
+device away from home that brought its router's config (a UniFi gateway's one-click VPN, a
+`.conf` or its QR code): once imported, every machine that needs you is tried again through it
+(`FleetJoin.importWireGuard`). The client holds the config before any machine is saved, and a
+sign-in from a link tries each home address through it too. Linux's Add a machine offers the
+same once a machine can't be reached. One button, **Sign In with Face ID**, signs
 in to every machine reached; Face ID still asks once per machine, as each asks its own challenge,
 and the hint says so ("mini-k8s can wait"). Afterwards the title reads "Signed in to 3 of 5" and
 each row that needs you gives its cause and fix inline, with the one **Try Again** under the

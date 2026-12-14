@@ -222,6 +222,26 @@ import Testing
         #expect(join.rows[1].status(device: "Mac", biometry: "Touch ID") == "Can’t reach it: it’s on your home network")
     }
 
+    /// Away from home, a WireGuard config imported on the sign-in step tries every machine
+    /// that could not be reached again at once, through it.
+    @Test func aWireGuardConfigImportedThenTriesTheMachinesAgain() async throws {
+        var tunnel = false
+        var imported: [String] = []
+        let join = FleetJoin(FleetLink(person: Self.person, machines: (1...2).map(Self.machine)), known: { _ in nil },
+                             check: { _ in if !tunnel { throw HerderError.Unreachable(detail: "away") } }) { _ in "ok" }
+        join.wireGuard.importConfig = { name, _ in
+            imported.append(name)
+            tunnel = true
+        }
+        #expect(!join.offersWireGuard)
+        await join.check()
+        #expect(join.offersWireGuard)
+        try await join.importWireGuard(name: "Home router", config: "[Interface]").value
+        #expect(imported == ["Home router"])
+        #expect(join.rows.map(\.state) == [.ready, .ready])
+        #expect(!join.offersWireGuard)
+    }
+
     /// A machine listed twice is one row, and this Mac's old self, a machine by this Mac's name
     /// that it does not have, is left out.
     @Test func showsEachMachineOnceAndLeavesOutThisDevicesOldSelf() {

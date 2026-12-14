@@ -339,6 +339,9 @@ impl Machines {
         let Some(ops) = self.state.borrow().ops.clone() else {
             return;
         };
+        let import_ops = Rc::clone(&ops);
+        // The import sheet goes over the window, where it stacks above this dialog.
+        let window = parent.as_ref().clone().upcast::<gtk::Widget>();
         let entry = |placeholder: &str, text: &str| {
             let entry = gtk::Entry::builder()
                 .placeholder_text(placeholder)
@@ -403,9 +406,7 @@ impl Machines {
             entry.connect_changed(move |_| left.borrow_mut().clear());
         }
         let page = self.clone();
-        dialog.connect_response(Some("sign-in"), move |dialog, _| {
-            // The dialog stays to show the code: a response closes it unless stopped.
-            dialog.set_can_close(false);
+        let start: Rc<dyn Fn(&adw::AlertDialog)> = Rc::new(move |dialog: &adw::AlertDialog| {
             let again = std::mem::take(&mut *left.borrow_mut());
             let machines = if again.is_empty() {
                 targets(&link.text(), &address.text(), &fingerprint.text())
@@ -428,6 +429,25 @@ impl Machines {
                 left: Rc::clone(&left),
             };
             page.sign_in(&ops, dialog, &message, machines, tries);
+        });
+        {
+            let start = Rc::clone(&start);
+            dialog.connect_response(Some("sign-in"), move |dialog, _| {
+                // The dialog stays to show the code: a response closes it unless stopped.
+                dialog.set_can_close(false);
+                start(dialog);
+            });
+        }
+        // Away from home, the router's WireGuard config, brought here: once imported, the
+        // machines that could not be reached are tried again through it.
+        dialog.connect_response(Some("wireguard"), move |dialog, _| {
+            dialog.set_can_close(false);
+            let ops = Rc::clone(&import_ops);
+            let (start, retrying) = (Rc::clone(&start), dialog.clone());
+            crate::remote_page::import_wireguard(&window, ops, move || {
+                retrying.set_can_close(false);
+                start(&retrying);
+            });
         });
         let closing = dialog.clone();
         dialog.connect_response(Some("close"), move |_, _| {
@@ -454,6 +474,13 @@ impl Machines {
                 None => dialog.set_response_label("close", "Done"),
                 Some(line) => {
                     show(message, &line, true);
+                    let away = tries
+                        .failed
+                        .iter()
+                        .any(|(_, why)| *why == Failed::Unreachable);
+                    if away && !dialog.has_response("wireguard") {
+                        dialog.add_response("wireguard", "Import WireGuard config…");
+                    }
                     *tries.left.borrow_mut() = tries.failed.into_iter().map(|(m, _)| m).collect();
                     dialog.set_response_label("sign-in", "Try Again");
                     dialog.set_response_enabled("sign-in", true);

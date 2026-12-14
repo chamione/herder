@@ -1111,87 +1111,14 @@ impl RemotePage {
 
     /// The form that imports a config: its name and text, from a file or pasted.
     fn import_config(&self, anchor: &gtk::Button) {
-        let name = entry_row("Name", "");
-        let text = text_area("[Interface]\nPrivateKey = …\n\n[Peer]\nEndpoint = …", 160);
-        let choose = design::button("Choose file…", Kind::Secondary);
-        let message = label("", &["error", "caption"]);
-        message.set_visible(false);
-        let form = form(&[
-            fields(
-                "",
-                "Optional; it names the config in this list.",
-                &[name.upcast_ref()],
-            )
-            .upcast(),
-            field(
-                "Config",
-                "Its private key stays on this device. herder carries only its own connections \
-                 through it, so another VPN here stays on.",
-                &text,
-            )
-            .upcast(),
-            buttons(std::slice::from_ref(&choose)).upcast(),
-            message.clone().upcast(),
-        ]);
-        let import = design::button("Import", Kind::Primary);
-        import.set_sensitive(false);
-        {
-            let import = import.clone();
-            text.buffer().connect_changed(move |buffer| {
-                let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-                import.set_sensitive(!typed.trim().is_empty());
-            });
-        }
-        {
-            let (buffer, name) = (text.buffer(), name.clone());
-            choose.connect_clicked(move |choose| {
-                let dialog = gtk::FileDialog::builder()
-                    .title("Choose a WireGuard Config")
-                    .build();
-                let (buffer, name) = (buffer.clone(), name.clone());
-                let window = choose.root().and_downcast::<gtk::Window>();
-                dialog.open(window.as_ref(), gio::Cancellable::NONE, move |picked| {
-                    let Ok(file) = picked else {
-                        return;
-                    };
-                    if let Ok((bytes, _)) = file.load_contents(gio::Cancellable::NONE) {
-                        buffer.set_text(&String::from_utf8_lossy(&bytes));
-                    }
-                    if name.text().is_empty()
-                        && let Some(stem) = file
-                            .path()
-                            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-                    {
-                        name.set_text(&stem);
-                    }
-                });
-            });
-        }
-        let dialog = sheet("Import WireGuard Config", None, &form, &import);
+        let Some(ops) = self.actions().ops else {
+            return;
+        };
         let page = self.clone();
-        let closing = dialog.clone();
-        import.connect_clicked(move |_| {
-            let buffer = text.buffer();
-            let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-            let Some(ops) = page.actions().ops else {
-                return;
-            };
-            let named = name.text().trim().to_owned();
-            let named = if named.is_empty() {
-                "WireGuard".to_owned()
-            } else {
-                named
-            };
-            match ops.import_wireguard(named, typed.to_string()) {
-                Ok(()) => {
-                    closing.close();
-                    page.set_error(Way::OwnVpn.key(), None);
-                    (page.actions().changed)();
-                }
-                Err(err) => crate::mcp::show(&message, &err, true),
-            }
+        import_wireguard(anchor, ops, move || {
+            page.set_error(Way::OwnVpn.key(), None);
+            (page.actions().changed)();
         });
-        dialog.present(Some(anchor));
     }
 
     fn hub_wireguard(&self, reach: &Reach) -> Vec<gtk::Widget> {
@@ -1774,6 +1701,91 @@ fn form(fields: &[gtk::Widget]) -> gtk::Box {
         form.append(field);
     }
     form
+}
+
+/// The form that imports a WireGuard config, its name and text, from a file or pasted,
+/// presented over `anchor`; `imported` runs once it is.
+pub fn import_wireguard(
+    anchor: &impl IsA<gtk::Widget>,
+    ops: Rc<dyn MachineOps>,
+    imported: impl Fn() + 'static,
+) {
+    let name = entry_row("Name", "");
+    let text = text_area("[Interface]\nPrivateKey = …\n\n[Peer]\nEndpoint = …", 160);
+    let choose = design::button("Choose file…", Kind::Secondary);
+    let message = label("", &["error", "caption"]);
+    message.set_visible(false);
+    let form = form(&[
+        fields(
+            "",
+            "Optional; it names the config in this list.",
+            &[name.upcast_ref()],
+        )
+        .upcast(),
+        field(
+            "Config",
+            "Its private key stays on this device. herder carries only its own connections \
+             through it, so another VPN here stays on.",
+            &text,
+        )
+        .upcast(),
+        buttons(std::slice::from_ref(&choose)).upcast(),
+        message.clone().upcast(),
+    ]);
+    let import = design::button("Import", Kind::Primary);
+    import.set_sensitive(false);
+    {
+        let import = import.clone();
+        text.buffer().connect_changed(move |buffer| {
+            let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+            import.set_sensitive(!typed.trim().is_empty());
+        });
+    }
+    {
+        let (buffer, name) = (text.buffer(), name.clone());
+        choose.connect_clicked(move |choose| {
+            let dialog = gtk::FileDialog::builder()
+                .title("Choose a WireGuard Config")
+                .build();
+            let (buffer, name) = (buffer.clone(), name.clone());
+            let window = choose.root().and_downcast::<gtk::Window>();
+            dialog.open(window.as_ref(), gio::Cancellable::NONE, move |picked| {
+                let Ok(file) = picked else {
+                    return;
+                };
+                if let Ok((bytes, _)) = file.load_contents(gio::Cancellable::NONE) {
+                    buffer.set_text(&String::from_utf8_lossy(&bytes));
+                }
+                if name.text().is_empty()
+                    && let Some(stem) = file
+                        .path()
+                        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+                {
+                    name.set_text(&stem);
+                }
+            });
+        });
+    }
+    let dialog = sheet("Import WireGuard Config", None, &form, &import);
+    let closing = dialog.clone();
+    import.connect_clicked(move |_| {
+        let buffer = text.buffer();
+        let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+        let named = name.text().trim().to_owned();
+        let named = if named.is_empty() {
+            "WireGuard".to_owned()
+        } else {
+            named
+        };
+        match ops.import_wireguard(named, typed.to_string()) {
+            Ok(()) => {
+                closing.close();
+                imported();
+            }
+            Err(err) => crate::mcp::show(&message, &err, true),
+        }
+    });
+    dialog.present(Some(anchor));
 }
 
 /// A dialog with a header bar holding `title`, an optional subtitle, and `action` at its end.

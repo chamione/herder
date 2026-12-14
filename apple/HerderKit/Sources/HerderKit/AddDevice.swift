@@ -127,6 +127,16 @@ final class FleetJoin {
     private(set) var started = false
     private let reach: Check
     private let signer: SignIn
+    /// This device's WireGuard configs, which a device away from home brings to reach its
+    /// machines' home addresses (`OwnVpnFacts`).
+    var wireGuard = WireGuardConfigs()
+
+    /// Reads, imports and removes this device's WireGuard configs; does nothing by default.
+    struct WireGuardConfigs {
+        var tunnels: @MainActor () -> [RemoteOptions.Tunnel] = { [] }
+        var importConfig: @MainActor (String, String) throws -> Void = { _, _ in }
+        var removeTunnel: @MainActor (String) throws -> Void = { _ in }
+    }
 
     /// `known` names a machine this device has already, by its fingerprint. `here` are the
     /// names this device answers to (`MachineRow.localNames`): a machine of the link by one of
@@ -219,6 +229,17 @@ final class FleetJoin {
         for index in again where rows[index].state == .ready {
             guard await signIn(at: index) else { return }
         }
+    }
+
+    /// Whether to offer a WireGuard config: a machine could not be reached.
+    var offersWireGuard: Bool { !running && rows.contains { $0.state == .unreachable } }
+
+    /// Imports a WireGuard config as `name`, then tries every machine that needs you again at
+    /// once, through it: the task doing so.
+    @discardableResult
+    func importWireGuard(name: String, config: String) throws -> Task<Void, Never> {
+        try wireGuard.importConfig(name, config)
+        return Task { await retry() }
     }
 
     /// False when Face ID was closed, which stops signing in.
@@ -431,6 +452,9 @@ extension FleetJoin {
         self.init(link, known: { fleet.machine(fingerprint: $0)?.name }, here: MachineRow.localNames,
                   check: { try await fleet.reach($0) },
                   signIn: { try await fleet.join($0, as: link.person, with: authenticator) })
+        wireGuard = WireGuardConfigs(tunnels: { fleet.wireGuardTunnels() },
+                                     importConfig: { try fleet.importWireGuard(name: $0, config: $1) },
+                                     removeTunnel: { try fleet.removeWireGuard($0) })
     }
 
     /// "10.0.4.17": where a machine is, its first address but a route through a hub.
@@ -740,6 +764,44 @@ struct JoinFleetContent: View {
                 .controlSize(.small)
                 .accessibilityIdentifier("join-retry")
         }
+        if join.offersWireGuard {
+            JoinWireGuard(join: join)
+        }
+    }
+}
+
+/// Away from home, the router's WireGuard config brought here: the import of Remote access
+/// (`OwnVpnFacts`), which tries every machine again through it once imported.
+private struct JoinWireGuard: View {
+    let join: FleetJoin
+    @State private var importing = false
+    @State private var tunnels: [RemoteOptions.Tunnel] = []
+
+    var body: some View {
+        var options = RemoteOptions()
+        options.tunnels = tunnels
+        let join = join
+        return SettingsGroup {
+            VStack(alignment: .leading, spacing: Space.p8) {
+                Text("Away from home? Import your router’s WireGuard config, and herder reaches your machines through it.")
+                    .font(Theme.meta).foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                OwnVpnFacts(access: FleetReach(machines: [], options: options),
+                            actions: RemoteActions(
+                                importConfig: { name, config in
+                                    try join.importWireGuard(name: name, config: config)
+                                    tunnels = join.wireGuard.tunnels()
+                                },
+                                removeTunnel: { id in
+                                    try join.wireGuard.removeTunnel(id)
+                                    tunnels = join.wireGuard.tunnels()
+                                }),
+                            importing: $importing)
+            }
+            .padding(Theme.cellPadding)
+        }
+        .accessibilityIdentifier("join-wireguard")
+        .task { tunnels = join.wireGuard.tunnels() }
     }
 }
 

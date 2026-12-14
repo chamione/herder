@@ -68,6 +68,13 @@ pub(crate) async fn start(
     if machine.host_id.is_some() {
         hosts.extend(relays(client, &hosts));
     }
+    // A home address is also tried through a WireGuard config imported here, as a device
+    // away from home may have brought one to set up with, before it has any machine.
+    let tunnels: Vec<(String, Vec<String>)> = crate::wireguard::load(&client.inner.config_dir)?
+        .into_iter()
+        .map(|tunnel| (tunnel.id, tunnel.allowed_ips))
+        .collect();
+    address::vpn_routes(&mut hosts, &tunnels);
     let (saved, device) =
         unsaved(&hosts, &machine.fingerprint).map_err(|message| Error::Local { message })?;
     let hello = ClientHello {

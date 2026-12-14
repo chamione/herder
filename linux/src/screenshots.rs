@@ -2800,7 +2800,10 @@ fn remote_setup_screenshots() {
             })
         })
     }));
-    window.set_ops(Rc::new(crate::view_tests::FakeOps(Rc::default())));
+    window.set_ops(Rc::new(crate::view_tests::FakeOps(
+        Rc::default(),
+        Rc::default(),
+    )));
     // At home: the hub at its home address, the rest through it, Tailscale listed and silent.
     let mut fleet = crate::view_tests::remote_fleet();
     for machine in &mut fleet {

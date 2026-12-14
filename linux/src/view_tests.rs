@@ -751,7 +751,10 @@ pub(crate) fn two_hubs() -> Vec<herder_client_core::Machine> {
 /// The machines this device was asked to sign in to, by a link's dialog.
 pub type Logins = Rc<RefCell<Vec<herder_client_core::FleetMachine>>>;
 
-pub(crate) struct FakeOps(pub(crate) Logins);
+/// The WireGuard configs imported, by name.
+pub(crate) type Imported = Rc<RefCell<Vec<String>>>;
+
+pub(crate) struct FakeOps(pub(crate) Logins, pub(crate) Imported);
 
 impl crate::machines::MachineOps for FakeOps {
     fn reconnect(&self, _: HostId) {}
@@ -761,14 +764,22 @@ impl crate::machines::MachineOps for FakeOps {
     fn forget(&self, _: HostId) -> Result<(), String> {
         Ok(())
     }
-    /// Waits for an approval that never comes, showing the code the machine gave.
+    /// Waits for an approval that never comes, showing the code the machine gave; a machine
+    /// in 10.99.0.0/16, the home network of a device away, can't be reached until a WireGuard
+    /// config is imported.
     fn log_in(
         &self,
         machine: herder_client_core::FleetMachine,
         shown: Box<dyn Fn(String)>,
-        _: Box<dyn FnOnce(Result<String, crate::machines::Failed>)>,
+        done: Box<dyn FnOnce(Result<String, crate::machines::Failed>)>,
     ) {
+        let away = machine.hosts.iter().all(|host| host.starts_with("10.99."));
         self.0.borrow_mut().push(machine);
+        if away && self.1.borrow().is_empty() {
+            // Later, as the client answers: never within the response that asked.
+            glib::idle_add_local_once(move || done(Err(crate::machines::Failed::Unreachable)));
+            return;
+        }
         shown("K7Q-4PD".to_owned());
     }
     fn share(&self, done: Box<dyn FnOnce(Result<herder_client_core::FleetLink, String>)>) {
@@ -797,7 +808,8 @@ impl crate::machines::MachineOps for FakeOps {
     fn wireguard_tunnels(&self) -> Vec<herder_client_core::WireGuardTunnel> {
         Vec::new()
     }
-    fn import_wireguard(&self, _: String, _: String) -> Result<(), String> {
+    fn import_wireguard(&self, name: String, _: String) -> Result<(), String> {
+        self.1.borrow_mut().push(name);
         Ok(())
     }
     fn remove_wireguard(&self, _: String) -> Result<(), String> {
@@ -870,7 +882,7 @@ pub fn joining_with_pass() -> (MainWindow, Logins) {
     adw::init().expect("libadwaita initializes");
     let window = MainWindow::new(None);
     let logins: Logins = Rc::default();
-    window.set_ops(Rc::new(FakeOps(Rc::clone(&logins))));
+    window.set_ops(Rc::new(FakeOps(Rc::clone(&logins), Rc::default())));
     window.show_machines(&two_hubs());
     window.root().present();
     window.open_link(&link_with_pass().to_string());
@@ -887,6 +899,82 @@ pub fn joining_with_pass() -> (MainWindow, Logins) {
             .any(|text| text.contains("K7Q-4PD"))
     });
     (window, logins)
+}
+
+/// Away from home nothing answers: the dialog says so once and offers to import the router's
+/// WireGuard config, and once imported, signs in to the machines again through it.
+#[gtk::test]
+fn a_device_away_imports_a_wireguard_config_and_signs_in_through_it() {
+    use herder_client_core::{FleetLink, FleetMachine, FleetPerson};
+    adw::init().expect("libadwaita initializes");
+    let window = MainWindow::new(None);
+    let logins: Logins = Rc::default();
+    let imported: Imported = Rc::default();
+    window.set_ops(Rc::new(FakeOps(Rc::clone(&logins), Rc::clone(&imported))));
+    window.show_machines(&two_hubs());
+    window.root().present();
+    let machine = |name: &str, host: &str, fingerprint: &str| FleetMachine {
+        name: Some(name.to_owned()),
+        ..FleetMachine::at(vec![host.to_owned()], fingerprint.repeat(64))
+    };
+    let link = FleetLink {
+        person: FleetPerson {
+            name: "Robin".to_owned(),
+            passkeys: vec!["cHJvYmU".to_owned()],
+        },
+        machines: vec![
+            machine("home-hub", "10.99.0.5:7447", "a"),
+            machine("devbox", "10.99.0.9:7447", "b"),
+        ],
+    };
+    window.open_link(&link.to_string());
+    until("the add-machine dialog", || {
+        settle(Duration::from_millis(10));
+        has(&window.window_texts(), "Add a machine")
+    });
+    window.respond("sign-in");
+    until("the import offered", || {
+        settle(Duration::from_millis(10));
+        let dialogs: Vec<adw::AlertDialog> = all_in(&window);
+        dialogs.iter().any(|d| d.has_response("wireguard"))
+    });
+    assert!(
+        has(
+            &window.window_texts(),
+            "This computer can’t reach your machines. Join the Wi-Fi they’re on, or turn on Tailscale."
+        ),
+        "{:?}",
+        window.window_texts()
+    );
+    assert_eq!(logins.borrow().len(), 2);
+
+    window.respond("wireguard");
+    settle(Duration::from_millis(50));
+    let views: Vec<gtk::TextView> = all_in(&window);
+    views
+        .last()
+        .expect("the config's text")
+        .buffer()
+        .set_text("[Interface]\n[Peer]\n");
+    let buttons: Vec<gtk::Button> = all_in(&window);
+    buttons
+        .iter()
+        .find(|b| b.label().as_deref() == Some("Import"))
+        .expect("Import")
+        .emit_clicked();
+    until("the sign-in again, through the tunnel", || {
+        settle(Duration::from_millis(10));
+        window
+            .window_texts()
+            .iter()
+            .any(|text| text.contains("K7Q-4PD"))
+    });
+    assert_eq!(*imported.borrow(), ["WireGuard"]);
+    assert_eq!(
+        logins.borrow().len(),
+        3,
+        "both again, the first waiting on its code"
+    );
 }
 
 #[gtk::test]
@@ -928,7 +1016,7 @@ fn hub_hangs_each_hubs_machines_under_it_with_its_remote_access() {
             })
         })
     }));
-    window.set_ops(Rc::new(FakeOps(Rc::default())));
+    window.set_ops(Rc::new(FakeOps(Rc::default(), Rc::default())));
     window.show_machines(&two_hubs());
     window.pick_for_test(crate::lists::Section::Hub);
     window.root().present();
@@ -1048,7 +1136,7 @@ fn an_owner_whose_machines_work_only_at_home_turns_on_herders_vpn_in_three_steps
             })
         })
     }));
-    window.set_ops(Rc::new(FakeOps(Rc::default())));
+    window.set_ops(Rc::new(FakeOps(Rc::default(), Rc::default())));
     let mut fleet = two_hubs();
     fleet[0].addresses = vec!["172.20.40.200:7448".to_owned()];
     fleet.remove(1);
@@ -1429,7 +1517,7 @@ fn a_machine_page_shows_its_sections_and_sends_their_changes() {
         log.borrow_mut().push((host_id, command.clone()));
         Box::pin(async move { page_answers(&command) })
     }));
-    window.set_ops(Rc::new(FakeOps(Rc::default())));
+    window.set_ops(Rc::new(FakeOps(Rc::default(), Rc::default())));
     let fleet = page_fleet();
     window.show_machines(&fleet);
     window.pick_for_test(crate::lists::Section::Hub);
@@ -4078,7 +4166,7 @@ fn hubs_add_shows_a_device_of_yours_the_fleet_code_and_link() {
     window.set_sender(Rc::new(move |host_id: HostId, command| {
         Box::pin(async move { hub_answers(&host_id, &command) })
     }));
-    window.set_ops(Rc::new(FakeOps(Rc::default())));
+    window.set_ops(Rc::new(FakeOps(Rc::default(), Rc::default())));
     // Signed in as no person, this device has nothing to share.
     let mut strangers = hub_fleet();
     for machine in &mut strangers {
