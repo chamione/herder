@@ -20,6 +20,8 @@ struct HubProblem: Identifiable, Equatable {
         case linkToHub([HostId])
         /// Set herder's VPN up on this hub (`RemoteAccessSetupSheet`).
         case setUpRemoteAccess(HostId)
+        /// Let the app run this Mac's daemon, installed from Terminal (`ThisMacAgent.switchToApp`).
+        case switchToApp(HostId)
     }
 
     let id: String
@@ -140,8 +142,26 @@ extension HubProblem {
                                   latest: HerderRelease.shared.newest(), notOnHub: fleet.notOnHub)
         if let reach = ownHubReach(fleet: fleet), let problem = onlyAtHome(reach) { problems.insert(problem, at: 0) }
         if let app = AppUpdate.shared?.found { problems.append(appUpdate(app)) }
+        #if os(macOS)
+        if let terminal = terminalInstall(fleet: fleet) { problems.append(terminal) }
+        #endif
         return problems
     }
+
+    #if os(macOS)
+    /// This Mac's daemon installed from Terminal, which the app's updates don't reach, in the
+    /// direct-download app: Switch lets the app run it. The herder update row still updates it
+    /// where it is.
+    @MainActor static func terminalInstall(fleet: Fleet) -> HubProblem? {
+        guard ThisMacAgent.bundled, ThisMacAgent.shared.terminalInstall,
+              let host = MachineRow.thisMac(fleet.machines.filter { !$0.isHub }, names: MachineRow.localNames)
+        else { return nil }
+        let version = fleet.machines.first { $0.hostId == host }?.herderVersion
+        return HubProblem(id: "herder-this-mac", suggestion: true, symbol: "desktopcomputer",
+                          title: "herder on this Mac", detail: SwitchToAppRow.question(version),
+                          action: "Switch", fix: .switchToApp(host))
+    }
+    #endif
 
     /// A newer herder app for this Mac, which the direct download updates itself to. Said as
     /// the app on this Mac, as "herder 0.21.0 is out" is herder on the machines.
@@ -289,6 +309,12 @@ struct HubView: View {
         case .claim: fleet.offerClaim(in: $sheet)
         case .linkToHub(let hosts): link(hosts)
         case .setUpRemoteAccess(let hub): settingUp = hub
+        case .switchToApp(let host):
+            // This Mac's page shows the switch going, and then offers the herder command.
+            pages.open(.machine(host))
+            #if os(macOS)
+            Task { await ThisMacAgent.shared.switchToApp() }
+            #endif
         }
     }
 

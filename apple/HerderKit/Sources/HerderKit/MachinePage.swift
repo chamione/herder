@@ -418,11 +418,16 @@ struct MachinePage: View {
                 HerderUpdateButton(fleet: fleet, hostId: hostId)
             }
             #if os(macOS)
+            let thisMac = MachineRow.thisMac(fleet.machines.filter { !$0.isHub }, names: MachineRow.localNames) == hostId
             // The direct-download app's own daemon: the switch that turns it off.
-            if ThisMacAgent.bundled && ThisMacAgent.shared.on
-                && MachineRow.thisMac(fleet.machines.filter { !$0.isHub }, names: MachineRow.localNames) == hostId {
+            if ThisMacAgent.bundled && ThisMacAgent.shared.on && thisMac {
                 RowDivider()
                 RunAgentsHereRow()
+            }
+            // A daemon installed from Terminal, which the app offers to run instead.
+            if ThisMacAgent.bundled && ThisMacAgent.shared.offersSwitch && thisMac {
+                RowDivider()
+                SwitchToAppRow(version: machine.herderVersion)
             }
             #endif
         }

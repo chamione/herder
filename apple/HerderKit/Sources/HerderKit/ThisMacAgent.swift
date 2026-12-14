@@ -28,6 +28,16 @@ final class ThisMacAgent {
     /// The agent's state as last read.
     private(set) var status: SMAppService.Status = .notRegistered
     private(set) var error: String?
+    /// This Mac's daemon is `herder service install`'s, on herder's own config: the app's
+    /// updates don't reach it, and Switch hands it to the app (`switchToApp`).
+    private(set) var terminalInstall = false
+    /// Switch is moving the daemon to the app.
+    private(set) var switching = false
+    /// Switch moved it, in this run of the app.
+    private(set) var switched = false
+
+    /// Whether This Mac's page and Hub › Updates show Switch, or how it went.
+    var offersSwitch: Bool { Self.bundled && (terminalInstall || switching || switched) }
 
     var on: Bool { status == .enabled || status == .requiresApproval }
     /// macOS waits for the person to allow herder in Login Items.
@@ -35,14 +45,104 @@ final class ThisMacAgent {
 
     private init() { refresh() }
 
-    func refresh() { status = service.status }
+    func refresh() {
+        status = service.status
+        terminalInstall = Self.bundled && Self.terminalProgram != nil
+    }
+
+    /// The binary `herder service install`'s agent runs, when it runs `herder daemon` on the
+    /// default config, as the app's agent does; nil with no such agent, or one run another way.
+    private static var terminalProgram: String? {
+        guard let data = try? Data(contentsOf: cliPlist),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let arguments = plist["ProgramArguments"] as? [String],
+              arguments.count == 2, arguments[1] == "daemon", !arguments[0].contains(".app/")
+        else { return nil }
+        return arguments[0]
+    }
+
+    /// Where the install script puts `herder`, which Switch links to the app's binary.
+    nonisolated private static let localBinary = URL.homeDirectory.appending(path: ".local/bin/herder")
+
+    /// Moves this Mac's daemon from the Terminal install to the app's agent, which updates with
+    /// the app: boots the Terminal agent out and removes its plist, registers the app's under
+    /// the same label (the daemon reads the same data and config from the home dir), and waits
+    /// for it to answer. ~/.local/bin/herder becomes a link to the app's binary, so `herder` in
+    /// Terminal follows the app too.
+    func switchToApp() async {
+        refresh()
+        guard terminalInstall, !switching, let program = Self.terminalProgram else { return }
+        error = nil
+        switching = true
+        defer {
+            switching = false
+            refresh()
+        }
+        // Fails when launchd had not loaded it, which leaves nothing to stop.
+        _ = await Self.launchctl(["bootout", "gui/\(getuid())/\(Self.label)"])
+        do {
+            try FileManager.default.removeItem(at: Self.cliPlist)
+        } catch {
+            self.error = error.localizedDescription
+            return
+        }
+        if service.status == .enabled {
+            await recover()
+        } else {
+            do {
+                try service.register()
+                Self.agentVersion = Self.version
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+        if error != nil { return }
+        refresh()
+        if needsApproval { SMAppService.openSystemSettingsLoginItems() }
+        if program == Self.localBinary.path { Self.linkLocalBinary() }
+        var deadline = ContinuousClock.now + .seconds(15)
+        while !(await LocalHerder.listening()) {
+            // Waiting for the person to allow herder in Login Items does not count.
+            refresh()
+            if needsApproval { deadline = ContinuousClock.now + .seconds(15) }
+            if ContinuousClock.now > deadline {
+                error = whyNotAnswering()
+                return
+            }
+            try? await Task.sleep(for: .seconds(1))
+        }
+        switched = true
+    }
+
+    /// Replaces the Terminal install's ~/.local/bin/herder, a file of its own, with a link to
+    /// the app's binary; a link already there is left alone.
+    private static func linkLocalBinary() {
+        let files = FileManager.default
+        guard (try? files.destinationOfSymbolicLink(atPath: localBinary.path)) == nil else { return }
+        try? files.removeItem(at: localBinary)
+        try? files.createSymbolicLink(at: localBinary, withDestinationURL: binary)
+    }
+
+    /// Runs `launchctl` with `arguments`; whether it succeeded.
+    nonisolated private static func launchctl(_ arguments: [String]) async -> Bool {
+        await Task.detached {
+            let launchctl = Process()
+            launchctl.executableURL = URL(filePath: "/bin/launchctl")
+            launchctl.arguments = arguments
+            launchctl.standardOutput = FileHandle.nullDevice
+            launchctl.standardError = FileHandle.nullDevice
+            guard (try? launchctl.run()) != nil else { return false }
+            launchctl.waitUntilExit()
+            return launchctl.terminationStatus == 0
+        }.value
+    }
 
     /// Registers the agent, which starts the daemon; macOS may first ask to allow it in Login
     /// Items, which opens.
     func turnOn() {
         error = nil
         if FileManager.default.fileExists(atPath: Self.cliPlist.path) {
-            error = "herder already runs here from `herder service install`. Run `herder service uninstall` in Terminal first."
+            error = "herder already runs here, installed from Terminal. Switch it to the app on This Mac’s page."
             return
         }
         do {
@@ -93,18 +193,7 @@ final class ThisMacAgent {
     func recover() async {
         error = nil
         guard Self.bundled, service.status == .enabled else { return }
-        let arguments = Self.kickstart
-        let started = await Task.detached {
-            let kickstart = Process()
-            kickstart.executableURL = URL(filePath: "/bin/launchctl")
-            kickstart.arguments = arguments
-            kickstart.standardOutput = FileHandle.nullDevice
-            kickstart.standardError = FileHandle.nullDevice
-            guard (try? kickstart.run()) != nil else { return false }
-            kickstart.waitUntilExit()
-            return kickstart.terminationStatus == 0
-        }.value
-        if started { return }
+        if await Self.launchctl(Self.kickstart) { return }
         try? await service.unregister()
         do {
             try service.register()
@@ -180,6 +269,46 @@ struct ThisMacClaimError: LocalizedError {
 @MainActor public func restartThisMacAgentIfUpdated() {
     guard ThisMacAgent.bundled else { return }
     ThisMacAgent.shared.restartIfUpdated()
+}
+
+/// This Mac's daemon installed from Terminal, which the app's updates don't reach, on This
+/// Mac's page: Switch hands it to the app (`ThisMacAgent.switchToApp`), then offers the
+/// `herder` command. Declining leaves the Version row's Update, which updates it where it is.
+struct SwitchToAppRow: View {
+    /// The herder this Mac runs.
+    let version: String?
+    @State private var agent = ThisMacAgent.shared
+
+    var body: some View {
+        SettingRow(label: "herder on this Mac", hint: hint, saved: agent.error.map { SaveState.failed($0) }) {
+            if agent.switching {
+                ProgressView().controlSize(.small)
+            } else if agent.terminalInstall {
+                Button("Switch") { Task { await agent.switchToApp() } }
+                    .buttonStyle(.secondary)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("switch-to-app")
+            }
+        }
+        if agent.switched {
+            InstallCommandLineToolButton()
+                .padding(.horizontal, Theme.cellPadding)
+                .padding(.vertical, Space.p8)
+        }
+    }
+
+    private var hint: String {
+        if agent.switching { return "Moving herder to the app…" }
+        if agent.switched { return "The app runs herder now, and updates it with itself." }
+        return Self.question(version)
+    }
+
+    /// Switch's question, here and in Hub › Updates.
+    static func question(_ version: String?) -> String {
+        let installed = version.map { "herder on this Mac is \($0), installed from Terminal." }
+            ?? "herder on this Mac is installed from Terminal."
+        return installed + " Let the app run it, so it updates with the app?"
+    }
 }
 
 /// The one switch that runs herder's daemon on this Mac; turning it off asks first.
