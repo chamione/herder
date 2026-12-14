@@ -10,7 +10,8 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use herder_client_core::{
-    Client, Demo, Error, FleetLink, FleetMachine, Machine, RouteChoice, WireGuardTunnel,
+    Client, Demo, Error, FleetLink, FleetMachine, GatewayState, Machine, RouteChoice,
+    WireGuardTunnel,
 };
 use herder_protocol::{ErrorCode, HostId, Provider};
 
@@ -395,6 +396,10 @@ impl MachineOps for Fleet {
         choice: RouteChoice,
     ) -> Result<(), String> {
         self.0.set_route(host_id, address, choice).map_err(describe)
+    }
+
+    fn gateway(&self) -> GatewayState {
+        self.0.gateway()
     }
 
     fn wireguard_tunnels(&self) -> Vec<WireGuardTunnel> {

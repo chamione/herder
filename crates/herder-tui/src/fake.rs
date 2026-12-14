@@ -2039,7 +2039,10 @@ pub fn remote_access() -> App {
     for effect in press(&mut app, 'w') {
         match effect {
             crate::app::Effect::WireGuardTunnels => {
-                app.update(Msg::WireGuardTunnels(Ok(tunnels.clone())));
+                app.update(Msg::WireGuardTunnels(
+                    Ok(tunnels.clone()),
+                    herder_client_core::GatewayState::Direct,
+                ));
             }
             crate::app::Effect::Send {
                 origin,

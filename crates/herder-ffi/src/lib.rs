@@ -25,8 +25,8 @@ use std::sync::Arc;
 
 use herder_client_core as client_core;
 use herder_client_core::{
-    FleetLink, LoginUri, Machine, NewAccount, OwnUri, RouteChoice, RouteKind, SessionUpdate,
-    TerminalEvent, WireGuardTunnel,
+    FleetLink, GatewayState, LoginUri, Machine, NewAccount, OwnUri, RouteChoice, RouteKind,
+    SessionUpdate, TerminalEvent, WireGuardTunnel,
 };
 use herder_protocol::{
     AccountId, CommandBody, CommandResult, ErrorInfo, HostId, PasskeyAssertion, PasskeyChallenge,
@@ -532,6 +532,12 @@ impl Client {
     /// The WireGuard tunnels herder's connections may run through.
     pub fn wireguard_tunnels(&self) -> Result<Vec<WireGuardTunnel>, HerderError> {
         Ok(self.inner.wireguard_tunnels()?)
+    }
+
+    /// How connections to other machines leave this device: through the herder daemon that
+    /// runs on it, directly where none runs, or directly while it does not answer.
+    pub fn gateway(&self) -> GatewayState {
+        self.inner.gateway()
     }
 
     /// Removes an imported WireGuard tunnel and its key.

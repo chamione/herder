@@ -1,4 +1,4 @@
-pub const CLIENT_API_VERSION: u32 = 32;
+pub const CLIENT_API_VERSION: u32 = 33;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewAccount {
@@ -256,6 +256,10 @@ impl Client {
 }
 
 impl Client {
+    pub fn gateway(&self) -> GatewayState {}
+}
+
+impl Client {
     pub fn changes(&self) -> Changes {}
 }
 
@@ -418,6 +422,71 @@ pub fn client_config(
     device: &DeviceKey,
 ) -> Result<ClientConfig> {}
 
+// mod wireguard
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireGuardTunnel {
+    pub id: String,
+    pub name: String,
+    pub endpoint: String,
+    pub addresses: Vec<String>,
+    pub allowed_ips: Vec<String>,
+    pub kind: WireGuardKind,
+    pub up: bool,
+}
+
+// mod wireguard
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WireGuardKind {
+    Imported,
+    Hub { host_id: HostId },
+}
+
+// mod wireguard
+// opaque: private fields
+pub struct Tunnels {}
+
+// mod wireguard
+impl Tunnels {
+    pub fn new(config_dir: PathBuf) -> Self {}
+}
+
+// mod wireguard
+impl Tunnels {
+    pub fn announce(
+        &self,
+        host_id: &herder_protocol::HostId,
+        port: u16,
+    ) -> anyhow::Result<()> {}
+}
+
+// mod wireguard
+impl Tunnels {
+    pub async fn connect(&self, id: &str, address: &str) -> anyhow::Result<TcpStream> {}
+}
+
+// mod wireguard
+impl Tunnels {
+    pub async fn connect_covering(
+        &self,
+        address: &str,
+    ) -> anyhow::Result<Option<(String, String, TcpStream)>> {}
+}
+
+// mod wireguard
+impl Tunnels {
+    pub fn allows(&self, target: &str) -> bool {}
+}
+
+// mod wireguard
+impl Tunnels {
+    pub fn close_idle(&self) {}
+}
+
+// mod wireguard
+impl Tunnels {
+    pub fn is_up(&self, id: &str) -> bool {}
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CatalogModel {
     pub id: &'static str,
@@ -486,6 +555,13 @@ pub struct Diagnostics {
 }
 
 pub fn set_diagnostics(diagnostics: Option<Diagnostics>) {}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum GatewayState {
+    Direct,
+    Through { host_id: HostId },
+    Down { host_id: HostId, error: String },
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FleetLink {

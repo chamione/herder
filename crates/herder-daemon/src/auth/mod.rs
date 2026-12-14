@@ -575,6 +575,30 @@ impl Auth {
         Ok(identity)
     }
 
+    /// Who the device with certificate `fingerprint`, paired here as a client, acts as, as
+    /// [`Auth::authenticate`] decides it, without pairing it or noting it as seen: for a
+    /// stream the daemon opens for a client, which is no client connection of its own.
+    /// `connection` is cancelled if the device is revoked.
+    pub fn paired(
+        &self,
+        fingerprint: &str,
+        connection: &CancellationToken,
+    ) -> Result<Identity, ErrorInfo> {
+        let mut state = self.lock();
+        match identity(&state.users, fingerprint) {
+            Some((identity, role)) if role.allows(DeviceRole::Client) => {
+                connected(
+                    &mut state,
+                    &identity.device_id,
+                    DeviceRole::Client,
+                    connection,
+                );
+                Ok(identity)
+            }
+            _ => Err(forbidden("this device is not signed in to this daemon")),
+        }
+    }
+
     fn pair(
         &self,
         state: &mut State,

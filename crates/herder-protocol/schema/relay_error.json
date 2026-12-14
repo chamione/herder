@@ -50,6 +50,11 @@
           "description": "The hub failed, or cannot reach its CLIProxyAPI.",
           "type": "string",
           "const": "internal"
+        },
+        {
+          "description": "A gateway's dial to the address failed: nothing answered by any route the daemon has\nthere.",
+          "type": "string",
+          "const": "unreachable"
         }
       ]
     }

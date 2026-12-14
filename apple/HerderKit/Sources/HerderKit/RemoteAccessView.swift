@@ -26,6 +26,7 @@ struct RemoteAccessReader<Content: View>: View {
         options.owner = hub?.role == .owner
         options.online = hub?.connection == .connected
         options.tunnels = tunnels
+        options.gateway = fleet.gateway
         let access = FleetReach(machines: machines, hub: self.hub, resolved: resolved, interfaces: interfaces,
                                   seen: RemoteSightings.decode(sightings), options: options)
         return content(access, actions(hub: hub?.hostId))

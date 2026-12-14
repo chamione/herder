@@ -195,6 +195,8 @@ struct Daemon {
     control: Arc<dyn Control>,
     /// The browsers signing in on the daemon's web hostname, as a hub serving one has.
     browsers: Arc<BrowserLogins>,
+    /// The machine's profile, whose machines the daemon opens connections to for its clients.
+    profile: PathBuf,
     _tmp: tempfile::TempDir,
 }
 
@@ -273,6 +275,13 @@ impl Daemon {
         server.manage_bots(Arc::new(bots)).unwrap();
         let browsers = Arc::new(BrowserLogins::open(tmp.path()).unwrap());
         server.sign_in_browsers(Arc::clone(&browsers)).unwrap();
+        let profile = tmp.path().join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        server
+            .serve_gateway(Arc::new(herder_client_core::wireguard::Tunnels::new(
+                profile.clone(),
+            )))
+            .unwrap();
         let control = server.control();
         tokio::spawn(server.run_tunneled(
             vec![listener, other_listener],
@@ -295,6 +304,7 @@ impl Daemon {
             config,
             control,
             browsers,
+            profile,
             _tmp: tmp,
         })
     }
@@ -4583,4 +4593,98 @@ async fn people_approve_browsers_and_see_and_revoke_their_sessions() {
     ));
     let left = browser_sessions(&mut owner).await;
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// Asks `daemon`, as `device`, for a gateway stream to `target`: `Ok` once it opened one, else
+/// the refusal's status and body.
+async fn through_gateway(
+    daemon: &Daemon,
+    device: &DeviceKey,
+    target: &str,
+) -> Result<(), (u16, Option<herder_protocol::RelayError>)> {
+    let config = client_config(&daemon.fingerprint, device).unwrap();
+    let tcp = tokio::net::TcpStream::connect(daemon.addr).await.unwrap();
+    let name = rustls::pki_types::ServerName::try_from("herder").unwrap();
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(name, tcp)
+        .await
+        .unwrap();
+    let url = format!(
+        "wss://herder{}",
+        herder_protocol::RelayRoute::Gateway(target.to_owned()).path()
+    );
+    match tokio_tungstenite::client_async(url, tls).await {
+        Ok(_) => Ok(()),
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => Err((
+            response.status().as_u16(),
+            response
+                .body()
+                .as_deref()
+                .and_then(|body| serde_json::from_slice(body).ok()),
+        )),
+        Err(err) => panic!("the gateway upgrade failed: {err}"),
+    }
+}
+
+#[tokio::test]
+async fn the_gateway_opens_only_an_owners_way_to_its_own_machines() {
+    use herder_protocol::RelayErrorCode;
+
+    let daemon = Daemon::start().await;
+    // A machine the owner's apps on this machine have saved, and a port nobody saved.
+    let machine = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let saved = machine.local_addr().unwrap().to_string();
+    tokio::spawn(async move { while machine.accept().await.is_ok() {} });
+    let elsewhere = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let arbitrary = elsewhere.local_addr().unwrap().to_string();
+    std::fs::write(
+        daemon.profile.join("machines.json"),
+        serde_json::json!({"machines": [{
+            "host_id": "far",
+            "name": "far",
+            "addresses": [saved.clone()],
+            "fingerprint": "00",
+            "device_key": "",
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+
+    // The owner reaches its machine through the daemon.
+    assert_eq!(
+        through_gateway(&daemon, &daemon.owner, &saved).await,
+        Ok(())
+    );
+
+    // Not anywhere else, even what answers: the daemon is no proxy.
+    for target in [
+        arbitrary.as_str(),
+        "example.com:443",
+        "wg://home/10.0.0.1:7447",
+    ] {
+        let refused = through_gateway(&daemon, &daemon.owner, target).await;
+        let Err((404, Some(error))) = refused else {
+            panic!("{target} was not refused: {refused:?}");
+        };
+        assert_eq!(error.code, RelayErrorCode::UnknownHost, "{target}");
+    }
+    // Nor at another port of the machine's host.
+    let other_port = saved.replace(':', ":1");
+    assert!(
+        through_gateway(&daemon, &daemon.owner, &other_port)
+            .await
+            .is_err()
+    );
+
+    // A member, and a device not signed in here, get nothing.
+    let member = daemon.member("bob");
+    let stranger = DeviceKey::generate().unwrap();
+    for device in [&member, &stranger] {
+        let refused = through_gateway(&daemon, device, &saved).await;
+        let Err((403, Some(error))) = refused else {
+            panic!("not refused: {refused:?}");
+        };
+        assert_eq!(error.code, RelayErrorCode::Forbidden);
+    }
+    drop(elsewhere);
 }

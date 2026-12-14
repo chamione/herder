@@ -214,7 +214,7 @@ async fn daemon(dir: &Path, id: &str, hub: Option<HubConfig>) -> Daemon {
             sessions: sessions.clone(),
             changed: Arc::new(tokio::sync::Notify::new()),
             data_dir: dir.to_owned(),
-            profile_dir: None,
+            own_vpn: None,
             shutdown: shutdown.clone(),
             secrets: Default::default(),
             local: None,

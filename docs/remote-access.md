@@ -55,7 +55,10 @@ reaches home.
   about 30 s, sooner than herder's idle pings come, and then the server's packets go nowhere).
 - **Stored**: in `<config_dir>/wireguard.json`, mode 0600 in the 0700 config dir, beside the
   device keys in `machines.json`, and only there: the private key never leaves the device,
-  is never sent to a daemon, and never goes in a fleet link. Removing the tunnel deletes it.
+  is never sent to another machine, and never goes in a fleet link. Removing the tunnel
+  deletes it. On a Mac or a Linux box that runs a daemon, the daemon on the same device reads
+  the same file, as the same user (below, The daemon is the brain): one import serves the
+  apps, the TUI and the daemon.
 - **Used**: client-core adds `wg://<tunnel>/<address>` to a machine, right after its home
   network addresses, for each of the machine's home-network (rank 0) addresses inside the
   tunnel's `AllowedIPs`. At home the plain address answers first; away it fails fast (no
@@ -125,7 +128,8 @@ joins it on its own, on its next connection: there is no per-device switch.
 - **Hosts through an imported WireGuard**: a host whose machine has a WireGuard config
   imported into herder (`herder vpn import`, or the apps' Remote access › Import WireGuard
   config…, kept in the client profile's `wireguard.json`, `$XDG_CONFIG_HOME/herder` or
-  `~/.config/herder`, which the daemon of the same user reads) reaches its hub through it too,
+  `~/.config/herder`, or `profile_dir` in `daemon.toml`, which the daemon of the same user
+  reads) reaches its hub through it too,
   as the apps on that machine do. The same rule applies to every connection the host makes to
   the hub: when the hub's address does not answer in 5 s, the connection goes through the hub's
   own WireGuard if the host is enrolled, else through the first imported config whose
@@ -382,6 +386,59 @@ QR, an iPhone or Mac of yours approves it with the passkey, and step 1 and 2 fol
   (`revoke_device`), on the hub drops its WireGuard peer and relay token; a revoked device that
   tries a host again is refused like any stranger.
 
+## The daemon is the brain (#1107)
+
+Where a machine runs `herder daemon` (the Mac's direct-download app with its bundled
+LaunchAgent, an install from Terminal, `herder service install` on Linux), that daemon owns
+every outside connection of the machine, and the apps and the TUI on it are only its UI. An
+iPhone, a Mac with only the app, and a terminal on a box without a daemon connect directly,
+as above, with the same client-core code.
+
+```
+app/TUI ──TLS(This Mac's cert, device cert) + WS GET /gateway/<address>──▶ daemon on the same machine ──▶ <address>, by the daemon's routes
+   │                                                                                                          │
+   └────────────────── TLS 1.3 (pinned far machine cert + device cert) + WebSocket + hello, end to end ───────┘
+```
+
+- **One set of connections.** Each socket a client's race would open (a machine's address,
+  its own-VPN route, `wg://hub/…`, the TCP under a tunnel URL or the Cloudflare relay, the hub
+  under a `hub://` route) it asks the daemon for instead: a connection to the daemon over
+  loopback, as an owner, whose upgrade asks for `/gateway/<address>`
+  (`RelayRoute::Gateway`, the hub relay's stream shape, docs/hub-relay.md). The daemon dials
+  the address by its own routes: a socket for `host:port`; the WireGuard config imported on
+  the machine for `wg://<tunnel>/<host:port>`; its own enrollment in herder's WireGuard on the
+  hub it is linked to for `wg://hub/<ip:port>`. Once it is open the daemon answers `101` and
+  copies bytes both ways. A dial that fails is refused `502` with `RelayError { code:
+  unreachable }`, and the race goes on with the next address. The client's TLS to the far
+  machine, the upgrade and the hello run inside, unchanged.
+- **Routes stay ranked and raced as above**, by the same code (`address::rank`,
+  `supervisor::race`); only where each attempt's socket comes from changes. `Machine::address`
+  and its `RouteKind` show the route in use, as the daemon carried it.
+- **One VPN config.** The daemon reads the WireGuard configs in the machine's herder profile,
+  `~/.config/herder/wireguard.json` (`profile_dir` in `daemon.toml`), the file the Mac app, the
+  Linux app, the TUI and `herder vpn import` write. Importing a config in the app stores it
+  there once; the daemon carries the app's connections through it, and its own to its hub
+  (Hosts through an imported WireGuard, above). One tunnel per config, in the daemon, shared
+  by both: two tunnels under one key would steal the server's session from each other.
+- **Finding the daemon.** At start the daemon writes `gateway.json` into the profile it
+  shares with the apps: its host id and the port it listens on. client-core reads it before
+  each connection; when that host is one of the client's machines, it reaches the daemon at
+  `127.0.0.1:<port>`, pinned to that machine's certificate. Nothing is probed. A daemon that
+  refuses to be a gateway (a herder from before, a daemon this device is no owner of) is not
+  used until the note changes. iOS never looks. The daemon's own connection is never through
+  itself.
+- **Fallback.** A daemon that was found and stops answering (its service stopped, updating,
+  crashed) leaves the app connecting directly, with the same routes and its own copy of the
+  config, so it never bricks itself. `Client::gateway()` (`GatewayState::Through`, `Down`,
+  `Direct`) tells the apps; Remote access's WireGuard section says "This Mac's herder uses
+  these configs" or "This Mac's herder isn't answering: the app connects directly until it's
+  back", and the TUI the same. The next connection that finds it answering goes through it
+  again.
+
+Out of scope, and still the client's own: a sign-in pass's temporary WireGuard peer (its
+private key is the link's, given to this device only), and a front door's browser sign-in
+to Cloudflare Access.
+
 ## Choosing a route
 
 One connection per machine; ranked routes raced with head starts only when a new
@@ -431,6 +488,7 @@ connection is needed; never a move mid-use.
 | No clash with other VPNs | herder's WireGuard is userspace and herder-only: no system profile, routes or DNS. |
 | Provider login tokens | Untouched by every route. The Cloudflare API token is a hub secret, used by the hub only. |
 | Terminals owner-only | Untouched: roles come from each machine's own auth. |
+| The local gateway forwards ciphertext and grants nothing (#1107) | The daemon opens a gateway stream only for a device paired with it as an owner, connected from loopback; any other (a member, an unpaired or unauthenticated device, a host or the hub) is refused `403`. It is no proxy: it opens only an address of a machine saved in the machine's profile (a route as saved, or the socket under its tunnel or relay URL, so on that machine's herder port) or of the hub it is linked to; anything else is refused `404 unknown_host`, and the client dials that itself (a machine it is signing in to, until saved). Every refusal is logged with the peer and target. It dials only what the client could dial itself with the machine's config: it holds no key of the inner TLS, which pins the far machine's certificate and presents the client's own device key, so the far machine authenticates and authorizes the device exactly as on a direct connection. A stream is cut when the device is revoked on the daemon. The imported WireGuard private key stays on the device, read by the daemon running as the same user from the same 0600 file. |
 
 ## Failure modes
 
@@ -444,6 +502,11 @@ connection is needed; never a move mid-use.
 | Cloudflare API token wrong or lacking scope | `RemoteAccess::relay`/`tunnel` state `failed` with Cloudflare's message. |
 | The Worker is down, or the token expired while away | The `relay+wss://` route fails with the Worker's status (401 names an expired token); it renews on the next connection to the hub. |
 | A route drops mid-use | The supervisor's grace and race, as for any drop; one connection, no duplicate. |
+| The daemon on the device stops (service stopped, update, crash) | Every connection it carried ends; the supervisors race again, now directly, through the app's own sockets and the same imported config. Remote access says "This Mac's herder isn't answering". The next connection after it is back goes through it again. |
+| The daemon on the device is older, a hub, or not owned by this device | It refuses `/gateway/` (404, 403); the client connects directly, as without one. |
+| The daemon is not linked to the hub whose `wg://hub/` route a machine has | That route is refused `unreachable` ("this machine is linked to no hub"); the other routes answer. Link the machine to the hub. |
+| The daemon's service sees another config dir than the app (`XDG_CONFIG_HOME` set only in a shell) | The app finds no `gateway.json` and connects directly; the daemon does not find the imported config, and its `wg://` routes fail. Set `profile_dir` in `daemon.toml`. |
+| herder's daemon is uninstalled, its `gateway.json` left behind | The app says the daemon isn't answering and connects directly; delete the file. |
 
 ## Contract
 
@@ -475,6 +538,13 @@ Vec<DeviceCard { fingerprint, client }>`, `CommandBody::TrustDevice { device, as
 **Replication**: `HostHello::cloudflare_relay` (the host keeps a control socket to the hub's
 Durable Object relay when granted one), `HubHello::relay_grant: Option<RelayGrant>` and
 `HubMessage::RelayGrant { grant }` (sent only to hosts that set it).
+
+**#1107** (the daemon is the brain): `RelayRoute::Gateway(address)` (`/gateway/<address>`, on
+a daemon, from a client on its machine) and `RelayErrorCode::Unreachable` (502); no message
+changes, so `PROTOCOL_VERSION` and `REPLICATION_VERSION` stay. Client API 33:
+`Client::gateway() -> GatewayState { Direct, Through { host_id }, Down { host_id, error } }`,
+and `wireguard::Tunnels` (`new`, `connect`, `connect_covering`, `close_idle`), which the
+daemon uses for the machine's imported configs. Daemon config: `profile_dir`.
 
 **`herder-client-core`** (`CLIENT_API_VERSION` 24):
 

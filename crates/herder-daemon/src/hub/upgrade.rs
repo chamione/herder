@@ -123,6 +123,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Upgrade<S> {
             403 => "Forbidden",
             404 => "Not Found",
             429 => "Too Many Requests",
+            502 => "Bad Gateway",
             503 => "Service Unavailable",
             _ => "Error",
         };

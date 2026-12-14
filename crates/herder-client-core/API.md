@@ -1,6 +1,6 @@
 # herder-client-core public API
 
-`CLIENT_API_VERSION = 32`
+`CLIENT_API_VERSION = 33`
 
 This is the reviewed reference for the API the TUI, the `herder` CLI and the native apps
 (SwiftUI, GTK4, Compose) build on. The rustdoc of each item is the detailed contract; this file
@@ -187,6 +187,7 @@ everything stops once the last clone is dropped.
 | `import_wireguard(name: String, config: String) -> Result<WireGuardTunnel, Error>` | Imports a WireGuard config (a `.conf` file's text, or its QR code's) as the tunnel `name`, replacing one of the same id, for herder's own connections only; kept in this device's profile, private key included. Fails with `Local`, saying why, for a config herder cannot use. |
 | `wireguard_tunnels() -> Result<Vec<WireGuardTunnel>, Error>` | The imported tunnels, in import order, then each hub's this device enrolled with; without their keys. |
 | `remove_wireguard(id: String) -> Result<(), Error>` | Removes an imported tunnel and its key. `Local` for an unknown id. |
+| `gateway() -> GatewayState` | How connections to other machines leave this device: through the herder daemon that runs on it (`Through { host_id }`), which then opens every socket and holds the imported WireGuard configs, directly where none runs (`Direct`, as on iOS), or directly while that daemon does not answer (`Down { host_id, error }`). `changes()` tells when it changes. See `docs/remote-access.md`, The daemon is the brain. |
 | `async set_push(registration: Option<PushRegistration>) -> Result<(), Error>` | Has every hub this device is signed in to push its notifications about sessions to `registration` (`register_push`), or stop with `None` (`unregister_push`): each connected hub at once, any other once it connects, each again on every connection. Kept in memory only: the app sets it on every launch. `Demo` in a demo. |
 | `async reconnect(host_id: HostId) -> Result<String, Error>` | Drops a machine's connection, if up, and connects again at once, racing its addresses in order: the address the new connection uses, or `Unreachable` when none answered. |
 | `forget(host_id: HostId) -> Result<(), Error>` | Unpairs a machine on this device; a hub's list never adds it back. |
@@ -276,6 +277,7 @@ everything stops once the last clone is dropped.
 ### Enums
 
 - `ConnectionState` — `Connecting`, `Connected`, `Disconnected { error: String }`.
+- `GatewayState` — `Direct`, `Through { host_id }`, `Down { host_id, error: String }`.
 - `TerminalEvent` — `Output { data: Vec<u8> }`, `Reattached`, `Closed { exit_code: Option<i32> }`.
 - `Error` — `InvalidLink { message }`, `UnknownMachine { host_id }`,
   `Rejected { info: ErrorInfo }` (the daemon refused; `info.code` says why, e.g. `forbidden`,
@@ -290,6 +292,17 @@ everything stops once the last clone is dropped.
 
 - `DeviceKey` — `generate()`, `from_pem(&str)`, `to_pem() -> &str`, `fingerprint() -> String`.
 - `client_config(daemon_fingerprint: &str, device: &DeviceKey) -> anyhow::Result<rustls::ClientConfig>`.
+
+### `wireguard` (Rust-only, for the daemon)
+
+- `Tunnels` — the WireGuard configs imported in a profile, as tunnels opened by the first
+  connection through each: `new(config_dir)`, `async connect(id, address)`, `async
+  connect_covering(address)` (through the first config whose `AllowedIPs` cover it),
+  `close_idle()`, `is_up(id)`, `announce(host_id, port)` (writes `gateway.json`, by which the
+  apps sharing the profile find the daemon), `allows(target)` (whether `target` is an address
+  of a machine saved in the profile, or the socket under one's tunnel or relay URL). The
+  daemon carries its own and its clients' connections through the machine's profile's configs
+  with it.
 
 ## App lifecycle
 
@@ -594,6 +607,12 @@ certificate fingerprint. An app passes it to the platform authenticator as it is
 (one Face ID over several machines) is the bound challenges one after the other. A machine
 refuses an assertion handed in by any other device, or bound to another certificate, so a fake
 machine that relays a real one's challenge signs nobody in there.
+
+## Changes in version 33
+
+| Before | Now | Why |
+| ------ | --- | --- |
+| Every client opens its own connections | On a device that runs a herder daemon, every socket goes through it (`/gateway/`); `Client::gateway()` says how connections leave the device; `wireguard::Tunnels` is public for the daemon | The daemon is the brain (#1107): one set of outside connections and one VPN config per machine. Additions only. |
 
 ## Changes in version 30
 

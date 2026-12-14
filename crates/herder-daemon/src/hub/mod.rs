@@ -66,7 +66,7 @@ pub mod route;
 mod secrets;
 mod sign_in;
 mod store;
-mod upgrade;
+pub(crate) mod upgrade;
 mod web;
 mod web_admin;
 pub mod wireguard;
@@ -641,6 +641,7 @@ mod tests {
             tunnel,
             public_addresses: Vec::new(),
             data_dir: tmp.join("data"),
+            profile_dir: None,
             log: Default::default(),
             migrated: Vec::new(),
             accounts: Default::default(),
@@ -1030,7 +1031,12 @@ mod tests {
         let without = route::HubRoute::new(host_dir.clone(), None);
         assert!(client::dial(&config, &connector, &without).await.is_err());
 
-        let route = route::HubRoute::new(host_dir.clone(), Some(profile));
+        let route = route::HubRoute::new(
+            host_dir.clone(),
+            Some(Arc::new(herder_client_core::wireguard::Tunnels::new(
+                profile,
+            ))),
+        );
         client::dial(&config, &connector, &route).await.unwrap();
         assert_eq!(route.used(), "imported:Home");
         assert!(route.is_up());

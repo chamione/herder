@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use herder_client_core::{
-    ConnectionState, Machine, RouteChoice, RouteKind, WireGuardKind, WireGuardTunnel, route_kind,
+    ConnectionState, GatewayState, Machine, RouteChoice, RouteKind, WireGuardKind, WireGuardTunnel,
+    route_kind,
 };
 use herder_protocol::{
     CloudflareSettings, HostId, RemoteAccess, RemoteAccessSettings, RouteState, RouteStatus,
@@ -572,6 +573,9 @@ pub struct Options {
     pub relay: Option<Status>,
     pub tunnel: Option<Status>,
     pub tunnels: Vec<Tunnel>,
+    /// How this device's connections leave it: through the herder that runs on it, which then
+    /// holds the configs for the app and itself, or the app's own.
+    pub gateway: GatewayState,
 }
 
 impl Options {

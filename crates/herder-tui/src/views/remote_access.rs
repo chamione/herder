@@ -23,7 +23,7 @@
 //!    box       system VPN · 38 ms
 //! ```
 
-use herder_client_core::{ConnectionState, RouteKind, route_kind};
+use herder_client_core::{ConnectionState, GatewayState, RouteKind, route_kind};
 use herder_protocol::{RemoteAccess as Offer, RouteState, RouteStatus};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -107,6 +107,17 @@ fn fact(style: Style, text: String) -> Line<'static> {
 /// The WireGuard configs of your own VPN imported on this device.
 fn own_vpn(ui: Ui, screen: &RemoteAccess, width: usize) -> Vec<Line<'static>> {
     let mut lines = vec![title(ui, "Your VPN", "i import · d remove", width)];
+    match &screen.gateway {
+        GatewayState::Through { .. } => lines.push(fact(
+            ui.muted(),
+            "this machine's herder uses these configs, for the TUI and for itself".to_owned(),
+        )),
+        GatewayState::Down { error, .. } => lines.push(fact(
+            ui.accent(),
+            format!("this machine's herder is not answering ({error}): connecting directly"),
+        )),
+        GatewayState::Direct => {}
+    }
     match &screen.tunnels {
         Load::Asking => lines.push(fact(ui.muted(), "…".to_owned())),
         Load::Failed(why) => lines.push(fact(ui.muted(), format!("cannot read them: {why}"))),

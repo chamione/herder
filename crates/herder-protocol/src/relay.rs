@@ -37,6 +37,15 @@
 //! host's CLI speaks to it, with the host's client key; the hub speaks the proxy's TLS when
 //! it has one.
 //!
+//! A daemon is also its own machine's gateway, with [`RelayRoute::Gateway`]: an app or a
+//! terminal on the machine, signed in to its daemon as an owner over loopback, asks the daemon
+//! to open the connection to an address for it, by the daemon's own routes (a socket, a
+//! WireGuard config imported on the machine, the hub's WireGuard the daemon enrolled in).
+//! Once the upgrade is answered the stream is that connection's bytes: the client runs its
+//! TLS to the far machine inside, so the daemon forwards ciphertext and grants nothing it
+//! could not reach itself (`docs/remote-access.md`, The daemon is the brain). A dial that
+//! fails is refused with [`RelayErrorCode::Unreachable`].
+//!
 //! The paths are the contract: a route that changes shape gets a new path, and a hub
 //! answers one it does not know with `404`.
 
@@ -58,11 +67,17 @@ pub enum RelayRoute {
     /// From a host: a stream to the hub's CLIProxyAPI. Only a host the hub told it forwards
     /// to the proxy ([`crate::HubHello::cliproxyapi_relay`]) may. `/proxy`.
     Proxy,
+    /// From a client on the daemon's own machine: a connection to an address, which the
+    /// daemon opens by its own routes: `host:port`, `wg://<tunnel>/<host:port>` through a
+    /// WireGuard config imported on the machine, or `wg://hub/<ip:port>` through the hub's
+    /// WireGuard the daemon enrolled in. `/gateway/<address>`.
+    Gateway(String),
 }
 
 const MACHINES: &str = "/machines/";
 const STREAMS: &str = "/streams/";
 const PROXY: &str = "/proxy";
+const GATEWAY: &str = "/gateway/";
 
 impl RelayRoute {
     /// The request path that names this route.
@@ -71,6 +86,7 @@ impl RelayRoute {
             Self::Machine(host) => format!("{MACHINES}{}", encode(host.as_str())),
             Self::Stream(stream) => format!("{STREAMS}{}", encode(stream)),
             Self::Proxy => PROXY.to_owned(),
+            Self::Gateway(address) => format!("{GATEWAY}{}", encode(address)),
         }
     }
 
@@ -80,6 +96,9 @@ impl RelayRoute {
         let path = path.split_once('?').map_or(path, |(path, _)| path);
         if path == PROXY {
             return Some(Self::Proxy);
+        }
+        if let Some(address) = path.strip_prefix(GATEWAY) {
+            return decode(address).map(Self::Gateway);
         }
         if let Some(host) = path.strip_prefix(MACHINES) {
             return decode(host).map(|host| Self::Machine(HostId::new(host)));
@@ -151,6 +170,9 @@ pub enum RelayErrorCode {
     Busy,
     /// The hub failed, or cannot reach its CLIProxyAPI.
     Internal,
+    /// A gateway's dial to the address failed: nothing answered by any route the daemon has
+    /// there.
+    Unreachable,
 }
 
 impl RelayErrorCode {
@@ -162,6 +184,7 @@ impl RelayErrorCode {
             Self::UnknownHost => 404,
             Self::Busy => 429,
             Self::Internal => 500,
+            Self::Unreachable => 502,
             Self::HostOffline => 503,
         }
     }

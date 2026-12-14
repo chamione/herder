@@ -21,8 +21,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
+use herder_client_core::wireguard::Tunnels;
 use herder_protocol::WireGuardEnrollment;
-use herder_wireguard::imported::{self, Imported};
 use herder_wireguard::{KEEPALIVE, Key, TcpStream, Tunnel, TunnelConfig};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -40,28 +40,22 @@ const PREFER_TUNNEL: Duration = Duration::from_secs(5 * 60);
 /// The host's route to its hub through the hub's WireGuard or one imported on its machine.
 pub struct HubRoute {
     data_dir: PathBuf,
-    /// The client profile's dir on this machine, where imported WireGuard configs are kept.
-    profile_dir: Option<PathBuf>,
+    /// The WireGuard configs imported on this machine, as tunnels shared with the connections
+    /// the daemon opens for its clients: one tunnel per config.
+    own_vpn: Option<Arc<Tunnels>>,
     state: Mutex<State>,
 }
 
 #[derive(Default)]
 struct State {
     up: Option<Up>,
-    /// The tunnel of the imported config last used.
-    imported: Option<ImportedUp>,
+    /// The id of the imported config last used.
+    imported: Option<String>,
     /// When the hub's address last failed, while it has not answered since.
     direct_failed: Option<Instant>,
     /// The way the last connection went, for the log: `false` at the hub's address, `hub`
     /// through the hub's WireGuard, `imported:<name>` through an imported config.
     used: String,
-}
-
-/// The tunnel of an imported config while it is open.
-struct ImportedUp {
-    tunnel: Arc<Tunnel>,
-    /// The config it was opened with: one imported again since opens it afresh.
-    opened_with: Imported,
 }
 
 /// The tunnel while it is open.
@@ -90,12 +84,12 @@ struct Enrolled {
 }
 
 impl HubRoute {
-    /// The route kept in `data_dir`, also through the WireGuard configs imported in
-    /// `profile_dir`.
-    pub fn new(data_dir: PathBuf, profile_dir: Option<PathBuf>) -> Arc<Self> {
+    /// The route kept in `data_dir`, also through `own_vpn`, the WireGuard configs imported
+    /// on this machine.
+    pub fn new(data_dir: PathBuf, own_vpn: Option<Arc<Tunnels>>) -> Arc<Self> {
         Arc::new(Self {
             data_dir,
-            profile_dir,
+            own_vpn,
             state: Mutex::default(),
         })
     }
@@ -187,52 +181,28 @@ impl HubRoute {
     /// A connection to `address` through the first WireGuard config imported on this machine
     /// whose `AllowedIPs` cover it; `None` when none does, or `address` is not an IP address.
     async fn through_imported(&self, address: &str) -> Result<Option<(TcpStream, SocketAddr)>> {
-        let Some(profile_dir) = &self.profile_dir else {
+        let Some(own_vpn) = &self.own_vpn else {
             return Ok(None);
         };
         let Ok(remote) = address.parse::<SocketAddr>() else {
             return Ok(None);
         };
-        let Some(config) = imported::load(profile_dir)
-            .map_err(|err| anyhow!(err))?
-            .into_iter()
-            .find(|config| config.covers(remote.ip()))
+        let Some((id, name, stream)) = own_vpn
+            .connect_covering(address)
+            .await
+            .context("through the imported WireGuard")?
         else {
             return Ok(None);
         };
-        let held = self
-            .lock()
-            .imported
-            .as_ref()
-            .filter(|up| up.opened_with == config)
-            .map(|up| Arc::clone(&up.tunnel));
-        let tunnel = match held {
-            Some(tunnel) => tunnel,
-            None => {
-                let opened = config.tunnel_config().map_err(|err| anyhow!(err))?;
-                let tunnel = Arc::new(Tunnel::open(opened).await.with_context(|| {
-                    format!(
-                        "opening the imported WireGuard {} at {}",
-                        config.name, config.endpoint
-                    )
-                })?);
-                self.lock().imported = Some(ImportedUp {
-                    tunnel: Arc::clone(&tunnel),
-                    opened_with: config.clone(),
-                });
-                tunnel
-            }
-        };
-        let stream = tunnel.connect(remote).await.with_context(|| {
-            format!("connecting through the imported WireGuard {}", config.name)
-        })?;
-        self.lock().used = format!("imported:{}", config.name);
+        let mut state = self.lock();
+        state.used = format!("imported:{name}");
+        state.imported = Some(id);
         Ok(Some((stream, remote)))
     }
 
     /// A connection to the herder port of the hub pinned to `hub` through its WireGuard, and
     /// the address it reaches; `None` when the host holds no enrollment with that hub.
-    async fn through_hub(&self, hub: &str) -> Result<Option<(TcpStream, SocketAddr)>> {
+    pub(super) async fn through_hub(&self, hub: &str) -> Result<Option<(TcpStream, SocketAddr)>> {
         let Some(saved) = self.load()? else {
             return Ok(None);
         };
@@ -283,13 +253,8 @@ impl HubRoute {
         {
             state.up = None;
         }
-        if state
-            .imported
-            .as_ref()
-            .is_some_and(|up| up.tunnel.connections() == 0)
-        {
-            state.imported = None;
-        }
+        // An imported config's tunnel closes once idle, with the others the daemon holds.
+        state.imported = None;
     }
 
     /// The hub's address did not answer.
@@ -318,7 +283,8 @@ impl HubRoute {
     /// Whether a tunnel is open.
     pub fn is_up(&self) -> bool {
         let state = self.lock();
-        state.up.is_some() || state.imported.is_some()
+        let imported = state.imported.as_ref().zip(self.own_vpn.as_ref());
+        state.up.is_some() || imported.is_some_and(|(id, own_vpn)| own_vpn.is_up(id))
     }
 }
 

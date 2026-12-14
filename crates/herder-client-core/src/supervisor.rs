@@ -3342,7 +3342,11 @@ pub(crate) async fn dial(
     via: &Via,
     connector: &TlsConnector,
 ) -> anyhow::Result<TlsStream<Watched>> {
-    let stream: Box<dyn Io> = if let Some((tunnel, inner)) = address::wireguard(address) {
+    let stream: Box<dyn Io> = if address::is_tunnel(address) {
+        Box::new(tunnel::open(address, via.headers(address), via).await?)
+    } else if let Some(stream) = through_gateway(address, via).await {
+        stream?
+    } else if let Some((tunnel, inner)) = address::wireguard(address) {
         let tunnels = via
             .tunnels()
             .context("a machine is first signed in to at an address of its own")?;
@@ -3359,14 +3363,25 @@ pub(crate) async fn dial(
         } else {
             Box::new(tunnels.connect(tunnel, inner).await?)
         }
-    } else if address::is_tunnel(address) {
-        Box::new(tunnel::open(address, via.headers(address)).await?)
     } else {
         let tcp = TcpStream::connect(address).await.context("connecting")?;
         tcp.set_nodelay(true)?;
         Box::new(tcp)
     };
     secure(stream, connector).await
+}
+
+/// A stream to `address`, a socket's or a WireGuard tunnel's, that the herder daemon on this
+/// device opens by its own routes: a socket, a WireGuard config imported here, or the hub's
+/// WireGuard it enrolled in; `None` to open it here. A sign-in pass's peer is this client's
+/// alone, so a route through it stays here.
+async fn through_gateway(address: &str, via: &Via) -> Option<anyhow::Result<Box<dyn Io>>> {
+    let pass_peer = via.pass_wireguard().is_some()
+        && address::wireguard(address).is_some_and(|(tunnel, _)| tunnel == crate::wireguard::HUB);
+    if pass_peer {
+        return None;
+    }
+    via.through_gateway(address).await
 }
 
 /// The TLS, pinned through `connector`, of a connection to a daemon on `stream`.

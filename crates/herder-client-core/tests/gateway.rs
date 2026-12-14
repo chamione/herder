@@ -1,0 +1,280 @@
+//! The daemon is the brain: on a device that runs a herder daemon, that daemon owns every
+//! outside connection. The client reaches its other machines through it, and a WireGuard
+//! config imported once on the device serves both the client's connections and the daemon's
+//! own to its hub. When the daemon stops, the client connects directly and says so.
+//!
+//! The daemons are `herder_daemon::serve` and `herder_daemon::hub::serve`, in this process.
+//! The hub is reached only at a home address inside the user's WireGuard server,
+//! `herder_wireguard::Endpoint`, which forwards each connection to it, as a router's server
+//! routes it to the machine.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use herder_client_core::{Client, ConnectionState, GatewayState, Machine};
+use herder_daemon::auth::authenticator::Join;
+use herder_daemon::auth::control::{self, Request, Response};
+use herder_protocol::{CommandBody, CommandResult, HostId};
+use herder_wireguard::{Endpoint, IpCidr, Key, Peer};
+use tokio::net::TcpStream;
+use tokio_util::sync::CancellationToken;
+
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The hub's address at home, which only the WireGuard server reaches.
+const HOME: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 1);
+/// The device's address inside the tunnel.
+const DEVICE: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 2);
+
+struct Daemon {
+    data_dir: PathBuf,
+    shutdown: CancellationToken,
+    task: tokio::task::JoinHandle<anyhow::Result<()>>,
+}
+
+impl Daemon {
+    /// Starts a daemon on `dir`, a hub if `hub`, reading the machine's profile in `profile`.
+    async fn start(dir: &Path, hub: bool, profile: &Path) -> Self {
+        let data_dir = dir.join("data");
+        let config = dir.join("daemon.toml");
+        let mode = if hub { "mode = \"hub\"\n" } else { "" };
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            &config,
+            format!(
+                "listen = \"127.0.0.1:0\"\ndata_dir = {:?}\nprofile_dir = {:?}\n{mode}\n\
+                 [projects]\ndir = {:?}\n",
+                data_dir.to_str().unwrap(),
+                profile.to_str().unwrap(),
+                dir.join("Projects").to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        let loaded = herder_daemon::Config::load(Some(&config)).unwrap();
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn({
+            let shutdown = shutdown.clone();
+            async move {
+                if hub {
+                    return herder_daemon::hub::serve(&loaded, shutdown).await;
+                }
+                let (adapters, accounts) = (Default::default(), Default::default());
+                herder_daemon::serve(
+                    &loaded,
+                    adapters,
+                    Default::default(),
+                    accounts,
+                    None,
+                    shutdown,
+                )
+                .await
+            }
+        });
+        let socket = data_dir.join(control::SOCKET);
+        let deadline = tokio::time::Instant::now() + TIMEOUT;
+        while !socket.exists() {
+            assert!(tokio::time::Instant::now() < deadline, "no control socket");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Self {
+            data_dir,
+            shutdown,
+            task,
+        }
+    }
+
+    async fn claim_code(&self) -> (String, Vec<String>, String) {
+        let data_dir = self.data_dir.clone();
+        let own = tokio::task::spawn_blocking(move || control::request(&data_dir, &Request::Own));
+        let Response::Own(info) = own.await.unwrap().unwrap() else {
+            panic!("no claim code");
+        };
+        (info.code, info.addresses, info.fingerprint)
+    }
+
+    async fn stop(self) {
+        self.shutdown.cancel();
+        self.task.await.unwrap().unwrap();
+    }
+}
+
+/// The user's WireGuard server: it routes each connection to the home address to `daemon`.
+async fn server(device: &Key, daemon: SocketAddr) -> Arc<Endpoint> {
+    let endpoint = Endpoint::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        Key::generate().unwrap(),
+        IpCidr::new(HOME.into(), 24),
+        SocketAddr::new(HOME.into(), 7447),
+    )
+    .await
+    .unwrap();
+    endpoint.set_peers(vec![Peer {
+        public_key: device.public(),
+        address: DEVICE.into(),
+    }]);
+    let endpoint = Arc::new(endpoint);
+    tokio::spawn({
+        let endpoint = Arc::clone(&endpoint);
+        async move {
+            while let Some(accepted) = endpoint.accept().await {
+                tokio::spawn(async move {
+                    let Ok(mut far) = TcpStream::connect(daemon).await else {
+                        return;
+                    };
+                    let _ = far.set_nodelay(true);
+                    let mut near = accepted.stream;
+                    let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+                });
+            }
+        }
+    });
+    endpoint
+}
+
+async fn machine_when(client: &Client, ready: impl Fn(&Machine) -> bool) -> Machine {
+    let changes = client.changes();
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        if let Some(machine) = client.machines().into_iter().find(&ready) {
+            return machine;
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let _ = tokio::time::timeout(left.min(Duration::from_millis(100)), changes.next()).await;
+        let shown = |m: Machine| (m.name, m.addresses, m.address, m.connection);
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the client never saw it: {:?} ({:?})",
+            client.machines().into_iter().map(shown).collect::<Vec<_>>(),
+            client.gateway()
+        );
+    }
+}
+
+async fn gateway_when(client: &Client, ready: impl Fn(&GatewayState) -> bool) -> GatewayState {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        let state = client.gateway();
+        if ready(&state) {
+            return state;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the gateway stayed {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn send(client: &Client, machine: &HostId, command: CommandBody) -> CommandResult {
+    tokio::time::timeout(TIMEOUT, client.send(machine.clone(), command))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_daemon_on_the_device_carries_every_connection_through_the_vpn_imported_once() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
+    let tmp = tempfile::tempdir().unwrap();
+    // The device's profile, which the client keeps and the daemon on the device reads.
+    let profile = tmp.path().join("profile");
+    let hub = Daemon::start(&tmp.path().join("hub"), true, &tmp.path().join("none")).await;
+    let local = Daemon::start(&tmp.path().join("local"), false, &profile).await;
+    let client = Client::open(profile.to_str().unwrap().to_owned(), "herder-test".into()).unwrap();
+    assert_eq!(client.gateway(), GatewayState::Direct);
+
+    let (code, addresses, fingerprint) = local.claim_code().await;
+    let (_, on_local) = Join::claim(code)
+        .join(&client, addresses, &fingerprint, "alice")
+        .await;
+    let (code, addresses, fingerprint) = hub.claim_code().await;
+    let hub_addr: SocketAddr = addresses[0].parse().unwrap();
+    let (_, on_hub) = Join::claim(code)
+        .join(&client, addresses, &fingerprint, "alice")
+        .await;
+    let (local_id, hub_id) = (on_local.host_id.clone(), on_hub.host_id.clone());
+    machine_when(&client, |m| m.host_id == local_id && m.role.is_some()).await;
+    machine_when(&client, |m| m.host_id == hub_id && m.role.is_some()).await;
+
+    // Away from home: the hub answers only inside the user's WireGuard, whose config the
+    // user imports once, in the app.
+    let device = Key::generate().unwrap();
+    let endpoint = server(&device, hub_addr).await;
+    let config = format!(
+        "[Interface]\nPrivateKey = {}\nAddress = {DEVICE}/32\n\n\
+         [Peer]\nPublicKey = {}\nAllowedIPs = 10.77.0.0/24\nEndpoint = {}\n",
+        device.to_base64(),
+        endpoint.public_key().to_base64(),
+        endpoint.local_addr()
+    );
+    client.import_wireguard("Home".into(), config).unwrap();
+    let home = SocketAddr::new(HOME.into(), 7447).to_string();
+    let through = format!("wg://home/{home}");
+    client
+        .set_addresses(hub_id.clone(), vec![home.clone()])
+        .unwrap();
+
+    // The client reaches the hub through the daemon on its device, which opened the tunnel.
+    let reached = machine_when(&client, |m| {
+        m.host_id == hub_id
+            && m.connection == ConnectionState::Connected
+            && m.address.as_ref() == Some(&through)
+    })
+    .await;
+    assert_eq!(reached.addresses, [home.clone(), through.clone()]);
+    assert_eq!(
+        client.gateway(),
+        GatewayState::Through {
+            host_id: local_id.clone()
+        }
+    );
+    assert!(client.wireguard_tunnels().unwrap()[0].up);
+
+    // The daemon links to the hub at the same home address: its own connection to the hub
+    // goes through the config imported in the app.
+    let pairing = CommandBody::PairHubHost {
+        host_name: "this-mac".into(),
+    };
+    let CommandResult::HostPairing { code, .. } = send(&client, &hub_id, pairing).await else {
+        panic!("no host code");
+    };
+    let linking = CommandBody::LinkHub {
+        addresses: vec![home.clone()],
+        fingerprint: on_hub.fingerprint.clone(),
+        pairing_code: code,
+        backup: true,
+        secrets: false,
+    };
+    assert_eq!(
+        send(&client, &local_id, linking).await,
+        CommandResult::Applied
+    );
+    machine_when(&client, |m| {
+        m.host_id == hub_id && m.hosts.iter().any(|host| host.host_id == local_id)
+    })
+    .await;
+
+    // The daemon stops: the connection it carried ends, and the client connects directly,
+    // through the same config, saying why.
+    local.stop().await;
+    let down = gateway_when(&client, |state| matches!(state, GatewayState::Down { .. })).await;
+    let GatewayState::Down { host_id, .. } = down else {
+        unreachable!()
+    };
+    assert_eq!(host_id, local_id);
+    machine_when(&client, |m| {
+        m.host_id == hub_id
+            && m.connection == ConnectionState::Connected
+            && m.address.as_ref() == Some(&through)
+    })
+    .await;
+    client.synced(hub_id.clone()).await.unwrap();
+
+    drop(client);
+    hub.stop().await;
+}

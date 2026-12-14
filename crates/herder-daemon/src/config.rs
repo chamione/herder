@@ -42,6 +42,14 @@
 //! A `host` without a port gets 7447; `https://` is read as `wss://` and `http://` as `ws://`.
 //! Loopback addresses, which no other device reaches, and duplicates are refused.
 //!
+//! # The machine's profile
+//!
+//! `profile_dir` is the herder profile of the machine's user, which the apps, the TUI and
+//! `herder vpn` keep: `$XDG_CONFIG_HOME/herder`, else `~/.config/herder`, by default. The daemon
+//! reads the WireGuard configs imported there (`wireguard.json`) and reaches other machines and
+//! its hub through them, for its own connections and for the clients on this machine it is the
+//! gateway of (`docs/remote-access.md`, The daemon is the brain). It writes nothing there.
+//!
 //! # Accounts
 //!
 //! Each `[[accounts]]` entry is one provider login on this machine:
@@ -405,6 +413,9 @@ pub struct Config {
     pub public_addresses: Vec<String>,
     /// Directory holding everything the daemon persists.
     pub data_dir: PathBuf,
+    /// The herder profile of the machine's user, whose imported WireGuard configs the daemon
+    /// connects through; `None` where neither `$XDG_CONFIG_HOME` nor `$HOME` names one.
+    pub profile_dir: Option<PathBuf>,
     /// Logging settings.
     pub log: LogConfig,
     /// What reading the file rewrote in it, once, from before the vault became the hub
@@ -842,6 +853,7 @@ struct ConfigFile {
     tunnel: Option<SocketAddr>,
     public_addresses: Vec<String>,
     data_dir: Option<PathBuf>,
+    profile_dir: Option<PathBuf>,
     log: LogConfig,
     accounts: Vec<AccountFile>,
     providers: BTreeMap<String, ProviderFile>,
@@ -869,6 +881,7 @@ impl Default for ConfigFile {
             public_addresses: Vec::new(),
             migrated: Vec::new(),
             data_dir: None,
+            profile_dir: None,
             log: LogConfig::default(),
             accounts: Vec::new(),
             providers: BTreeMap::new(),
@@ -1191,6 +1204,11 @@ fn resolve(
         Some(dir) => dir,
         None => xdg_dir(env, "XDG_DATA_HOME", ".local/share")?.join("herder"),
     };
+    let profile_dir = file.profile_dir.or_else(|| {
+        xdg_dir(env, "XDG_CONFIG_HOME", ".config")
+            .ok()
+            .map(|dir| dir.join("herder"))
+    });
     let listen = resolve_listen(file.listen)?;
     let tunnel = resolve_tunnel(file.tunnel, &listen, file.mode)?;
     let public_addresses = resolve_public_addresses(file.public_addresses)?;
@@ -1215,6 +1233,7 @@ fn resolve(
         tunnel,
         public_addresses,
         data_dir,
+        profile_dir,
         log: file.log,
         migrated: file.migrated,
         accounts,
@@ -2976,19 +2995,6 @@ fn read(path: &Path) -> Result<Option<ConfigFile>> {
 }
 
 /// An XDG base directory: `$var` when set to an absolute path, else `$HOME/<fallback>`.
-/// The dir of the client profile the apps, the TUI and the CLI on this machine share,
-/// `$XDG_CONFIG_HOME/herder` (`~/.config/herder` on macOS too): where `herder vpn import`
-/// keeps WireGuard configs. `None` without a home to find it in.
-pub fn profile_dir() -> Option<PathBuf> {
-    xdg_dir(
-        &|key: &str| std::env::var_os(key),
-        "XDG_CONFIG_HOME",
-        ".config",
-    )
-    .ok()
-    .map(|dir| dir.join("herder"))
-}
-
 fn xdg_dir(env: &impl Fn(&str) -> Option<OsString>, var: &str, fallback: &str) -> Result<PathBuf> {
     if let Some(dir) = env(var).map(PathBuf::from).filter(|dir| dir.is_absolute()) {
         return Ok(dir);
@@ -3094,6 +3100,7 @@ mod tests {
         .unwrap();
         assert_eq!(config.listen, ["127.0.0.1:9000".parse().unwrap()]);
         assert_eq!(config.data_dir, Path::new("/srv/data/herder"));
+        assert_eq!(config.profile_dir, Some(config_home.join("herder")));
     }
 
     #[test]
@@ -3264,6 +3271,7 @@ mod tests {
             r#"
             listen = "[::1]:8000"
             data_dir = "/var/lib/herder"
+            profile_dir = "/etc/herder-profile"
 
             [log]
             level = "debug"
@@ -3298,6 +3306,7 @@ mod tests {
                 tunnel: None,
                 public_addresses: Vec::new(),
                 data_dir: PathBuf::from("/var/lib/herder"),
+                profile_dir: Some(PathBuf::from("/etc/herder-profile")),
                 log: LogConfig {
                     level: "debug".to_owned(),
                     format: LogFormat::Json,

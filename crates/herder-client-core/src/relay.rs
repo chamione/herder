@@ -135,6 +135,29 @@ impl Via {
         self.tunnels.as_deref()
     }
 
+    /// A stream to `target` through the herder daemon on this device, the way out of it for
+    /// every connection where one runs ([`crate::gateway`]); `None` to connect directly.
+    pub(crate) async fn through_gateway(
+        &self,
+        target: &str,
+    ) -> Option<anyhow::Result<Box<dyn tunnel::Io>>> {
+        let tunnels = self.tunnels.as_ref()?;
+        tunnels.gateway.open(self.machine.as_ref(), target).await
+    }
+
+    /// A byte stream to `target`, `host:port`: through the daemon on this device, or a TCP
+    /// connection of this client's own.
+    pub(crate) async fn tcp(&self, target: &str) -> anyhow::Result<Box<dyn tunnel::Io>> {
+        if let Some(stream) = self.through_gateway(target).await {
+            return stream;
+        }
+        let tcp = tokio::net::TcpStream::connect(target)
+            .await
+            .context("connecting")?;
+        tcp.set_nodelay(true)?;
+        Ok(Box::new(tcp))
+    }
+
     /// The machine whose addresses these are; none while signing in.
     pub(crate) fn machine(&self) -> Option<&HostId> {
         self.machine.as_ref()
@@ -247,7 +270,7 @@ impl Via {
             "authorization".to_owned(),
             format!("Bearer {}", grant.token),
         );
-        tunnel::open(&format!("{relay}/machines/{host_id}"), &headers)
+        tunnel::open(&format!("{relay}/machines/{host_id}"), &headers, self)
             .await
             .context("the Cloudflare relay")
     }

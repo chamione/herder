@@ -18,7 +18,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use herder_protocol::{CommandBody, CommandResult, ErrorCode, ErrorInfo, LinkedHub};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -45,9 +45,9 @@ pub struct Setup {
     pub changed: Arc<Notify>,
     /// The data dir, which keeps the host's device key.
     pub data_dir: PathBuf,
-    /// The client profile's dir on this machine, whose imported WireGuard configs reach the
-    /// hub when its address does not answer; see [`config::profile_dir`].
-    pub profile_dir: Option<PathBuf>,
+    /// The WireGuard configs imported on this machine, which reach the hub when its address
+    /// does not answer; the same tunnels the daemon opens its clients' connections through.
+    pub own_vpn: Option<Arc<herder_client_core::wireguard::Tunnels>>,
     /// Stops replicating, with the daemon.
     pub shutdown: CancellationToken,
     /// What the host's sessions get of the hub's secrets.
@@ -85,7 +85,7 @@ impl Link {
             changing: tokio::sync::Mutex::new(()),
             state: Mutex::new(State::default()),
             relayed: Arc::default(),
-            route: HubRoute::new(setup.data_dir.clone(), setup.profile_dir.clone()),
+            route: HubRoute::new(setup.data_dir.clone(), setup.own_vpn.clone()),
             setup,
         };
         link.setup.sessions.fork_from(Forks {
@@ -109,6 +109,25 @@ impl Link {
             Some(hub) => self.replicate(hub),
             None => Ok(()),
         }
+    }
+
+    /// A connection to `address`, the hub's herder port inside herder's WireGuard on it, with
+    /// this host's enrollment there: for a client on this machine that the daemon is the
+    /// gateway of.
+    pub async fn connect_hub_wireguard(
+        &self,
+        address: &str,
+    ) -> Result<herder_wireguard::TcpStream> {
+        let hub = self.hub().context("this machine is linked to no hub")?;
+        let (stream, reached) = self
+            .route
+            .through_hub(&hub.fingerprint)
+            .await?
+            .context("this machine's herder has no WireGuard of its hub")?;
+        if reached.to_string() != address {
+            anyhow::bail!("this machine's hub has its WireGuard at {reached}, not {address}");
+        }
+        Ok(stream)
     }
 
     /// The hub this host replicates to now.

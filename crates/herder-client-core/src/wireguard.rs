@@ -10,7 +10,9 @@
 //! `MTU` and `ListenPort` are read and ignored: herder resolves nothing through the tunnel.
 //!
 //! Configs are kept in `<config_dir>/wireguard.json`, private to the user as the device keys
-//! are ([`crate::profile`]). The private key never leaves this device.
+//! are (`crate::profile`). The private key never leaves this device. A herder daemon on the
+//! device reads them from the same profile, and its clients' connections and its own go
+//! through them there (`docs/remote-access.md`, The daemon is the brain).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -278,10 +280,16 @@ pub(crate) fn update<T>(
 const IDLE: Duration = Duration::from_secs(30);
 
 /// The tunnels up now, opened by the first connection through each and closed once none has
-/// used it for [`IDLE`]: nothing of a tunnel runs while no route through it is in use.
-pub(crate) struct Tunnels {
+/// used it for 30 s: nothing of a tunnel runs while no route through it is in use.
+///
+/// A client's also hold the daemon on its device that its connections go out through instead
+/// ([`crate::GatewayState`]); a daemon holds its machine's, for the connections it opens for
+/// its clients and its own to its hub (`docs/remote-access.md`, The daemon is the brain).
+pub struct Tunnels {
     config_dir: PathBuf,
     up: Mutex<HashMap<String, Up>>,
+    /// The daemon on this device, for a client's.
+    pub(crate) gateway: crate::gateway::Gateway,
 }
 
 struct Up {
@@ -296,11 +304,28 @@ struct Up {
 impl Tunnels {
     /// The tunnels of the configs imported in `config_dir`, and of the hubs enrolled with in
     /// its profile.
-    pub(crate) fn new(config_dir: PathBuf) -> Self {
+    pub fn new(config_dir: PathBuf) -> Self {
         Self {
-            config_dir,
             up: Mutex::new(HashMap::new()),
+            gateway: crate::gateway::Gateway::new(&config_dir),
+            config_dir,
         }
+    }
+
+    /// Tells the clients sharing the profile that the daemon of `host_id` runs on this device,
+    /// listening on `port` at loopback, so that they connect through it.
+    pub fn announce(&self, host_id: &herder_protocol::HostId, port: u16) -> anyhow::Result<()> {
+        let note = crate::gateway::Announced {
+            host_id: host_id.clone(),
+            port,
+        };
+        std::fs::create_dir_all(&self.config_dir)?;
+        let path = self.config_dir.join(crate::gateway::ANNOUNCED);
+        let written = path.with_extension("json.tmp");
+        std::fs::write(&written, serde_json::to_vec(&note)?)?;
+        std::fs::rename(&written, &path)
+            .with_context(|| format!("cannot write {}", path.display()))?;
+        Ok(())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Up>> {
@@ -310,7 +335,7 @@ impl Tunnels {
 
     /// A connection to `address`, `host:port`, through the imported tunnel `id`, which is
     /// opened if it is not up.
-    pub(crate) async fn connect(&self, id: &str, address: &str) -> anyhow::Result<TcpStream> {
+    pub async fn connect(&self, id: &str, address: &str) -> anyhow::Result<TcpStream> {
         let config = load(&self.config_dir)
             .map_err(|err| anyhow!("{err}"))?
             .into_iter()
@@ -319,6 +344,26 @@ impl Tunnels {
         let opened_with = serde_json::to_string(&config)?;
         self.reach(id.to_owned(), opened_with, tunnel_config(&config)?, address)
             .await
+    }
+
+    /// A connection to `address`, `ip:port`, through the first imported tunnel whose
+    /// `AllowedIPs` cover its IP, and that tunnel's id and name; `None` when none does.
+    pub async fn connect_covering(
+        &self,
+        address: &str,
+    ) -> anyhow::Result<Option<(String, String, TcpStream)>> {
+        let Ok(remote) = address.parse::<SocketAddr>() else {
+            return Ok(None);
+        };
+        let covering = load(&self.config_dir)
+            .map_err(|err| anyhow!("{err}"))?
+            .into_iter()
+            .find(|tunnel| tunnel.covers(remote.ip()));
+        let Some(tunnel) = covering else {
+            return Ok(None);
+        };
+        let stream = self.connect(&tunnel.id, address).await?;
+        Ok(Some((tunnel.id, tunnel.name, stream)))
     }
 
     /// A connection to `address`, `ip:port`, through the WireGuard of the hub `hub`, which
@@ -434,8 +479,22 @@ impl Tunnels {
         Ok(stream?)
     }
 
-    /// Closes each tunnel no connection has used for [`IDLE`].
-    pub(crate) fn close_idle(&self) {
+    /// Whether `target`, an address a client on this machine asks its daemon to open, is one
+    /// the daemon opens: an address of a machine saved in this profile, its routes included,
+    /// or the `host:port` under one of its tunnel or relay URLs. Nothing else, so the daemon
+    /// is no proxy to anywhere its clients name.
+    pub fn allows(&self, target: &str) -> bool {
+        let Ok(machines) = profile::load(&self.config_dir) else {
+            return false;
+        };
+        machines
+            .iter()
+            .flat_map(|machine| machine.addresses.iter())
+            .any(|address| address == target || socket_under(address).as_deref() == Some(target))
+    }
+
+    /// Closes each tunnel no connection has used for 30 s.
+    pub fn close_idle(&self) {
         let now = Instant::now();
         self.lock().retain(|_, held| {
             if held.tunnel.connections() > 0 {
@@ -456,7 +515,7 @@ impl Tunnels {
     }
 
     /// Whether the imported tunnel `id` is up.
-    pub(crate) fn is_up(&self, id: &str) -> bool {
+    pub fn is_up(&self, id: &str) -> bool {
         self.lock().contains_key(id)
     }
 
@@ -464,6 +523,21 @@ impl Tunnels {
     pub(crate) fn is_hub_up(&self, hub: &HostId) -> bool {
         self.lock().contains_key(&hub_key(hub))
     }
+}
+
+/// The `host:port` a tunnel URL (`wss://`, `ws://`) or a relay's (`relay+wss://`) opens its
+/// socket to; `None` for any other address.
+fn socket_under(address: &str) -> Option<String> {
+    let url = address.strip_prefix("relay+").unwrap_or(address);
+    if !url.starts_with("wss://") && !url.starts_with("ws://") {
+        return None;
+    }
+    let parsed = url::Url::parse(url).ok()?;
+    Some(format!(
+        "{}:{}",
+        parsed.host_str()?,
+        parsed.port_or_known_default()?
+    ))
 }
 
 /// What names the tunnel to the hub `hub`'s WireGuard among the tunnels up: no imported id

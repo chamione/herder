@@ -13,8 +13,8 @@ use futures_util::{FutureExt, SinkExt, StreamExt};
 use herder_protocol::{
     ClientHello, ClientMessage, Command, CommandBody, CommandId, CommandResult, Cursor, DeviceId,
     ErrorCode, ErrorInfo, EventBody, LATEST_EVENTS, LATEST_EVENTS_BYTES, MAX_MESSAGE_BYTES,
-    PASSKEY_CHALLENGE_SECS, PROTOCOL_VERSION, Seq, ServerHello, ServerMessage, SessionId, SignIn,
-    Timestamp, login_code, login_commitment,
+    PASSKEY_CHALLENGE_SECS, PROTOCOL_VERSION, RelayRoute, Seq, ServerHello, ServerMessage,
+    SessionId, SignIn, Timestamp, login_code, login_commitment,
 };
 use serde::Deserialize;
 use tokio::net::TcpStream;
@@ -99,8 +99,8 @@ pub(super) async fn run<B: Backend>(
             route = if tunneled { "tunnel" } else { "direct" },
         )) => ws,
     };
-    let (ws, device, pass) = match ws {
-        Ok(Ok(ws)) => ws,
+    let (opened, device, pass) = match ws {
+        Ok(Ok(opened)) => opened,
         Ok(Err(err)) => {
             info!(%peer, "handshake failed: {err:#}");
             return;
@@ -110,7 +110,25 @@ pub(super) async fn run<B: Backend>(
             return;
         }
     };
-    serve(ws, device, None, pass, peer, shared, cancel).await;
+    match opened {
+        Opened::Client(ws) => serve(ws, device, None, pass, peer, shared, cancel).await,
+        Opened::Gateway(upgrade, target) => {
+            super::gateway::serve(upgrade, target, device, pass, peer, shared, cancel).await;
+        }
+    }
+}
+
+/// A direct connection whose upgrade request is read and not answered yet.
+pub(super) type Upgrade =
+    crate::hub::upgrade::Upgrade<tokio_rustls::server::TlsStream<tunnel::Metered>>;
+
+/// What a connection's handshakes opened.
+enum Opened {
+    /// A client's connection, upgraded.
+    Client(Ws),
+    /// A client on this machine's request for a connection to an address, through this
+    /// daemon ([`super::gateway`]), not answered yet.
+    Gateway(Upgrade, String),
 }
 
 /// Serves a client that reached this host through its hub, on the relay stream `stream`
@@ -149,25 +167,33 @@ pub(super) async fn run_relayed<B: Backend>(
 }
 
 /// The handshakes of a connection, once a gate lets it in: on a tunneled one, the upgrade
-/// from `cloudflared` first.
+/// from `cloudflared` first. A direct one may ask for a gateway stream instead of a client
+/// connection, by its upgrade request's path.
 async fn open(
     tls: &Tls,
     gates: &tunnel::Gates,
     stream: TcpStream,
     peer: SocketAddr,
     tunneled: bool,
-) -> Result<(Ws, String, tunnel::Pass)> {
-    let (transport, pass) = if tunneled {
+) -> Result<(Opened, String, tunnel::Pass)> {
+    if tunneled {
         let (frames, pass, client) = tunnel::accept(stream, &gates.tunnel)
             .await
             .context("the tunnel's WebSocket upgrade")?;
         debug!(%peer, client = client.as_deref().unwrap_or("unknown"), "tunnel opened");
-        (Transport::Tunnel(Box::new(frames)), pass)
-    } else {
-        (Transport::Tcp(stream), gates.direct(peer)?)
-    };
-    let (ws, device) = handshake(tls, pass.meter(transport)).await?;
-    Ok((ws, device, pass))
+        let transport = Transport::Tunnel(Box::new(frames));
+        let (ws, device) = handshake(tls, pass.meter(transport)).await?;
+        return Ok((Opened::Client(ws), device, pass));
+    }
+    let pass = gates.direct(peer)?;
+    let (tls, device) = secure(tls, pass.meter(Transport::Tcp(stream))).await?;
+    let upgrade = crate::hub::upgrade::read(tls).await?;
+    // Any other path is a client's, as the daemon read none before.
+    if let Some(RelayRoute::Gateway(target)) = RelayRoute::parse(upgrade.path()) {
+        return Ok((Opened::Gateway(upgrade, target), device, pass));
+    }
+    let ws = upgrade.accept(ws_config()).await?;
+    Ok((Opened::Client(ws), device, pass))
 }
 
 /// Has the kernel close `stream` once its peer is gone: one that stopped answering, with

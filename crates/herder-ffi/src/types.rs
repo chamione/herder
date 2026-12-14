@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use herder_client_core::{
     ConnectionQuality, ConnectionState, Diagnostics, FleetLink, FleetMachine, FleetPerson,
-    FrontDoor, LoginUri, Machine, NewAccount, OwnUri, RouteChoice, RouteKind, SessionUpdate,
-    TerminalEvent, WireGuardKind, WireGuardTunnel,
+    FrontDoor, GatewayState, LoginUri, Machine, NewAccount, OwnUri, RouteChoice, RouteKind,
+    SessionUpdate, TerminalEvent, WireGuardKind, WireGuardTunnel,
 };
 use herder_protocol::{
     Account, AccountId, AccountSkills, AgentMessage, Answer, Answerer, ApprovalDecision,
@@ -206,6 +206,13 @@ pub struct WireGuardTunnel {
 pub enum WireGuardKind {
     Imported,
     Hub { host_id: HostId },
+}
+
+#[uniffi::remote(Enum)]
+pub enum GatewayState {
+    Direct,
+    Through { host_id: HostId },
+    Down { host_id: HostId, error: String },
 }
 
 #[uniffi::remote(Enum)]

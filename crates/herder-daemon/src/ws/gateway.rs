@@ -1,0 +1,140 @@
+//! The daemon as the gateway of the clients on its own machine (`docs/remote-access.md`, The
+//! daemon is the brain).
+//!
+//! Where a daemon runs, it owns every outside connection of its machine: the apps and the TUI
+//! there open none of their own to another machine. A client asks for a connection to an
+//! address with [`RelayRoute::Gateway`] on a connection to this daemon over loopback, and the
+//! daemon opens it by its own routes: a TCP socket, a WireGuard config imported in the
+//! machine's profile (`wg://<tunnel>/<host:port>`), or herder's WireGuard on the hub it is
+//! linked to (`wg://hub/<ip:port>`), with its own enrollment there. Once it is open the daemon
+//! answers the upgrade and copies bytes between the two. The client's TLS to the far machine
+//! runs inside, pinned and with its own device key, so the daemon forwards ciphertext and
+//! grants nothing: the far machine authenticates and authorizes the device as on any route.
+//!
+//! Only an owner of this daemon, connecting from this machine, may use it, and only to an
+//! address of a machine in the machine's profile (as the apps and the TUI saved it, routes
+//! included), the socket under one of its tunnel or relay URLs, or this machine's hub. Every
+//! refusal is logged.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail};
+use herder_client_core::wireguard::Tunnels;
+use herder_protocol::{RelayError, RelayErrorCode, Role};
+use tokio::net::TcpStream;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, info};
+
+use super::conn::Upgrade;
+use super::tunnel::{Frames, Io, Pass};
+use super::{Backend, Shared};
+use crate::hub::Link;
+
+/// How long a dial gets, as a client gives a route before it gives up on it.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The tunnel id of the hub's own WireGuard in a `wg://` address, as clients write it.
+const HUB_TUNNEL: &str = "hub";
+
+/// Serves a client's request, from `device` at `peer`, for a connection to `target`.
+pub(super) async fn serve<B: Backend>(
+    upgrade: Upgrade,
+    target: String,
+    device: String,
+    pass: Pass,
+    peer: SocketAddr,
+    shared: Arc<Shared<B>>,
+    cancel: CancellationToken,
+) {
+    let refuse = |code: RelayErrorCode, message: String| RelayError { code, message };
+    let refusal = if !peer.ip().is_loopback() {
+        Some(refuse(
+            RelayErrorCode::Forbidden,
+            "only a client on this machine may connect through its herder".to_owned(),
+        ))
+    } else {
+        match shared.auth.paired(&device, &cancel) {
+            Ok(identity) if identity.role == Role::Owner => None,
+            Ok(_) => Some(refuse(
+                RelayErrorCode::Forbidden,
+                "only an owner of this machine may connect through its herder".to_owned(),
+            )),
+            Err(error) => Some(refuse(RelayErrorCode::Forbidden, error.message)),
+        }
+    };
+    drop(pass);
+    if let Some(refusal) = refusal {
+        info!(%peer, target, "refused a gateway stream: {}", refusal.message);
+        let _ = upgrade.refuse(refusal.code.status(), Some(&refusal)).await;
+        return;
+    }
+    let Some(tunnels) = shared.gateway.get() else {
+        let _ = upgrade.refuse(404, None).await;
+        return;
+    };
+    let link = shared.link.get().map(Arc::as_ref);
+    // Only the machines the device's profile has, and this machine's hub: no proxy to
+    // anywhere a client names.
+    let hub = link.and_then(Link::hub).map(|hub| hub.address);
+    if !tunnels.allows(&target) && hub.as_deref() != Some(target.as_str()) {
+        let refusal = refuse(
+            RelayErrorCode::UnknownHost,
+            format!("{target} is no address of a machine this device has"),
+        );
+        info!(%peer, target, "refused a gateway stream: {}", refusal.message);
+        let _ = upgrade.refuse(refusal.code.status(), Some(&refusal)).await;
+        return;
+    }
+    let dialling = tokio::time::timeout(DIAL_TIMEOUT, dial(&target, tunnels, link));
+    let dialled = tokio::select! {
+        () = cancel.cancelled() => return,
+        dialled = dialling => dialled,
+    }
+    .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer in {DIAL_TIMEOUT:?}")));
+    let mut far = match dialled {
+        Ok(far) => far,
+        Err(err) => {
+            debug!(%peer, target, "a gateway stream found no way: {err:#}");
+            let refusal = refuse(RelayErrorCode::Unreachable, format!("{target}: {err:#}"));
+            let _ = upgrade.refuse(refusal.code.status(), Some(&refusal)).await;
+            return;
+        }
+    };
+    let ws = match upgrade.accept(super::ws_config()).await {
+        Ok(ws) => ws,
+        Err(err) => return debug!(%peer, "gateway upgrade failed: {err:#}"),
+    };
+    let mut near = Frames::new(ws);
+    info!(%peer, target, "gateway stream opened");
+    let ended = tokio::select! {
+        () = cancel.cancelled() => "the device was revoked, or the daemon is shutting down".to_owned(),
+        copied = tokio::io::copy_bidirectional(&mut near, &mut far) => match copied {
+            Ok(_) => "closed".to_owned(),
+            Err(err) => err.to_string(),
+        },
+    };
+    debug!(%peer, target, "gateway stream ended: {ended}");
+}
+
+/// A connection to `target` by this machine's routes: its WireGuard `tunnels`, herder's
+/// WireGuard on the hub of `link`, or a socket.
+async fn dial(target: &str, tunnels: &Tunnels, link: Option<&Link>) -> Result<Box<dyn Io>> {
+    if let Some(rest) = target.strip_prefix("wg://") {
+        let (tunnel, inner) = rest
+            .split_once('/')
+            .with_context(|| format!("{target} is not wg://<tunnel>/<host:port>"))?;
+        if tunnel == HUB_TUNNEL {
+            let link = link.context("this machine is linked to no hub")?;
+            return Ok(Box::new(link.connect_hub_wireguard(inner).await?));
+        }
+        return Ok(Box::new(tunnels.connect(tunnel, inner).await?));
+    }
+    if target.contains("://") {
+        bail!("{target} is no address this machine's herder opens a connection to");
+    }
+    let tcp = TcpStream::connect(target).await.context("connecting")?;
+    tcp.set_nodelay(true)?;
+    Ok(Box::new(tcp))
+}

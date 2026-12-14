@@ -66,7 +66,10 @@ pub enum Msg {
     /// Something to tell the user on the status line, such as a refused command.
     Notice(String),
     /// This device's WireGuard configs, as [`Effect::WireGuardTunnels`] asked.
-    WireGuardTunnels(Result<Vec<herder_client_core::WireGuardTunnel>, String>),
+    WireGuardTunnels(
+        Result<Vec<herder_client_core::WireGuardTunnel>, String>,
+        herder_client_core::GatewayState,
+    ),
     /// The machine this terminal signs in to gave the login's code, for an app to approve.
     LoginCode(String),
     /// Signing in to a machine ended: the machine, or why it failed.
@@ -636,8 +639,8 @@ impl App {
                 self.notice = Some(text);
                 Vec::new()
             }
-            Msg::WireGuardTunnels(tunnels) => {
-                self.remote_access_tunnels(tunnels);
+            Msg::WireGuardTunnels(tunnels, gateway) => {
+                self.remote_access_tunnels(tunnels, gateway);
                 Vec::new()
             }
             Msg::LoginCode(code) => {

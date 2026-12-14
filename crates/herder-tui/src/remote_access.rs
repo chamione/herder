@@ -10,7 +10,7 @@
 //! tunnel's hostname. `r` asks again. Routes are ranked, pinned and disabled per machine
 //! with `o` in the fleet.
 
-use herder_client_core::{ConnectionState, WireGuardKind, WireGuardTunnel};
+use herder_client_core::{ConnectionState, GatewayState, WireGuardKind, WireGuardTunnel};
 use herder_protocol::{
     CloudflareSettings, CommandBody, CommandResult, DEFAULT_WIREGUARD_PORT, HostId,
     RemoteAccess as Offer, RemoteAccessSettings, Role, SecretRef, SecretValue, WireGuardSettings,
@@ -40,6 +40,9 @@ pub struct RemoteAccess {
     pub offer: Load<Offer>,
     /// The WireGuard configs on this device.
     pub tunnels: Load<Vec<WireGuardTunnel>>,
+    /// How this device's connections leave it: through the herder that runs on it, which then
+    /// holds the configs for the TUI and itself, or the TUI's own.
+    pub gateway: GatewayState,
     /// The imported config selected, by its index among the imported ones.
     pub at: usize,
     /// A value being typed.
@@ -263,6 +266,7 @@ impl App {
             owner: machine.role.is_none_or(|role| role == Role::Owner),
             offer,
             tunnels: Load::Asking,
+            gateway: GatewayState::Direct,
             at: 0,
             prompt: None,
             sending: false,
@@ -449,12 +453,17 @@ impl App {
     }
 
     /// Takes this device's WireGuard configs, as they are now.
-    pub(crate) fn remote_access_tunnels(&mut self, tunnels: Result<Vec<WireGuardTunnel>, String>) {
+    pub(crate) fn remote_access_tunnels(
+        &mut self,
+        tunnels: Result<Vec<WireGuardTunnel>, String>,
+        gateway: GatewayState,
+    ) {
         if let Some(screen) = self
             .machine_panel
             .as_mut()
             .and_then(|panel| panel.remote.as_mut())
         {
+            screen.gateway = gateway;
             screen.tunnels = match tunnels {
                 Ok(tunnels) => Load::Loaded(tunnels),
                 Err(why) => Load::Failed(why),

@@ -102,6 +102,9 @@ struct RemoteOptions: Equatable {
     var tunnel: Status?
     /// The WireGuard configs on this device.
     var tunnels: [Tunnel] = []
+    /// How this device's connections leave it: through the herder that runs on this Mac,
+    /// which then holds the configs for the app and itself, or the app's own.
+    var gateway: GatewayState = .direct
 
     init(hub: HostId? = nil, owner: Bool = false, tunnels: [Tunnel] = []) {
         self.hub = hub
@@ -273,6 +276,10 @@ extension Fleet {
         try client.setRoute(hostId: hostId, address: address, choice: choice)
         update(client.machines())
     }
+
+    /// How connections to other machines leave this device: through this Mac's herder where
+    /// it runs, else directly.
+    var gateway: GatewayState { client.gateway() }
 
     /// The WireGuard configs on this device; none when they cannot be read.
     func wireGuardTunnels() -> [RemoteOptions.Tunnel] {

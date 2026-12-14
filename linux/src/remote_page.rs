@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use herder_client_core::{ConnectionState, Machine, RouteChoice};
+use herder_client_core::{ConnectionState, GatewayState, Machine, RouteChoice};
 use herder_protocol::{
     CloudflareSettings, CommandBody, CommandResult, HostId, Role, SecretRef, SecretValue,
     Timestamp, WireGuardSettings,
@@ -70,6 +70,7 @@ impl Reader {
             tunnels: ops
                 .map(|ops| ops.wireguard_tunnels().iter().map(Tunnel::of).collect())
                 .unwrap_or_default(),
+            gateway: ops.map(|ops| ops.gateway()).unwrap_or_default(),
             ..Options::default()
         };
         match said {
@@ -988,6 +989,25 @@ impl RemotePage {
     fn own_vpn(&self, reach: &Reach) -> Vec<gtk::Widget> {
         let imported = reach.options.imported();
         let mut facts: Vec<gtk::Widget> = Vec::new();
+        match reach.options.gateway {
+            GatewayState::Through { .. } => facts.push(
+                label(
+                    "This computer’s herder uses these configs, for the app and for itself.",
+                    &["dim-label"],
+                )
+                .upcast(),
+            ),
+            GatewayState::Down { .. } => facts.push(
+                design::callout(
+                    Tone::Warning,
+                    "This computer’s herder isn’t answering",
+                    "The app connects directly until it’s back.",
+                    &[],
+                )
+                .upcast(),
+            ),
+            GatewayState::Direct => {}
+        }
         for tunnel in &imported {
             facts.push(self.tunnel_row(reach, tunnel).upcast());
         }

@@ -8,6 +8,7 @@
 mod approvals;
 mod commands;
 mod conn;
+mod gateway;
 #[cfg(test)]
 mod tests;
 mod tls;
@@ -245,6 +246,9 @@ struct Shared<B> {
     relay_tokens: OnceLock<RelayTokens>,
     /// The browsers signing in on the hub's web hostname, on a hub that serves one.
     browsers: OnceLock<Arc<BrowserLogins>>,
+    /// The machine's WireGuard tunnels, through which it is the gateway of the clients on it;
+    /// a hub has none.
+    gateway: OnceLock<Arc<herder_client_core::wireguard::Tunnels>>,
 }
 
 /// A device's token for the hub's Cloudflare relay lasting the time given, while the relay is
@@ -1145,6 +1149,7 @@ impl<B: Backend> Server<B> {
                 bots: OnceLock::new(),
                 relay_tokens: OnceLock::new(),
                 browsers: OnceLock::new(),
+                gateway: OnceLock::new(),
                 providers: OnceLock::new(),
                 approvals: Approvals::new(APPROVAL_TTL),
                 gates: tunnel::Gates::new(),
@@ -1225,6 +1230,18 @@ impl<B: Backend> Server<B> {
             .link
             .set(link)
             .map_err(|_| anyhow::anyhow!("the hub is linked already"))
+    }
+
+    /// Is the gateway of the clients on this machine, through its WireGuard `tunnels` and the
+    /// hub it is linked to ([`gateway`]); once per server.
+    pub fn serve_gateway(
+        &self,
+        tunnels: Arc<herder_client_core::wireguard::Tunnels>,
+    ) -> anyhow::Result<()> {
+        self.shared
+            .gateway
+            .set(tunnels)
+            .map_err(|_| anyhow::anyhow!("the server is a gateway already"))
     }
 
     /// Takes `listen` for the addresses clients reach the server on; [`Server::run`] does it

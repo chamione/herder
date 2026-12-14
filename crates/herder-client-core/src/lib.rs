@@ -55,6 +55,21 @@
 //! keeps it from reading. A command and a subscription probe the connection they are sent
 //! on, so a dead one is found 5 s after the user asks something of it.
 //!
+//! # Gateway
+//!
+//! On a device that runs a herder daemon of the user's (a Mac with herder's background
+//! service, a Linux box with `herder service install`), that daemon owns every outside
+//! connection, and the client opens none of its own to another machine: each socket a race
+//! would open, to any address and through any route, the client asks the daemon for instead,
+//! over loopback, and the daemon opens it by its own routes, the WireGuard configs imported in
+//! the profile and herder's WireGuard on the hub among them. The client's TLS to the machine
+//! runs inside, end to end, so the daemon carries ciphertext only. The races, the route kinds
+//! and [`Machine::address`] are as before. The client finds the daemon by the note it writes in
+//! the profile they share, `gateway.json`: which of the client's machines it is, and its port
+//! at loopback. While it does not answer,
+//! the client connects directly, as where none runs (an iPhone, a Mac with only the app), and
+//! [`Client::gateway`] says so.
+//!
 //! # Flaky networks
 //!
 //! A lost connection is ridden out. For 5 s the machine still reads `Connected`, with its
@@ -178,6 +193,7 @@ mod diagnostics;
 mod discover;
 mod fork;
 mod front_door;
+mod gateway;
 mod link;
 mod offline;
 mod profile;
@@ -187,7 +203,7 @@ mod skills;
 mod supervisor;
 mod terminal;
 mod tunnel;
-mod wireguard;
+pub mod wireguard;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -216,6 +232,7 @@ pub use catalog::{
 };
 pub use demo::{Demo, DemoAnswer, DemoMachine};
 pub use diagnostics::{Diagnostics, set_diagnostics};
+pub use gateway::GatewayState;
 pub use link::{FleetLink, FleetMachine, FleetPerson, LoginUri, OwnUri};
 use profile::SavedMachine;
 pub use sign_in::PendingSignIn;
@@ -226,7 +243,7 @@ pub use wireguard::{WireGuardKind, WireGuardTunnel};
 /// The version of this crate's public API, `API.md`. It goes up by one with every change
 /// that can break a client: anything removed, renamed or changed in what is listed there.
 /// Additions keep it.
-pub const CLIENT_API_VERSION: u32 = 32;
+pub const CLIENT_API_VERSION: u32 = 33;
 
 /// An account to add with [`Client::add_account`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -643,6 +660,9 @@ impl Client {
             })
             .collect::<Result<_, _>>()?;
         *machines.lock().unwrap_or_else(PoisonError::into_inner) = started;
+        tunnels
+            .gateway
+            .serve(Arc::downgrade(&machines), Arc::clone(&changed));
         let library = Arc::default();
         tokio::spawn(skills::run(
             Arc::clone(&library),
@@ -1175,7 +1195,10 @@ impl Client {
         let mut tunnels: Vec<WireGuardTunnel> = wireguard::load(&self.inner.config_dir)?
             .iter()
             .map(|tunnel| {
-                let up = self.inner.tunnels.is_up(&tunnel.id);
+                // On a device whose herder daemon carries its connections, the tunnel is up
+                // there while one of them runs through it.
+                let up = self.inner.tunnels.is_up(&tunnel.id)
+                    || self.inner.tunnels.gateway.carries(&tunnel.id);
                 wireguard::view(tunnel, up)
             })
             .collect();
@@ -1322,6 +1345,14 @@ impl Client {
         for machine in self.lock().iter() {
             machine.wake();
         }
+    }
+
+    /// How connections to other machines leave this device: through the herder daemon that
+    /// runs on it, which then owns every route, VPN and tunnel, or each on its own where none
+    /// runs, as on an iPhone, or while that daemon does not answer. See the crate docs,
+    /// Gateway. [`Client::changes`] tells when it changes.
+    pub fn gateway(&self) -> GatewayState {
+        self.inner.tunnels.gateway.state()
     }
 
     /// Notifications that [`Client::machines`] changed: a machine was paired, a connection

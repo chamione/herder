@@ -405,6 +405,8 @@ pub(super) async fn serve(
             accept(upgrade, shared, device, pass, &stream_id, peer, cancel).await
         }
         RelayRoute::Proxy => proxy(upgrade, shared, device, pass, peer, cancel).await,
+        // A hub is no machine's gateway: its clients' apps reach other machines on their own.
+        RelayRoute::Gateway(_) => upgrade.refuse(404, None).await,
     };
     if let Err(err) = result {
         info!(%peer, "relay connection failed: {err:#}");

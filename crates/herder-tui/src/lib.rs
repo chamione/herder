@@ -262,7 +262,7 @@ async fn run_in(config_dir: PathBuf) -> Result<()> {
                     }
                     Effect::WireGuardTunnels => {
                         let tunnels = client.wireguard_tunnels().map_err(|err| err.to_string());
-                        let _ = tx.send(Msg::WireGuardTunnels(tunnels));
+                        let _ = tx.send(Msg::WireGuardTunnels(tunnels, client.gateway()));
                     }
                     Effect::ImportWireGuard { path } => {
                         import_wireguard(&client, path, tx.clone());
@@ -272,7 +272,7 @@ async fn run_in(config_dir: PathBuf) -> Result<()> {
                             let _ = tx.send(Msg::Notice(format!("removing the config: {err}")));
                         }
                         let tunnels = client.wireguard_tunnels().map_err(|err| err.to_string());
-                        let _ = tx.send(Msg::WireGuardTunnels(tunnels));
+                        let _ = tx.send(Msg::WireGuardTunnels(tunnels, client.gateway()));
                     }
                     Effect::FrontDoorSignIn { host_id, address } => {
                         front_door_sign_in(&client, host_id, address, tx.clone());
@@ -620,7 +620,7 @@ fn import_wireguard(client: &Client, path: String, tx: mpsc::UnboundedSender<Msg
         };
         let _ = tx.send(Msg::Notice(notice));
         let tunnels = client.wireguard_tunnels().map_err(|err| err.to_string());
-        let _ = tx.send(Msg::WireGuardTunnels(tunnels));
+        let _ = tx.send(Msg::WireGuardTunnels(tunnels, client.gateway()));
     });
 }
 

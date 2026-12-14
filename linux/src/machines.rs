@@ -16,7 +16,8 @@ use std::str::FromStr;
 use adw::prelude::*;
 use gtk::glib;
 use herder_client_core::{
-    ConnectionState, FleetLink, FleetMachine, LoginUri, Machine, RouteChoice, WireGuardTunnel,
+    ConnectionState, FleetLink, FleetMachine, GatewayState, LoginUri, Machine, RouteChoice,
+    WireGuardTunnel,
 };
 use herder_protocol::{Account, AccountId, HostId, Provider, Role, SessionStatus};
 
@@ -70,6 +71,11 @@ pub trait MachineOps {
     ) -> Result<(), String>;
     /// The WireGuard configs herder's connections may run through: imported, then the hubs'.
     fn wireguard_tunnels(&self) -> Vec<WireGuardTunnel>;
+    /// How connections to other machines leave this device: through the herder that runs on
+    /// it, else directly.
+    fn gateway(&self) -> GatewayState {
+        GatewayState::Direct
+    }
     /// Imports a WireGuard config's text as `name`.
     fn import_wireguard(&self, name: String, config: String) -> Result<(), String>;
     fn remove_wireguard(&self, id: String) -> Result<(), String>;

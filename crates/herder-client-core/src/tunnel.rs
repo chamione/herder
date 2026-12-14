@@ -22,7 +22,6 @@ use anyhow::{Context as _, anyhow};
 use futures_util::{Sink, Stream};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -91,17 +90,19 @@ pub(crate) fn header(name: &str, value: &str) -> Result<(String, String), String
 }
 
 /// Opens the tunnel at `url`, a saved `wss://` or `ws://` address, sending `headers` on its
-/// upgrade: the frames to run the daemon connection in.
-pub(crate) async fn open(url: &str, headers: &Sent) -> anyhow::Result<Frames> {
+/// upgrade, its socket opened as `via` opens one: the frames to run the daemon connection in.
+pub(crate) async fn open(
+    url: &str,
+    headers: &Sent,
+    via: &crate::relay::Via,
+) -> anyhow::Result<Frames> {
     let parsed = url::Url::parse(url).context("the tunnel URL")?;
     let host = parsed.host_str().context("the tunnel URL names no host")?;
     let port = parsed
         .port_or_known_default()
         .context("the tunnel URL names no port")?;
-    let tcp = TcpStream::connect((host.trim_matches(['[', ']']), port))
-        .await
-        .context("connecting")?;
-    tcp.set_nodelay(true)?;
+    // An IPv6 host keeps its brackets, as `host:port` wants them.
+    let tcp = via.tcp(&format!("{host}:{port}")).await?;
     let io: Box<dyn Io> = if parsed.scheme() == "wss" {
         let config = WEB_PKI.as_ref().map_err(|err| anyhow!("TLS: {err}"))?;
         let name = ServerName::try_from(host.trim_matches(['[', ']']).to_owned())

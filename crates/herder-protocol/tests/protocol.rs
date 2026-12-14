@@ -4675,6 +4675,7 @@ fn relay_error_fixtures() -> Vec<RelayError> {
         RelayErrorCode::HostOffline,
         RelayErrorCode::Busy,
         RelayErrorCode::Internal,
+        RelayErrorCode::Unreachable,
     ]
     .into_iter()
     .map(|code| RelayError {
@@ -4715,6 +4716,14 @@ fn a_relay_route_is_named_by_its_path() {
             "/machines/a%2Fb%20c%25",
         ),
         (RelayRoute::Stream("ü".into()), "/streams/%C3%BC"),
+        (
+            RelayRoute::Gateway("wg://home/192.168.1.5:7447".into()),
+            "/gateway/wg%3A%2F%2Fhome%2F192.168.1.5%3A7447",
+        ),
+        (
+            RelayRoute::Gateway("[fd00::5]:7447".into()),
+            "/gateway/%5Bfd00%3A%3A5%5D%3A7447",
+        ),
     ];
     for (route, path) in routes {
         assert_eq!(route.path(), path);
@@ -4732,6 +4741,7 @@ fn a_relay_route_is_named_by_its_path() {
         "/streams/",
         "/proxy/",
         "/proxyx",
+        "/gateway/",
         "/other",
     ] {
         assert_eq!(RelayRoute::parse(other), None, "{other}");

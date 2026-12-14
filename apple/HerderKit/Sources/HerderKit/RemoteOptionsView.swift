@@ -162,6 +162,19 @@ struct OwnVpnFacts: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.p12) {
+            switch options.gateway {
+            case .through:
+                Text("This Mac’s herder uses these configs, for the app and for itself.")
+                    .font(Theme.meta).foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("remote-access-gateway")
+            case .down:
+                Callout(.warning, title: "This Mac’s herder isn’t answering",
+                        message: "The app connects directly until it’s back.")
+                    .accessibilityIdentifier("remote-access-gateway")
+            case .direct:
+                EmptyView()
+            }
             if !options.imported.isEmpty {
                 // Flat in the open row: a box here would be a card inside the group's card.
                 VStack(spacing: 0) {
