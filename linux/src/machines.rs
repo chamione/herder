@@ -37,7 +37,7 @@ pub trait MachineOps {
         &self,
         machine: FleetMachine,
         shown: Box<dyn Fn(String)>,
-        done: Box<dyn FnOnce(Result<String, String>)>,
+        done: Box<dyn FnOnce(Result<String, Failed>)>,
     );
     /// The `herder://fleet` link of every machine this device has, for another device of yours
     /// (`Client::share`); `done` gets it, or why there is none.
@@ -404,11 +404,21 @@ impl Machines {
             let enable = enable.clone();
             entry.connect_changed(move |_| enable());
         }
+        // The machines Try Again signs in to: those the last try left.
+        let left: Rc<RefCell<Vec<FleetMachine>>> = Rc::default();
+        for entry in [&link, &address, &fingerprint] {
+            let left = Rc::clone(&left);
+            entry.connect_changed(move |_| left.borrow_mut().clear());
+        }
         let page = self.clone();
         dialog.connect_response(Some("sign-in"), move |dialog, _| {
             // The dialog stays to show the code: a response closes it unless stopped.
             dialog.set_can_close(false);
-            let machines = match targets(&link.text(), &address.text(), &fingerprint.text()) {
+            let again = std::mem::take(&mut *left.borrow_mut());
+            let machines = match (!again.is_empty())
+                .then_some(Ok(again))
+                .unwrap_or_else(|| targets(&link.text(), &address.text(), &fingerprint.text()))
+            {
                 Ok(machines) => machines,
                 Err(err) => {
                     show(&message, &err, true);
@@ -418,7 +428,12 @@ impl Machines {
             };
             dialog.set_response_enabled("sign-in", false);
             show(&message, "Connecting…", false);
-            page.sign_in(&ops, dialog, &message, machines);
+            let tries = Tries {
+                total: machines.len(),
+                failed: Vec::new(),
+                left: Rc::clone(&left),
+            };
+            page.sign_in(&ops, dialog, &message, machines, tries);
         });
         let closing = dialog.clone();
         dialog.connect_response(Some("close"), move |_, _| {
@@ -428,16 +443,28 @@ impl Machines {
         dialog.present(Some(parent));
     }
 
-    /// Signs in to each of `machines` in turn, then lets the dialog close.
+    /// Signs in to each of `machines` in turn, past one that fails, then lets the dialog
+    /// close: Done once all are on this device, else what is left in one line, and Try Again,
+    /// which tries those.
     fn sign_in(
         &self,
         ops: &Rc<dyn MachineOps>,
         dialog: &adw::AlertDialog,
         message: &gtk::Label,
         mut machines: Vec<FleetMachine>,
+        mut tries: Tries,
     ) {
         if machines.is_empty() {
             dialog.set_can_close(true);
+            match left_line(&tries.failed, tries.total) {
+                None => dialog.set_response_label("close", "Done"),
+                Some(line) => {
+                    show(message, &line, true);
+                    *tries.left.borrow_mut() = tries.failed.into_iter().map(|(m, _)| m).collect();
+                    dialog.set_response_label("sign-in", "Try Again");
+                    dialog.set_response_enabled("sign-in", true);
+                }
+            }
             return;
         }
         let machine = machines.remove(0);
@@ -465,25 +492,147 @@ impl Machines {
             let ops = Rc::clone(ops);
             let dialog = dialog.clone();
             let message = message.clone();
-            Box::new(move |result: Result<String, String>| match result {
-                Ok(name) => {
-                    show(&message, &format!("Signed in to {name}."), false);
-                    if machines.is_empty() {
-                        dialog.set_can_close(true);
-                        dialog.set_response_label("close", "Done");
-                    } else {
-                        page.sign_in(&ops, &dialog, &message, machines);
-                    }
+            let tried = machine.clone();
+            Box::new(move |result: Result<String, Failed>| {
+                match result {
+                    Ok(name) => show(&message, &format!("Signed in to {name}."), false),
+                    Err(failed) => tries.failed.push((tried, failed)),
                 }
-                Err(err) => {
-                    show(&message, &err, true);
-                    dialog.set_can_close(true);
-                    dialog.set_response_enabled("sign-in", true);
-                }
+                page.sign_in(&ops, &dialog, &message, machines, tries);
             })
         };
         ops.log_in(machine, shown, done);
     }
+}
+
+/// Where signing in to a link's machines stands.
+struct Tries {
+    /// How many machines this try signs in to.
+    total: usize,
+    /// Those that failed so far, and why.
+    failed: Vec<(FleetMachine, Failed)>,
+    /// Where the machines Try Again signs in to go.
+    left: Rc<RefCell<Vec<FleetMachine>>>,
+}
+
+/// Why signing in to a machine failed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Failed {
+    /// No address of it answered.
+    Unreachable,
+    /// Anything else, in words.
+    Other(String),
+}
+
+/// How far an address reaches, which says why a machine there can't be reached.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reach {
+    /// Tailscale's 100.64.0.0/10, fd7a:115c:a1e0::/48 or `*.ts.net`.
+    Tailscale,
+    /// A private range, or a name only a local network resolves.
+    Home,
+    Anywhere,
+}
+
+/// How far `machine`'s first address but a route through a hub reaches: the one shown.
+fn reach(machine: &FleetMachine) -> Reach {
+    let Some(host) = machine
+        .hosts
+        .iter()
+        .find(|host| !host.starts_with("hub://"))
+        .or(machine.hosts.first())
+    else {
+        return Reach::Anywhere;
+    };
+    let host = host
+        .split_once("://")
+        .map_or(host.as_str(), |(_, rest)| rest);
+    let host = host.split('/').next().unwrap_or_default();
+    let host = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => host.rsplit_once(':').map_or(host, |(name, _)| name),
+    }
+    .to_lowercase();
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            if a == 100 && (64..128).contains(&b) {
+                Reach::Tailscale
+            } else if ip.is_private() || ip.is_loopback() || ip.is_link_local() {
+                Reach::Home
+            } else {
+                Reach::Anywhere
+            }
+        }
+        Ok(std::net::IpAddr::V6(ip)) => {
+            let first = ip.segments()[0];
+            if ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0] {
+                Reach::Tailscale
+            } else if ip.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80 {
+                Reach::Home
+            } else {
+                Reach::Anywhere
+            }
+        }
+        Err(_) if host.ends_with(".ts.net") => Reach::Tailscale,
+        Err(_)
+            if !host.contains('.')
+                || [".local", ".lan", ".home", ".internal", ".home.arpa"]
+                    .iter()
+                    .any(|end| host.ends_with(end)) =>
+        {
+            Reach::Home
+        }
+        Err(_) => Reach::Anywhere,
+    }
+}
+
+/// What is left once each of `total` machines was tried, in one line; `None` when none
+/// failed. When none answered, one line says why for all of them; else each that failed says
+/// why, by the address it was tried at.
+fn left_line(failed: &[(FleetMachine, Failed)], total: usize) -> Option<String> {
+    if failed.is_empty() {
+        return None;
+    }
+    if failed.len() == total && failed.iter().all(|(_, why)| *why == Failed::Unreachable) {
+        let what = if failed.iter().any(|(m, _)| m.pass.is_some()) {
+            "your hub or machines"
+        } else if total == 1 {
+            "your machine"
+        } else {
+            "your machines"
+        };
+        let they = if total == 1 { "it’s" } else { "they’re" };
+        return Some(format!(
+            "This computer can’t reach {what}. Join the Wi-Fi {they} on, or turn on Tailscale."
+        ));
+    }
+    let lines: Vec<String> = failed
+        .iter()
+        .map(|(machine, why)| {
+            let name = machine
+                .name
+                .clone()
+                .filter(|name| !name.is_empty())
+                .or_else(|| machine.hosts.first().cloned())
+                .unwrap_or_default();
+            match why {
+                Failed::Other(why) => format!("{name}: {why}"),
+                Failed::Unreachable => match reach(machine) {
+                    Reach::Tailscale => {
+                        format!("Can’t reach {name}: Tailscale may be off on this computer.")
+                    }
+                    Reach::Home => format!(
+                        "Can’t reach {name}: it’s on your home network. Join its Wi-Fi, or turn on Tailscale."
+                    ),
+                    Reach::Anywhere => {
+                        format!("Can’t reach {name}: this computer may be on another network.")
+                    }
+                },
+            }
+        })
+        .collect();
+    Some(lines.join("\n"))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -504,11 +653,25 @@ fn show(message: &gtk::Label, text: &str, error: bool) {
 }
 
 /// The machines to sign in to: a fleet link's, a login link's, else the one at `address`.
+/// A fleet link's machines come once each, by certificate or host id, the hub first.
 pub fn targets(link: &str, address: &str, fingerprint: &str) -> Result<Vec<FleetMachine>, String> {
     let link = link.trim();
     if !link.is_empty() {
         if let Ok(fleet) = FleetLink::from_str(link) {
-            return Ok(fleet.machines);
+            let mut seen = std::collections::HashSet::new();
+            let (hubs, rest): (Vec<_>, Vec<_>) = fleet
+                .machines
+                .into_iter()
+                .filter(|machine| {
+                    let fresh = seen.insert(machine.fingerprint.clone());
+                    fresh
+                        && machine
+                            .host_id
+                            .as_ref()
+                            .is_none_or(|id| seen.insert(format!("host:{id}")))
+                })
+                .partition(|machine| machine.pass.is_some());
+            return Ok(hubs.into_iter().chain(rest).collect());
         }
         return LoginUri::from_str(link)
             .map(|login| vec![FleetMachine::at(login.hosts, login.fingerprint)])
@@ -632,5 +795,85 @@ mod tests {
         assert!(targets("", "box.lan:7447", "abc").is_err());
         assert!(targets("", "", "").is_err());
         assert!(targets("not a link", "", "").is_err());
+    }
+
+    fn machine(name: &str, host: &str, fingerprint: &str) -> FleetMachine {
+        FleetMachine {
+            name: Some(name.to_owned()),
+            ..FleetMachine::at(vec![host.to_owned()], fingerprint.repeat(64))
+        }
+    }
+
+    /// A fleet link lists each machine once, the hub first, however the sharer listed them.
+    #[test]
+    fn a_fleet_link_signs_in_to_each_machine_once_the_hub_first() {
+        let draugelis = machine("draugelis", "192.168.1.147:7447", "a");
+        let mut hub = machine("hub", "172.20.40.200:7447", "b");
+        hub.pass = Some(herder_protocol::SignInPass {
+            wireguard: None,
+            relay: Some(herder_protocol::RelayGrant {
+                url: "https://relay.example.workers.dev".to_owned(),
+                token: "t".to_owned(),
+                expires_at: "2096-10-02T07:06:40Z".parse().expect("a time"),
+            }),
+        });
+        let mut behind = machine("behind", "10.0.0.2:7447", "c");
+        behind.host_id = Some(HostId::new("h-behind"));
+        let mut again = machine("behind", "10.0.0.3:7447", "d");
+        again.host_id = Some(HostId::new("h-behind"));
+        let link = FleetLink {
+            person: herder_client_core::FleetPerson {
+                name: "Robin".to_owned(),
+                passkeys: vec!["cHJvYmU".to_owned()],
+            },
+            machines: vec![draugelis.clone(), hub.clone(), draugelis, behind, again],
+        };
+        let names: Vec<_> = targets(&link.to_string(), "", "")
+            .expect("a link")
+            .into_iter()
+            .filter_map(|machine| machine.name)
+            .collect();
+        assert_eq!(names, ["hub", "draugelis", "behind"]);
+    }
+
+    /// Why a machine can't be reached goes by the address tried; when none answered, one line
+    /// says so for all.
+    #[test]
+    fn says_why_by_the_address_and_once_when_none_answered() {
+        let tailnet = machine("box", "100.124.135.114:7447", "a");
+        let home = machine("draugelis", "192.168.1.147:7447", "b");
+        let public = machine("vps", "203.0.113.5:7447", "c");
+        let unreachable = |m: &FleetMachine| (m.clone(), Failed::Unreachable);
+        assert_eq!(left_line(&[], 2), None);
+        assert_eq!(
+            left_line(&[unreachable(&tailnet), unreachable(&home)], 2).as_deref(),
+            Some(
+                "This computer can’t reach your machines. Join the Wi-Fi they’re on, or turn on Tailscale."
+            )
+        );
+        assert_eq!(
+            left_line(
+                &[
+                    unreachable(&tailnet),
+                    unreachable(&home),
+                    unreachable(&public)
+                ],
+                4
+            )
+            .as_deref(),
+            Some(
+                "Can’t reach box: Tailscale may be off on this computer.\n\
+                 Can’t reach draugelis: it’s on your home network. Join its Wi-Fi, or turn on Tailscale.\n\
+                 Can’t reach vps: this computer may be on another network."
+            )
+        );
+        assert_eq!(
+            reach(&machine("x", "[fd7a:115c:a1e0::1]:7447", "a")),
+            Reach::Tailscale
+        );
+        assert_eq!(reach(&machine("x", "devbox.local:7447", "a")), Reach::Home);
+        let mut routed = machine("x", "hub://h-hub", "a");
+        routed.hosts.push("172.20.10.89:7447".to_owned());
+        assert_eq!(reach(&routed), Reach::Home);
     }
 }

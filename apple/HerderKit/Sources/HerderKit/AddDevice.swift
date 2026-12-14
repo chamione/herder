@@ -47,12 +47,13 @@ func pairLink(in text: String) -> PairLink? {
         .first
 }
 
-/// Signing this device in to the machines another device of yours shares. Each machine is
-/// reached first, before any Face ID, so one that cannot be reached says why while the rest
-/// sign in. Then one button signs in to every machine reached, one after the other, each with
-/// your passkey: Face ID asks once per machine, as each asks its own challenge. A machine this
-/// device has already is shown as added and left alone. Closing Face ID stops, leaving the rest
-/// to sign in again.
+/// Signing this device in to the machines another device of yours shares, a row per machine,
+/// the hub first. Each machine is reached first, before any Face ID, so one that cannot be
+/// reached says why while the rest sign in; when none can, one line says so for all. Then one
+/// button signs in to every machine reached, one after the other, each with your passkey: Face
+/// ID asks once per machine, as each asks its own challenge. A machine this device has already
+/// is shown as added and left alone. Closing Face ID stops, leaving the rest to sign in again.
+/// One Try Again tries every machine that needs you again.
 @MainActor @Observable
 final class FleetJoin {
     enum State: Equatable {
@@ -127,19 +128,42 @@ final class FleetJoin {
     private let reach: Check
     private let signer: SignIn
 
-    /// `known` names a machine this device has already, by its fingerprint. Every other
-    /// machine starts out being reached (`check()`).
-    init(_ link: FleetLink, known: (String) -> String?, check: @escaping Check, signIn: @escaping SignIn) {
+    /// `known` names a machine this device has already, by its fingerprint. `here` are the
+    /// names this device answers to (`MachineRow.localNames`): a machine of the link by one of
+    /// them that this device does not have is this device's old self, from before it was reset,
+    /// and is left out. Every other machine starts out being reached (`check()`).
+    init(_ link: FleetLink, known: (String) -> String?, here: Set<String> = [], check: @escaping Check,
+         signIn: @escaping SignIn) {
         person = link.person
-        rows = link.machines.map { Row(machine: $0, state: known($0.fingerprint).map(State.added) ?? .checking) }
+        rows = FleetJoin.machines(link.machines, known: known, here: here)
+            .map { Row(machine: $0, state: known($0.fingerprint).map(State.added) ?? .checking) }
         reach = check
         signer = signIn
     }
 
+    /// The machines of a link to show, a row each, the hub first: one listed again, by its host
+    /// id or certificate, is left out, as is this device's old self.
+    nonisolated static func machines(_ machines: [FleetMachine], known: (String) -> String?,
+                                     here: Set<String>) -> [FleetMachine] {
+        var seen: Set<String> = []
+        let kept = machines.filter { machine in
+            let fresh = seen.insert(machine.fingerprint).inserted
+                && machine.hostId.map { seen.insert("host:\($0)").inserted } ?? true
+            let oldSelf = known(machine.fingerprint) == nil
+                && machine.name.map { here.contains($0.lowercased()) } == true
+            return fresh && !oldSelf
+        }
+        return kept.filter { $0.pass != nil } + kept.filter { $0.pass == nil }
+    }
+
     /// Reaches every machine still to reach, all at once.
     func check() async {
+        await check(rows.indices.filter { rows[$0].state == .checking })
+    }
+
+    private func check(_ indices: [Int]) async {
         await withTaskGroup(of: Void.self) { group in
-            for index in rows.indices where rows[index].state == .checking {
+            for index in indices {
                 group.addTask { await self.check(at: index) }
             }
         }
@@ -175,14 +199,26 @@ final class FleetJoin {
         }
     }
 
-    /// Tries one machine that needs you again: reaches it, then, once signing in has started,
-    /// signs in to it.
-    func retry(_ id: Row.ID) async {
-        guard !running, let index = rows.firstIndex(where: { $0.id == id }), rows[index].state.needsYou else { return }
+    /// The machines Try Again tries: those that need you, but for one only its owners can fix.
+    private var retryable: [Int] {
+        rows.indices.filter { rows[$0].state.needsYou && !rows[$0].state.waitsOnSomeoneElse }
+    }
+
+    /// Whether Try Again has something to try.
+    var canRetry: Bool { !running && !retryable.isEmpty }
+
+    /// Try Again: reaches every machine that needs you again, all at once, then, once signing
+    /// in has started, signs in to those that answer.
+    func retry() async {
+        let again = retryable
+        guard !running, !again.isEmpty else { return }
         running = true
         defer { running = false }
-        await check(at: index)
-        if started, rows[index].state == .ready { _ = await signIn(at: index) }
+        await check(again)
+        guard started else { return }
+        for index in again where rows[index].state == .ready {
+            guard await signIn(at: index) else { return }
+        }
     }
 
     /// False when Face ID was closed, which stops signing in.
@@ -234,6 +270,21 @@ final class FleetJoin {
     /// The machines that need you, by name.
     var left: [String] { rows.filter(\.state.needsYou).map(\.name) }
 
+    /// Whether no machine answered: every one this device does not have yet was tried, and
+    /// could not be reached. One line then says why for all of them (`unreachable(device:)`).
+    var noneAnswered: Bool {
+        let tried = rows.filter { if case .added = $0.state { false } else { true } }
+        return !tried.isEmpty && tried.allSatisfy { $0.state == .unreachable }
+    }
+
+    /// The one line over the list when no machine answered, else nil.
+    func unreachable(device: String) -> String? {
+        guard noneAnswered else { return nil }
+        let what = rows.contains { $0.machine.pass != nil } ? "your hub or machines" : rows.count == 1 ? "your machine" : "your machines"
+        let they = rows.count == 1 ? "it’s" : "they’re"
+        return "This \(device) can’t reach \(what). Join the Wi-Fi \(they) on, or turn on Tailscale."
+    }
+
     /// Where the sheet stands, for `FlowProgress`: Sign in (1) while signing in is to do, past
     /// Done (3) once nothing is left.
     var step: Int { pending == 0 ? 3 : 1 }
@@ -261,8 +312,8 @@ final class FleetJoin {
 
     /// The footer's one line: what Face ID asks, or what is left to do.
     func hint(biometry: String) -> String {
-        if running { return "Signed in to \(signedIn) of \(toJoin)…" }
         if rows.contains(where: { $0.state == .checking }) { return "Reaching each machine first…" }
+        if running { return "Signed in to \(signedIn) of \(toJoin)…" }
         // A machine that can't be reached says so in its own row.
         if ready > 0 { return ready > 1 ? "\(biometry) asks once for each machine it can reach." : "" }
         if started && !left.isEmpty { return "Left to do: \(Self.list(left)). Scan the code again to finish." }
@@ -286,18 +337,22 @@ private extension Int {
 
 extension FleetJoin.Row {
     /// What happened, in plain words: the cause, for one that needs you. `device` is "iPhone",
-    /// `biometry` "Face ID".
-    func status(device: String, biometry: String) -> String {
+    /// `biometry` "Face ID". `briefly` leaves out why it can't be reached, said once for every
+    /// machine when none answered.
+    func status(device: String, biometry: String, briefly: Bool = false) -> String {
         switch state {
         case .added: "Already on this \(device)"
         case .checking: "Checking…"
         case .ready: "Ready"
         case .signingIn: "Signing in…"
         case .signedIn: "Signed in"
+        case .unreachable where briefly: "Can’t reach it"
         case .unreachable:
-            FleetJoin.onTailscale(machine)
-                ? "Can’t reach it: Tailscale may be off on this \(device)"
-                : "Can’t reach it: this \(device) may be on another network"
+            switch FleetJoin.scope(machine) {
+            case .vpn: "Can’t reach it: Tailscale may be off on this \(device)"
+            case .network: "Can’t reach it: it’s on your home network"
+            case .anywhere: "Can’t reach it: this \(device) may be on another network"
+            }
         case .otherPasskey(let places): "Knows you by another passkey: \(places)"
         case .unknownPerson(let owners): owners.first.map { "Ask \($0) to add you" } ?? "Ask its owner to add you"
         case .notVerified: "\(biometry) was skipped, try again"
@@ -305,13 +360,17 @@ extension FleetJoin.Row {
         }
     }
 
-    /// What to do about it, where the button alone does not say.
-    func fix(biometry: String) -> String {
+    /// What to do about it, where the button alone does not say; nothing `briefly`, as for
+    /// `status`.
+    func fix(biometry: String, briefly: Bool = false) -> String {
         switch state {
+        case .unreachable where briefly: ""
         case .unreachable:
-            FleetJoin.onTailscale(machine)
-                ? "Turn Tailscale on, then try again."
-                : "Join the network it is on, or turn on Tailscale, then try again."
+            switch FleetJoin.scope(machine) {
+            case .vpn: "Turn Tailscale on, then try again."
+            case .network: "Join the Wi-Fi it’s on, or turn on Tailscale, then try again."
+            case .anywhere: "Join the network it is on, or turn on Tailscale, then try again."
+            }
         case .otherPasskey:
             "Try again and pick that passkey."
         case .unknownPerson(let owners):
@@ -369,14 +428,19 @@ extension Fleet {
 extension FleetJoin {
     /// Signing `fleet` in to the machines of `link`, as its person.
     convenience init(fleet: Fleet, link: FleetLink, authenticator: Authenticator = passkeyAuthenticator()) {
-        self.init(link, known: { fleet.machine(fingerprint: $0)?.name },
+        self.init(link, known: { fleet.machine(fingerprint: $0)?.name }, here: MachineRow.localNames,
                   check: { try await fleet.reach($0) },
                   signIn: { try await fleet.join($0, as: link.person, with: authenticator) })
     }
 
-    /// "10.0.4.17": where a machine is.
+    /// "10.0.4.17": where a machine is, its first address but a route through a hub.
     nonisolated static func address(_ machine: FleetMachine) -> String {
-        ApprovalRequest.address(machine.hosts.first ?? "")
+        ApprovalRequest.address(shown(machine))
+    }
+
+    /// The address of `machine` the sheet shows, as the link gives it: "10.0.4.17:7447".
+    private nonisolated static func shown(_ machine: FleetMachine) -> String {
+        machine.hosts.first { !$0.hasPrefix(MachineRow.hubRoute) } ?? machine.hosts.first ?? ""
     }
 
     /// "devbox": the name the sharing device gives a machine, else its address.
@@ -384,15 +448,10 @@ extension FleetJoin {
         machine.name.flatMap { $0.isEmpty ? nil : $0 } ?? address(machine)
     }
 
-    /// Whether a machine is reached over Tailscale: an address in its 100.64.0.0/10 or
-    /// fd7a:115c:a1e0::/48 range, or a MagicDNS name.
-    nonisolated static func onTailscale(_ machine: FleetMachine) -> Bool {
-        machine.hosts.contains { host in
-            let address = ApprovalRequest.address(host).lowercased()
-            if address.hasSuffix(".ts.net") || address.hasPrefix("fd7a:115c:a1e0:") { return true }
-            let octets = address.split(separator: ".").compactMap { UInt8($0) }
-            return octets.count == 4 && octets[0] == 100 && (64...127).contains(octets[1])
-        }
+    /// How far the address a machine shows reaches, which says why it can't be reached:
+    /// Tailscale's range, a private network, or anywhere.
+    nonisolated static func scope(_ machine: FleetMachine) -> AddressScope {
+        AddressScope(shown(machine))
     }
 
     /// "iPhone": what this device is, as the sheet names it.
@@ -660,6 +719,10 @@ struct JoinFleetContent: View {
         if showsProgress {
             FlowProgress(steps: ["Scan", "Sign in", "Done"], current: join.step)
         }
+        if let unreachable = join.unreachable(device: device) {
+            Callout(.warning, title: unreachable)
+                .accessibilityIdentifier("join-unreachable")
+        }
         if join.toJoin > 0 {
             Text("Signs in as \(join.person.name), with the passkey your other device uses.")
                 .font(Theme.body).foregroundStyle(Theme.secondary)
@@ -668,9 +731,14 @@ struct JoinFleetContent: View {
         SettingsGroup {
             ForEach(Array(join.rows.enumerated()), id: \.element.id) { index, row in
                 if index > 0 { RowDivider() }
-                JoinRow(row: row, device: device, biometry: biometry) { await join.retry(row.id) }
-                    .disabled(join.running)
+                JoinRow(row: row, device: device, biometry: biometry, briefly: join.noneAnswered)
             }
+        }
+        if join.canRetry {
+            Button("Try Again") { Task { await join.retry() } }
+                .buttonStyle(.secondary)
+                .controlSize(.small)
+                .accessibilityIdentifier("join-retry")
         }
     }
 }
@@ -705,33 +773,29 @@ struct JoinFleetButtons: View {
     }
 }
 
-/// A machine of a shared fleet: its name, how it went, and for one that needs you, the fix and
-/// Try Again. Its address is secondary, beside it.
+/// A machine of a shared fleet: its name, how it went, and for one that needs you, the fix.
+/// Its address is secondary, beside it.
 private struct JoinRow: View {
     let row: FleetJoin.Row
     let device: String
     let biometry: String
-    let retry: () async -> Void
+    /// Whether to leave out why it can't be reached, said once over the list.
+    let briefly: Bool
 
     var body: some View {
         HStack(alignment: .top, spacing: Space.p12) {
             JoinMark(state: mark)
             VStack(alignment: .leading, spacing: Space.p2) {
                 Text(row.name).font(Theme.label).foregroundStyle(Theme.text).lineLimit(1)
-                Text(joinRowLine(row.status(device: device, biometry: biometry), address: row.name == address ? "" : address))
+                Text(joinRowLine(row.status(device: device, biometry: biometry, briefly: briefly),
+                                 address: row.name == address ? "" : address))
                     .font(Theme.meta)
                     .foregroundStyle(Theme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if !row.fix(biometry: biometry).isEmpty {
-                    Text(LocalizedStringKey(row.fix(biometry: biometry))).font(Theme.meta).foregroundStyle(Theme.tertiary)
+                let fix = row.fix(biometry: biometry, briefly: briefly)
+                if !fix.isEmpty {
+                    Text(LocalizedStringKey(fix)).font(Theme.meta).foregroundStyle(Theme.tertiary)
                         .fixedSize(horizontal: false, vertical: true)
-                }
-                if row.state.needsYou && !row.state.waitsOnSomeoneElse {
-                    Button("Try Again") { Task { await retry() } }
-                        .buttonStyle(.secondary)
-                        .controlSize(.small)
-                        .padding(.top, Space.p4)
-                        .accessibilityIdentifier("retry-\(row.id)")
                 }
             }
             Spacer(minLength: 0)

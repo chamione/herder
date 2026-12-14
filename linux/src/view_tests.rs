@@ -769,7 +769,7 @@ impl crate::machines::MachineOps for FakeOps {
         &self,
         machine: herder_client_core::FleetMachine,
         shown: Box<dyn Fn(String)>,
-        _: Box<dyn FnOnce(Result<String, String>)>,
+        _: Box<dyn FnOnce(Result<String, crate::machines::Failed>)>,
     ) {
         self.1.borrow_mut().push(machine);
         shown("K7Q-4PD".to_owned());
@@ -2316,7 +2316,7 @@ impl crate::machines::MachineOps for RemoteOps {
         &self,
         _: herder_client_core::FleetMachine,
         _: Box<dyn Fn(String)>,
-        _: Box<dyn FnOnce(Result<String, String>)>,
+        _: Box<dyn FnOnce(Result<String, crate::machines::Failed>)>,
     ) {
     }
     fn share(&self, done: Box<dyn FnOnce(Result<herder_client_core::FleetLink, String>)>) {

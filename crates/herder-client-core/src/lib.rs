@@ -845,6 +845,12 @@ impl Client {
     /// a machine with no other, as no other device reaches them, and this device's own WireGuard
     /// routes.
     ///
+    /// Each machine is in it once, and the hub comes first, then the machines that answer
+    /// now, then the rest, the one heard from longest ago last. While a connected hub lists its
+    /// hosts, a machine it no longer lists that this device is not connected to is left out, as
+    /// is an offline machine named as another: the old self of one removed or reinstalled
+    /// ([`shared_order`]).
+    ///
     /// With a hub connected, the link starts with the hub and carries the hub's sign-in pass
     /// (`get_sign_in_pass`), a short-lived way in through the routes the hub runs, so the other
     /// device signs in to the hub from anywhere; the machines the hub relays to keep their
@@ -874,11 +880,19 @@ impl Client {
             Some(hub) => self.sign_in_pass(hub).await,
             None => None,
         };
-        let mut machines: Vec<FleetMachine> = self
+        let views = self.machines();
+        // What the connected hubs list: a host one forgot is gone from its list.
+        let listed: Vec<&FleetHost> = views
+            .iter()
+            .filter(|view| view.connection == ConnectionState::Connected)
+            .flat_map(|view| &view.hosts)
+            .collect();
+        let candidates: Vec<Shared> = self
             .lock()
             .iter()
             .filter_map(|machine| {
                 let saved = machine.saved();
+                let view = views.iter().find(|view| view.host_id == saved.host_id)?;
                 let hosts: Vec<String> = saved
                     .addresses
                     .into_iter()
@@ -895,22 +909,29 @@ impl Client {
                     .clone()
                     .filter(|_| hub.as_ref() == Some(&saved.host_id));
                 let routed = hosts.iter().any(|host| address::hub(host).is_some());
-                (!hosts.is_empty()).then(|| FleetMachine {
-                    hosts,
-                    fingerprint: saved.fingerprint,
-                    name: Some(saved.name),
-                    host_id: (routed || pass.is_some()).then_some(saved.host_id),
-                    pass,
+                let on_list = listed.iter().find(|host| host.host_id == saved.host_id);
+                (!hosts.is_empty()).then(|| Shared {
+                    hub: !view.hosts.is_empty() || view.hub.is_some(),
+                    live: view.connection == ConnectionState::Connected
+                        || on_list.is_some_and(|host| host.online),
+                    connected: view.connection == ConnectionState::Connected,
+                    listed: on_list.map(|host| host.last_seen),
+                    machine: FleetMachine {
+                        hosts,
+                        fingerprint: saved.fingerprint,
+                        name: Some(saved.name),
+                        host_id: (routed || pass.is_some()).then_some(saved.host_id),
+                        pass,
+                    },
                 })
             })
             .collect();
+        let machines = shared_order(candidates, !listed.is_empty());
         if machines.is_empty() {
             return Err(Error::Local {
                 message: "this device has no machine another device can reach".to_owned(),
             });
         }
-        // The hub first: the machines behind it are reached once the other device is on it.
-        machines.sort_by_key(|machine| machine.pass.is_none());
         let person = self.person().await?;
         Ok(FleetLink { person, machines })
     }
@@ -1741,6 +1762,41 @@ impl Client {
 /// How often a client checks whether another client sharing its config dir changed the profile.
 const PROFILE_POLL: Duration = Duration::from_secs(1);
 
+/// A machine [`Client::share`] may put in its link, with what orders it there.
+struct Shared {
+    machine: FleetMachine,
+    /// A hub: the machines behind it are reached once the other device is on it.
+    hub: bool,
+    /// Connected here, or online as a connected hub lists it.
+    live: bool,
+    /// Connected here.
+    connected: bool,
+    /// When a connected hub last heard from it; `None` for one no connected hub lists.
+    listed: Option<Timestamp>,
+}
+
+/// The machines of a [`Client::share`] link, in its order: hubs first, then the machines that
+/// are live, then the rest, the most recently heard from first. While a hub lists its hosts
+/// (`hub_lists`), a machine it does not list and this device is not connected to is left out:
+/// the hub forgot it, as a machine removed or reinstalled. A machine of the same certificate as
+/// one before it is left out, and so is one of the same name unless this device is connected
+/// to it: a machine reinstalled under a new host id leaves its old self behind, offline.
+fn shared_order(mut candidates: Vec<Shared>, hub_lists: bool) -> Vec<FleetMachine> {
+    candidates.retain(|c| c.hub || c.connected || !hub_lists || c.listed.is_some());
+    candidates.sort_by_key(|c| (!c.hub, !c.live, std::cmp::Reverse(c.listed)));
+    let mut kept: Vec<FleetMachine> = Vec::new();
+    for candidate in candidates {
+        let twin = kept.iter().any(|machine| {
+            machine.fingerprint == candidate.machine.fingerprint
+                || !candidate.connected && machine.name == candidate.machine.name
+        });
+        if !twin {
+            kept.push(candidate.machine);
+        }
+    }
+    kept
+}
+
 /// Time a connected machine gets to list its people for [`Client::share`].
 const SHARE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -2248,6 +2304,56 @@ mod tests {
 
     use super::*;
     use crate::offline::Cached;
+
+    fn shared(
+        name: &str,
+        fingerprint: &str,
+        hub: bool,
+        connected: bool,
+        listed: Option<i64>,
+    ) -> Shared {
+        Shared {
+            machine: FleetMachine {
+                name: Some(name.to_owned()),
+                ..FleetMachine::at(vec![format!("{name}:7878")], fingerprint.to_owned())
+            },
+            hub,
+            live: connected,
+            connected,
+            listed: listed.map(|secs| Timestamp::from_second(secs).unwrap()),
+        }
+    }
+
+    fn names(machines: &[FleetMachine]) -> Vec<&str> {
+        machines.iter().filter_map(|m| m.name.as_deref()).collect()
+    }
+
+    /// The hub comes first, even when it gave no pass; a machine the hub forgot, this device's
+    /// own reinstalled machine's old self, and a second copy of one machine are left out; the
+    /// offline ones go last, the one heard from longest ago at the end.
+    #[test]
+    fn share_puts_the_hub_first_and_leaves_out_stale_machines() {
+        let order = shared_order(
+            vec![
+                shared("old", "f1", false, false, Some(1_000)),
+                shared("draugelis", "f2", false, true, Some(9_000)),
+                shared("forgotten", "f3", false, false, None),
+                shared("hub", "f4", true, false, None),
+                shared("draugelis", "f5", false, false, Some(2_000)),
+                shared("same-cert", "f2", false, true, Some(9_000)),
+                shared("recent", "f6", false, false, Some(5_000)),
+            ],
+            true,
+        );
+        assert_eq!(names(&order), ["hub", "draugelis", "recent", "old"]);
+    }
+
+    /// Without a hub listing hosts, nothing is left out for being unlisted.
+    #[test]
+    fn share_keeps_unlisted_machines_without_a_hub() {
+        let order = shared_order(vec![shared("devbox", "f1", false, false, None)], false);
+        assert_eq!(names(&order), ["devbox"]);
+    }
 
     /// Opening a client never waits for the offline cache, however long it takes to read: here
     /// it is a FIFO, which blocks its reader until something writes it. Once written, the

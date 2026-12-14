@@ -128,7 +128,9 @@ import Testing
         #expect(join.title(device: "iPhone") == "Signed in to 2 of 5")
         #expect(join.subtitle == "Three need you. Fix them here, or come back to them later.")
         #expect(join.hint(biometry: "Face ID") == "Left to do: 10.0.4.2, 10.0.4.3 and 10.0.4.4. Scan the code again to finish.")
-        #expect(join.rows[1].status(device: "iPhone", biometry: "Face ID") == "Can’t reach it: this iPhone may be on another network")
+        #expect(join.rows[1].status(device: "iPhone", biometry: "Face ID") == "Can’t reach it: it’s on your home network")
+        #expect(join.rows[1].fix(biometry: "Face ID") == "Join the Wi-Fi it’s on, or turn on Tailscale, then try again.")
+        #expect(join.unreachable(device: "iPhone") == nil, "the others answered")
         #expect(join.rows[2].status(device: "iPhone", biometry: "Face ID") == "Ask Tomas to add you")
         #expect(join.rows[3].status(device: "iPhone", biometry: "Face ID") == "Couldn’t sign in: this device is paired already")
     }
@@ -173,10 +175,10 @@ import Testing
         #expect(passkeyStore(aaguid: "00000000-0000-0000-0000-000000000000") == nil)
     }
 
-    /// Try Again on one row reaches it again and, once signing in has started, signs in to it
-    /// alone.
-    @Test func tryAgainFixesOneMachine() async {
-        var down: Set<String> = ["10.0.4.2:7447"]
+    /// One Try Again reaches every machine that needs you again and, once signing in has
+    /// started, signs in to those that answer.
+    @Test func tryAgainTriesEveryMachineThatNeedsYou() async {
+        var down: Set<String> = ["10.0.4.2:7447", "10.0.4.3:7447"]
         var asked: [String] = []
         let join = FleetJoin(FleetLink(person: Self.person, machines: (1...3).map(Self.machine)), known: { _ in nil }, check: { machine in
             if down.contains(machine.hosts[0]) { throw HerderError.Unreachable(detail: "down") }
@@ -185,28 +187,59 @@ import Testing
             return "ok"
         }
         await join.check()
-        // Before signing in, Try Again only reaches it.
-        down = []
-        await join.retry(Self.machine(2).fingerprint)
-        #expect(join.rows[1].state == .ready && asked.isEmpty)
+        #expect(join.canRetry)
+        // Before signing in, Try Again only reaches them.
+        down = ["10.0.4.3:7447"]
+        await join.retry()
+        #expect(join.rows.map(\.state) == [.ready, .ready, .unreachable] && asked.isEmpty)
         await join.run()
-        #expect(asked == ["10.0.4.1:7447", "10.0.4.2:7447", "10.0.4.3:7447"])
-        #expect(join.pending == 0)
+        #expect(asked == ["10.0.4.1:7447", "10.0.4.2:7447"])
+        #expect(join.rows.map(\.state) == [.signedIn("ok"), .signedIn("ok"), .unreachable])
 
-        down = ["10.0.4.2:7447"]
-        let later = FleetJoin(FleetLink(person: Self.person, machines: (1...2).map(Self.machine)), known: { _ in nil },
-                              check: { machine in
-                                  if down.contains(machine.hosts[0]) { throw HerderError.Unreachable(detail: "down") }
-                              }) { _ in "ok" }
-        await later.check()
-        await later.run()
-        #expect(later.rows.map(\.state) == [.signedIn("ok"), .unreachable])
         down = []
-        await later.retry(Self.machine(2).fingerprint)
-        #expect(later.rows.map(\.state) == [.signedIn("ok"), .signedIn("ok")])
-        // A row that does not need you is left alone.
-        await later.retry(Self.machine(1).fingerprint)
-        #expect(later.rows[0].state == .signedIn("ok"))
+        await join.retry()
+        #expect(asked == ["10.0.4.1:7447", "10.0.4.2:7447", "10.0.4.3:7447"])
+        #expect(join.pending == 0 && !join.canRetry)
+    }
+
+    /// When no machine answers, one line over the list says why for all of them, the hub
+    /// first, and each row says only that it can't be reached.
+    @Test func oneLineSaysWhyWhenNoMachineAnswers() async {
+        var hub = Self.machine(2)
+        hub.pass = SignInPass(wireguard: nil, relay: RelayGrant(url: "https://relay.example.workers.dev", token: "t",
+                                                                expiresAt: "2096-10-02T07:06:40Z"))
+        let tailnet = FleetMachine(hosts: ["100.124.135.114:7447"], fingerprint: String(repeating: "aa", count: 32), name: "box")
+        let join = FleetJoin(FleetLink(person: Self.person, machines: [Self.machine(1), hub, tailnet]), known: { _ in nil },
+                             check: { _ in throw HerderError.Unreachable(detail: "down") }) { _ in "ok" }
+        #expect(join.rows.map(\.machine.fingerprint) == [hub.fingerprint, Self.machine(1).fingerprint, tailnet.fingerprint])
+        await join.check()
+        #expect(join.noneAnswered)
+        #expect(join.unreachable(device: "Mac") == "This Mac can’t reach your hub or machines. Join the Wi-Fi they’re on, or turn on Tailscale.")
+        #expect(join.rows[2].status(device: "Mac", biometry: "Touch ID", briefly: true) == "Can’t reach it")
+        #expect(join.rows[2].fix(biometry: "Touch ID", briefly: true).isEmpty)
+        // Alone, each says why by the address it shows.
+        #expect(join.rows[2].status(device: "Mac", biometry: "Touch ID") == "Can’t reach it: Tailscale may be off on this Mac")
+        #expect(join.rows[1].status(device: "Mac", biometry: "Touch ID") == "Can’t reach it: it’s on your home network")
+    }
+
+    /// A machine listed twice is one row, and this Mac's old self, a machine by this Mac's name
+    /// that it does not have, is left out.
+    @Test func showsEachMachineOnceAndLeavesOutThisDevicesOldSelf() {
+        var draugelis = Self.machine(1)
+        draugelis.name = "draugelis"
+        var again = Self.machine(2)
+        again.name = "draugelis"
+        again.hostId = "h-draugelis"
+        var sameHost = Self.machine(3)
+        sameHost.hostId = "h-draugelis"
+        var oldSelf = Self.machine(4)
+        oldSelf.name = "MacBookAir"
+        var current = Self.machine(5)
+        current.name = "MacBookAir"
+        let machines = FleetJoin.machines([draugelis, draugelis, again, sameHost, oldSelf, current],
+                                          known: { $0 == current.fingerprint ? "MacBookAir" : nil },
+                                          here: MachineRow.names(host: "MacBookAir.local"))
+        #expect(machines.map(\.fingerprint) == [draugelis, again, current].map(\.fingerprint))
     }
 
     @Test func closingFaceIDStopsAndSigningInAgainSignsInToTheRest() async {
@@ -230,10 +263,13 @@ import Testing
         #expect(join.rows.map(\.state) == [.unreachable, .signedIn("ok"), .signedIn("ok"), .signedIn("ok"), .signedIn("ok")])
     }
 
-    @Test func knowsATailscaleAddress() {
-        func on(_ host: String) -> Bool { FleetJoin.onTailscale(FleetMachine(hosts: [host], fingerprint: "")) }
-        #expect(on("100.64.0.1:7447") && on("100.127.255.1") && on("box.tail1234.ts.net:7447") && on("[fd7a:115c:a1e0::1]:7447"))
-        #expect(!on("100.128.0.1:7447") && !on("192.168.1.20:7447") && !on("devbox.local"))
+    /// Why a machine can't be reached goes by the address it shows, not a route through a hub.
+    @Test func saysWhyByTheAddressShown() {
+        func scope(_ hosts: String...) -> AddressScope { FleetJoin.scope(FleetMachine(hosts: hosts, fingerprint: "")) }
+        #expect(scope("100.64.0.1:7447") == .vpn && scope("box.tail1234.ts.net:7447") == .vpn && scope("[fd7a:115c:a1e0::1]:7447") == .vpn)
+        #expect(scope("192.168.1.147:7447", "100.71.3.22:7447") == .network, "the address shown is a home network's")
+        #expect(scope("hub://h-hub", "172.20.10.89:7447") == .network && scope("devbox.local") == .network)
+        #expect(scope("100.128.0.1:7447") == .anywhere)
         #expect(FleetJoin.list(["a", "b", "c"]) == "a, b and c")
     }
 

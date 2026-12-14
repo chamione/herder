@@ -2691,7 +2691,7 @@ mod tests {
             &self,
             _: herder_client_core::FleetMachine,
             _: Box<dyn Fn(String)>,
-            _: Box<dyn FnOnce(Result<String, String>)>,
+            _: Box<dyn FnOnce(Result<String, crate::machines::Failed>)>,
         ) {
         }
         fn share(&self, _: Box<dyn FnOnce(Result<herder_client_core::FleetLink, String>)>) {}

@@ -15,7 +15,7 @@ use herder_client_core::{
 use herder_protocol::{ErrorCode, HostId, Provider};
 
 use crate::lists::{self, SessionKey};
-use crate::machines::MachineOps;
+use crate::machines::{self, MachineOps};
 use crate::theme;
 use crate::window::MainWindow;
 
@@ -262,7 +262,7 @@ impl MachineOps for Fleet {
         &self,
         machine: FleetMachine,
         shown: Box<dyn Fn(String)>,
-        done: Box<dyn FnOnce(Result<String, String>)>,
+        done: Box<dyn FnOnce(Result<String, machines::Failed>)>,
     ) {
         let client = self.0.clone();
         let (code_tx, mut code_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -276,7 +276,10 @@ impl MachineOps for Fleet {
                 })
                 .await
                 .map(|machine| machine.name)
-                .map_err(describe);
+                .map_err(|err| match err {
+                    Error::Unreachable { .. } => machines::Failed::Unreachable,
+                    err => machines::Failed::Other(describe(err)),
+                });
             let _ = done_tx.send(result);
         });
         glib::spawn_future_local(async move {
@@ -285,11 +288,9 @@ impl MachineOps for Fleet {
             }
         });
         glib::spawn_future_local(async move {
-            done(
-                done_rx
-                    .await
-                    .unwrap_or_else(|_| Err("the sign-in stopped".to_owned())),
-            );
+            done(done_rx.await.unwrap_or_else(|_| {
+                Err(machines::Failed::Other("the sign-in stopped".to_owned()))
+            }));
         });
     }
 

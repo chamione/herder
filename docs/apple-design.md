@@ -350,15 +350,24 @@ The other device takes the link from the camera, the scanner, a paste or an open
 `JoinFleetSheet` (`FleetJoin`) opens on a progress bar, **Scan · Sign in · Done**, and "Sign in
 to your 5 machines". Under **As**, a card names the person the link is from (`FleetJoin.person`):
 only their passkeys may sign (`allowCredentials`), so Face ID offers only those. Rows are machine **names**,
-the address only in secondary monospace text. Every machine is reached first, before any Face
+the address only in secondary monospace text, one row per machine, the hub first
+(`FleetJoin.machines`): a machine listed again, by its certificate or host id, is left out, and
+on a Mac so is one named as this Mac that it does not have, its old self from before a reset.
+The sharing device lists each machine once too (`Client::share`): the hub first, then the
+machines that answer, then the rest by when the hub last heard from them; it leaves out one its
+connected hub no longer lists and an offline one named as another. Every machine is reached first, before any Face
 ID (`Fleet.reach` opens a sign-in connection and drops it): a green dot reads Ready, and one no
-address answers says why at once, "Can't reach it: Tailscale may be off on this iPhone" for a
-Tailscale address (100.64.0.0/10, fd7a:115c:a1e0::/48, `*.ts.net`) or "may be on another
-network" otherwise, with its fix and **Try Again**. One button, **Sign In with Face ID**, signs
+address answers says why at once, by the address it shows (its first but a route through a
+hub): "Can't reach it: Tailscale may be off on this iPhone" for a Tailscale address
+(100.64.0.0/10, fd7a:115c:a1e0::/48, `*.ts.net`), "it's on your home network" for a private
+one, "may be on another network" otherwise, with its fix. When no machine answers, a warning
+`Callout` over the list says it once, "This Mac can't reach your hub or machines. Join the Wi-Fi
+they're on, or turn on Tailscale.", and each row only "Can't reach it". One **Try Again** under
+the list tries every machine that needs you again. One button, **Sign In with Face ID**, signs
 in to every machine reached; Face ID still asks once per machine, as each asks its own challenge,
 and the hint says so ("mini-k8s can wait"). Afterwards the title reads "Signed in to 3 of 5" and
-each row that needs you gives its cause and fix inline, with **Try Again** on the row: can't
-reach it; or refused with the reason the machine gives (`SignInRefusal`): "Knows you by another
+each row that needs you gives its cause and fix inline, with the one **Try Again** under the
+list: can't reach it; or refused with the reason the machine gives (`SignInRefusal`): "Knows you by another
 passkey: Tomas in 1Password" (pick that one; the place comes from the passkey's AAGUID,
 `passkeyStore`), "Ask Tomas to add you" (it knows nobody by this passkey; it names its owners,
 or says to run `herder claim` when it has none to name), or "Face ID was skipped, try again"
