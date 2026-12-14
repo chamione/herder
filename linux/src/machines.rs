@@ -415,10 +415,12 @@ impl Machines {
             // The dialog stays to show the code: a response closes it unless stopped.
             dialog.set_can_close(false);
             let again = std::mem::take(&mut *left.borrow_mut());
-            let machines = match (!again.is_empty())
-                .then_some(Ok(again))
-                .unwrap_or_else(|| targets(&link.text(), &address.text(), &fingerprint.text()))
-            {
+            let machines = if again.is_empty() {
+                targets(&link.text(), &address.text(), &fingerprint.text())
+            } else {
+                Ok(again)
+            };
+            let machines = match machines {
                 Ok(machines) => machines,
                 Err(err) => {
                     show(&message, &err, true);
