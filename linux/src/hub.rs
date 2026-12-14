@@ -757,13 +757,11 @@ impl HubPage {
 
     /// What the Remote access page does, through Hub.
     fn remote_actions(&self) -> Actions {
-        let (asker, user, opener, changed) =
-            (self.clone(), self.clone(), self.clone(), self.clone());
+        let (asker, opener, changed) = (self.clone(), self.clone(), self.clone());
         Actions {
             ops: self.machines.ops(),
             sender: self.state.borrow().sender.clone(),
             ask: Rc::new(move |hub: &HostId, command| asker.ask(hub, command)),
-            use_wireguard: Rc::new(move |hub: &HostId, on| user.use_wireguard(hub, on)),
             open_machine: Rc::new(move |host_id: &HostId| opener.open(host_id)),
             changed: Rc::new(move || changed.redraw_remote()),
         }
@@ -975,30 +973,6 @@ impl HubPage {
         group
     }
 
-    /// Enrolls this device with the hub's WireGuard, or drops it, then asks the hub again.
-    fn use_wireguard(&self, host_id: &HostId, on: bool) {
-        let Some(ops) = self.machines.ops() else {
-            return;
-        };
-        let page = self.clone();
-        let asked = host_id.clone();
-        ops.set_hub_wireguard(
-            host_id.clone(),
-            on,
-            Box::new(move |result| {
-                if let Err(err) = result {
-                    page.state
-                        .borrow_mut()
-                        .remote
-                        .insert(asked.clone(), Remote::Failed(err));
-                    page.refresh();
-                } else {
-                    page.ask(&asked, CommandBody::GetRemoteAccess);
-                }
-            }),
-        );
-    }
-
     /// Opens herder's VPN's guided setup for `hub`.
     fn set_up_remote_access(&self, hub: &HostId) {
         let machines = self.state.borrow().all.clone();
@@ -1023,8 +997,8 @@ impl HubPage {
         );
     }
 
-    /// Turns herder's VPN on at `hub` with `settings`, keeping the rest of its remote access,
-    /// then uses it on this device; `done` says how that went.
+    /// Turns herder's VPN on at `hub` with `settings`, keeping the rest of its remote access;
+    /// this device joins it on its own. `done` says how that went.
     fn turn_on_vpn(
         &self,
         hub: &HostId,
@@ -1057,7 +1031,6 @@ impl HubPage {
                         .borrow_mut()
                         .remote
                         .insert(hub.clone(), Remote::Answered(remote_access));
-                    page.use_wireguard(&hub, true);
                     page.refresh();
                     done(Ok(()));
                 }

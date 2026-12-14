@@ -2695,7 +2695,6 @@ mod tests {
         ) {
         }
         fn share(&self, _: Box<dyn FnOnce(Result<herder_client_core::FleetLink, String>)>) {}
-        fn set_hub_wireguard(&self, _: HostId, _: bool, _: Box<dyn FnOnce(Result<(), String>)>) {}
         fn install_provider(
             &self,
             _: HostId,

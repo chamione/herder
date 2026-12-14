@@ -62,7 +62,7 @@ func nothingOffered() -> Herder.RemoteAccess {
         #expect(enrolled.headline == "Set to work from anywhere through herder’s VPN")
         #expect(enrolled.detail == "Shows as working once this device uses it away from home")
         vpnOn.wireguard?.enrolled = false
-        #expect(reach(vpnOn).detail == "This device doesn’t use it yet: turn on Use on this device under herder’s VPN")
+        #expect(reach(vpnOn).detail == "This device joins it on its next connection")
         // In use from outside, it works.
         var options = RemoteOptions(hub: "h-hub", owner: true, tunnels: [
             RemoteOptions.Tunnel(id: "hub", name: "herder-hub-0", endpoint: "home.example.net:51900",

@@ -72,11 +72,6 @@ struct RemoteAccessReader<Content: View>: View {
                 try await fleet.connect(hostId, through: address)
                 changed()
             },
-            useHubWireGuard: { on in
-                guard let hub else { return }
-                try await fleet.setHubWireGuard(hub, enabled: on)
-                changed()
-            },
             setSettings: { settings in
                 guard let hub else { return }
                 var applied = RemoteOptions()
@@ -253,7 +248,7 @@ enum WayIn: Hashable, CaseIterable {
             return "\(count) · " + (state == .working ? "up now" : "idle")
         case .hubWireGuard:
             guard options.hubWireGuard != nil else { return "Off" }
-            return state == .working ? "Working" : options.enrolled ? "On" : "On · not used here"
+            return state == .working ? "Working" : options.enrolled ? "On" : "On · not joined yet"
         case .cloudflare:
             guard options.tunnel != nil || options.relay != nil else { return "Not set up" }
             return switch state {
@@ -539,7 +534,7 @@ struct SetupOption: Hashable, Identifiable {
         ]
     }
 
-    /// herder's WireGuard on the hub: one UDP port forwarded, then a switch per device.
+    /// herder's WireGuard on the hub: one UDP port forwarded; every device joins on its own.
     static func hubWireGuard(_ access: FleetReach) -> [SetupOption] {
         let name = access.hub.name ?? "the hub"
         let port = access.options.wireGuardPort ?? RemoteOptions.defaultPort
@@ -547,7 +542,7 @@ struct SetupOption: Hashable, Identifiable {
             SetupOption(title: "Turn it on", steps: [
                 "An owner enters your router’s public name or IP (a dynamic DNS name is fine) and the port, then **Turn On**.",
                 "On your router, forward UDP port `\(port)` to \(name). A hub in Kubernetes has it on its Service already.",
-                "On each device, turn on **Use on this device**.",
+                "Each device signed in to the hub joins it on its own, on its next connection.",
             ]),
         ]
     }

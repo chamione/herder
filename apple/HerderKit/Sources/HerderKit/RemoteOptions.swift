@@ -290,12 +290,6 @@ extension Fleet {
         update(client.machines())
     }
 
-    /// Enrolls this device with the hub's WireGuard, or removes it.
-    func setHubWireGuard(_ hub: HostId, enabled: Bool) async throws {
-        try await client.setHubWireguard(hostId: hub, enabled: enabled)
-        update(client.machines())
-    }
-
     /// What `hub` offers and, to an owner, how it is set.
     func remoteAccess(of hub: HostId) async throws -> Herder.RemoteAccess {
         guard case .remoteAccess(let offer) = try await client.send(hostId: hub, command: .getRemoteAccess) else {

@@ -338,31 +338,6 @@ impl MachineOps for Fleet {
         });
     }
 
-    fn set_hub_wireguard(
-        &self,
-        host_id: HostId,
-        enabled: bool,
-        done: Box<dyn FnOnce(Result<(), String>)>,
-    ) {
-        let client = self.0.clone();
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-        // It generates a key and waits on the hub: on the runtime.
-        tokio::spawn(async move {
-            let result = client
-                .set_hub_wireguard(host_id, enabled)
-                .await
-                .map_err(describe);
-            let _ = done_tx.send(result);
-        });
-        glib::spawn_future_local(async move {
-            done(
-                done_rx
-                    .await
-                    .unwrap_or_else(|_| Err("it stopped".to_owned())),
-            );
-        });
-    }
-
     fn set_addresses(&self, host_id: HostId, addresses: Vec<String>) -> Result<(), String> {
         self.0.set_addresses(host_id, addresses).map_err(describe)
     }

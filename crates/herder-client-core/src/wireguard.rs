@@ -64,7 +64,7 @@ pub struct WireGuardTunnel {
 pub enum WireGuardKind {
     /// Imported from a config of the user's own WireGuard server.
     Imported,
-    /// herder's own WireGuard on a hub, enrolled with [`crate::Client::set_hub_wireguard`].
+    /// herder's own WireGuard on a hub, which this device enrolls with on its own.
     Hub {
         /// The hub.
         host_id: HostId,

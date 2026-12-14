@@ -533,7 +533,8 @@ its name leading. A hub's own page has the same row.
      in the row's menu; **Import WireGuard config…** opens Name and Config fields, **Choose
      File…**, on iPhone **Scan QR Code…**, and **Import**; it fits a 320-point iPhone at large
      text.
-   - *Hub WireGuard* (`HubWireGuardFacts`): **Use on this device**; to an owner, the router's
+   - *Hub WireGuard* (`HubWireGuardFacts`): read-only, "This device uses it away from home"
+     (or "joins it on its next connection"; every device joins on its own); to an owner, the router's
      public name and port and the hub's UDP port (51900 by default) and **Turn On**; once on,
      **Change…** and **Turn Off…**.
    - *Cloudflare* (`CloudflareFacts`): Tunnel and Relay with their host or Cloudflare's

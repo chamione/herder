@@ -1,5 +1,5 @@
-//! herder's WireGuard on the hub: its owner turns it on, a device enables it with one call
-//! and then reaches the hub through it alone, and every machine through the hub; a key the
+//! herder's WireGuard on the hub: its owner turns it on, a device enrolls on its own and
+//! then reaches the hub through it alone, and every machine through the hub; a key the
 //! hub does not have gets no answer, and revoking the device takes its key away. A device
 //! added with a fleet link signs in through the hub's sign-in pass from anywhere.
 //!
@@ -276,46 +276,37 @@ async fn a_device_reaches_every_machine_through_the_hubs_wireguard() {
     })
     .await;
 
-    // Off, the hub offers no WireGuard and refuses to enroll a key.
+    // Off, the hub offers no WireGuard.
     let CommandResult::RemoteAccess { remote_access } =
         send(&client, &hub_id, CommandBody::GetRemoteAccess).await
     else {
         panic!("no remote access");
     };
     assert_eq!(remote_access.wireguard, None);
-    assert!(
-        client
-            .set_hub_wireguard(hub_id.clone(), true)
-            .await
-            .is_err()
-    );
 
-    // The owner turns it on.
+    // The owner turns it on, and with nothing more the device enrolls: the hub has a route
+    // through its WireGuard.
     let port = free_udp_port().await;
     let endpoint = format!("127.0.0.1:{port}");
-    let set = CommandBody::SetRemoteAccess {
+    let wireguard = |on: bool| CommandBody::SetRemoteAccess {
         settings: Box::new(RemoteAccessSettings {
-            wireguard: Some(WireGuardSettings {
+            wireguard: on.then(|| WireGuardSettings {
                 port,
                 endpoint: endpoint.clone(),
             }),
             cloudflare: None,
         }),
     };
-    let CommandResult::RemoteAccess { remote_access } = send(&client, &hub_id, set).await else {
-        panic!("not set");
-    };
-    assert!(!remote_access.wireguard.unwrap().enrolled);
+    let through_wireguard = |m: &Machine| m.addresses.iter().any(|a| a.starts_with("wg://hub/"));
+    send(&client, &hub_id, wireguard(true)).await;
+    machine_when(&client, |m| m.host_id == hub_id && through_wireguard(m)).await;
 
-    // One call on the device, and the hub has a route through its WireGuard.
-    client
-        .set_hub_wireguard(hub_id.clone(), true)
-        .await
-        .unwrap();
-    let on = machine_when(&client, |m| {
-        m.host_id == hub_id && m.addresses.iter().any(|a| a.starts_with("wg://hub/"))
-    })
-    .await;
+    // Turned off, the device forgets its enrollment; on again, it enrolls again.
+    send(&client, &hub_id, wireguard(false)).await;
+    machine_when(&client, |m| m.host_id == hub_id && !through_wireguard(m)).await;
+    assert!(client.wireguard_tunnels().unwrap().is_empty());
+    send(&client, &hub_id, wireguard(true)).await;
+    let on = machine_when(&client, |m| m.host_id == hub_id && through_wireguard(m)).await;
     let wireguard_route = on
         .addresses
         .iter()

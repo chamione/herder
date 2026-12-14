@@ -151,7 +151,6 @@ fn hints(app: &App) -> Vec<(Hint, Option<Click>)> {
             hint("j/k", "move"),
             tap("i", "import", char('i')),
             tap("d", "remove", char('d')),
-            tap("enter", "use here", KeyCode::Enter),
             tap("w", "WireGuard", char('w')),
             tap("c", "Cloudflare", char('c')),
             tap("l", "relay", char('l')),

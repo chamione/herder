@@ -19,7 +19,7 @@ A machine is reached by one of these, best first:
 | 1 | **Own VPN** | `wg://<tunnel>/192.168.1.10:7447` | herder's built-in WireGuard client, to the user's WireGuard server (e.g. a UniFi router) | Import the server's config once (QR or `.conf`) |
 | 2 | Direct, public | `home.example.net:7447` | A port forward or TCP proxy | A public address (P26.1) |
 | 3 | **System VPN** | `100.101.102.103:7447`, `box.tail1234.ts.net:7447` | Tailscale, ZeroTier, a VPN the OS runs | Nothing in herder |
-| 4 | **Hub via herder's WireGuard** | `wg://hub/10.247.0.1:7447` (on the hub only) | herder's built-in WireGuard client, to the hub's own WireGuard endpoint | One toggle; one UDP port forwarded to the hub |
+| 4 | **Hub via herder's WireGuard** | `wg://hub/10.247.0.1:7447` (on the hub only) | herder's built-in WireGuard client, to the hub's own WireGuard endpoint | The owner turns it on; one UDP port forwarded to the hub |
 | 5 | Tunnel URL | `wss://hub.example.com` | Cloudflare Tunnel, hand-configured (P23) or managed by herder (P27.6) | A tunnel; managed: a Cloudflare token |
 | 6 | Through the hub | `hub://<hub host id>` (on other machines) | The hub's relay (P24), the hub reached by its own best route | Nothing |
 | 7 | **Durable Object relay** | `relay+wss://herder-relay.<account>.workers.dev` | A Worker and Durable Object in the user's Cloudflare account (P27.5) | A Cloudflare token |
@@ -78,7 +78,8 @@ reaches home.
 ### Hub via herder's WireGuard (P27.4)
 
 For a user with a hub at home and no VPN of their own: the hub runs a userspace WireGuard
-endpoint on one UDP port, and devices enable it with one toggle.
+endpoint on one UDP port. Once its owner turns it on, every device signed in to the hub
+joins it on its own, on its next connection: there is no per-device switch.
 
 - **Hub side**: `GetRemoteAccess`/`SetRemoteAccess` (owners) turn on
   `RemoteAccessSettings::wireguard`: the UDP `port` it binds (default 51900, clear of
@@ -94,15 +95,22 @@ endpoint on one UDP port, and devices enable it with one toggle.
   the apps set it on that hub's page (Hub › the hub › Remote access, or Needs you's **Set Up…** while nothing reaches the machines from outside), and a terminal signed
   in to the hub with `herder hub wireguard on --endpoint home.example.net:51900 [--port
   51900] [--machine <hub>]`, `off` and `status`.
-- **Enrolled through pairing**: the device's toggle has client-core generate an X25519 key
-  on the device and send its public key with `EnrollWireGuard` on its ordinary,
-  authenticated connection to the hub (at home, or through the tunnel URL). The hub stores
-  that key on the paired device's record (`auth.json`, beside its certificate fingerprint),
-  gives it a tunnel address from `10.247.0.0/16`, and answers `WireGuardEnrolled` with the
-  hub's public key, the endpoint and the addresses. The device saves the enrollment with that
-  machine in `machines.json` (private key included, never sent anywhere) and adds
-  `wg://hub/<hub address>` to the hub's addresses at rank 4. Off: `UnenrollWireGuard`, and
-  the local key and address are deleted.
+- **Enrolled on its own**: on each connection to a hub, client-core asks it
+  `GetRemoteAccess`, which tells any client device whether the hub's WireGuard is on
+  (`wireguard: Some(WireGuardOffer { endpoint, enrolled })`) and whether this device has a key
+  there. While it is on and the device has no current key (`enrolled` false, or a saved
+  enrollment for another endpoint), client-core generates an X25519 key on the device and sends
+  its public key with `EnrollWireGuard` on that ordinary, authenticated connection (at home, or
+  through the tunnel URL). The hub stores that key on the paired device's record (`auth.json`,
+  beside its certificate fingerprint), gives it a tunnel address from `10.247.0.0/16`, and
+  answers `WireGuardEnrolled` with the hub's public key, the endpoint and the addresses. The
+  device saves the enrollment with that machine in `machines.json` (private key included, never
+  sent anywhere) and adds `wg://hub/<hub address>` to the hub's addresses at rank 4. While it is
+  off (`wireguard: None`), the device deletes its local key and that address, as a host does.
+  A `SetRemoteAccess` sent through the client asks again at once, so the owner's own device
+  follows the change without reconnecting. The apps show it read-only on the hub's Remote
+  access: "This device uses it away from home", or "This device joins it on its next
+  connection".
 - **Hosts too (P26.37)**: a host linked to the hub reaches it the same way when the hub's
   address fails, as from a laptop away from home. It makes a WireGuard key of its own once,
   kept beside its hub device key in `<data_dir>/hub-wireguard.json` (0600), and sends the
@@ -422,7 +430,7 @@ connection is needed; never a move mid-use.
 | At home with the own-VPN route ranked first by the user | The race still starts the LAN address 300 ms later; the tunnel usually fails (hairpin) and the LAN wins. |
 | AllowedIPs do not cover a machine | No `wg://` route is added for it. |
 | The hub's UDP port is not forwarded | `wg://hub/…` never handshakes; the Hub tab's reach check (P26.3) says so for that route. |
-| The device's hub enrollment was revoked | The handshake is ignored; the toggle shows off once the device next reaches the hub and `GetRemoteAccess` says not enrolled. |
+| The device's hub enrollment was lost or replaced | The handshake is ignored; the device enrolls a new key once it next reaches the hub and `GetRemoteAccess` says not enrolled. |
 | Cloudflare API token wrong or lacking scope | `RemoteAccess::relay`/`tunnel` state `failed` with Cloudflare's message. |
 | The Worker is down, or the token expired while away | The `relay+wss://` route fails with the Worker's status (401 names an expired token); it renews on the next connection to the hub. |
 | A route drops mid-use | The supervisor's grace and race, as for any drop; one connection, no duplicate. |
@@ -465,7 +473,7 @@ Durable Object relay when granted one), `HubHello::relay_grant: Option<RelayGran
 | `route_kind(address) -> RouteKind` (`HomeNetwork`, `OwnVpn { tunnel }`, `Direct`, `SystemVpn`, `HubWireGuard`, `Tunnel`, `Hub { hub }`, `CloudflareRelay`) | done | P27.3, P27.5 add their forms to `normalize` |
 | `Client::set_route(host_id, address, RouteChoice)` (`Auto`, `Pinned`, `Disabled`), `Machine::pinned_address`, `Machine::disabled_addresses` | done | |
 | `Client::import_wireguard(name, config) -> WireGuardTunnel`, `wireguard_tunnels()`, `remove_wireguard(id)`; `WireGuardTunnel { id, name, endpoint, allowed_ips, kind, up }` | parse, validate, store | P27.3: the tunnel, its routes, `up` |
-| `Client::set_hub_wireguard(host_id, enabled)` | `Local` error "not available yet" | P27.4: done |
+| `Client::set_hub_wireguard(host_id, enabled)` | `Local` error "not available yet" | P27.4: done; removed in client API 32, devices enroll on their own on each connection |
 
 ## Crates
 
@@ -502,7 +510,8 @@ Durable Object relay when granted one), `HubHello::relay_grant: Option<RelayGran
   closes when idle, the apps (QR and file) and TUI import a config, and bad-network tests
   cover it.
 - **P27.4 · herder's own WireGuard on the hub, one click.** Done when a paired device
-  enables it with `set_hub_wireguard` and reaches a machine through `hub://` with the hub
+  enrolls on its own once the owner turns it on (it enabled it with `set_hub_wireguard`
+  until client API 32) and reaches a machine through `hub://` with the hub
   on `wg://hub/…` in a test; an unenrolled key's handshake gets no answer; revoking a
   device drops its peer; `deploy/hub.yaml` has the UDP port and docs say which port to
   forward.

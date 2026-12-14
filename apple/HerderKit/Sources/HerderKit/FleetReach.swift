@@ -270,8 +270,7 @@ struct FleetReach: Equatable {
         if overall == .working { return "" }
         if hub.state == .wontWork { return "The hub’s public address \(hub.host ?? "") doesn’t reach it from outside" }
         if options.hubWireGuard != nil {
-            return options.enrolled ? Self.showsOnceUsed
-                : "This device doesn’t use it yet: turn on Use on this device under herder’s VPN"
+            return options.enrolled ? Self.showsOnceUsed : "This device joins it on its next connection"
         }
         if options.cloudflareState == .unseen { return "Cloudflare is still setting it up" }
         if hub.state == .unseen || options.ownVpnState == .idle { return Self.showsOnceUsed }

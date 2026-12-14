@@ -1146,8 +1146,7 @@ impl Reach {
             if self.options.enrolled {
                 SHOWS_ONCE_USED.to_owned()
             } else {
-                "This device doesn’t use it yet: turn on Use on this device under herder’s VPN"
-                    .to_owned()
+                "This device joins it on its next connection".to_owned()
             }
         } else if self.options.cloudflare_state() == State::Unseen {
             "Cloudflare is still setting it up".to_owned()
@@ -1512,7 +1511,7 @@ impl Way {
                 (None, _, _) => "Off".to_owned(),
                 (_, State::Working, _) => "Working".to_owned(),
                 (_, _, true) => "On".to_owned(),
-                (_, _, false) => "On · not used here".to_owned(),
+                (_, _, false) => "On · not joined yet".to_owned(),
             },
             Self::Cloudflare if options.tunnel.is_none() && options.relay.is_none() => {
                 "Not set up".to_owned()
@@ -1917,7 +1916,7 @@ mod tests {
         );
         let mut here = on.clone();
         here.options.enrolled = false;
-        assert!(here.detail().starts_with("This device doesn’t use it yet"));
+        assert_eq!(here.detail(), "This device joins it on its next connection");
     }
 
     #[test]

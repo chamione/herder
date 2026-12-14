@@ -3011,7 +3011,7 @@ fn the_remote_access_screen_at_three_widths() {
     let screen = render(&mut app, 100, 40).backend().to_string();
     for shown in [
         "home-router  vpn.example.net:51820  up",
-        "on at home.example.net:51900 · used on this device",
+        "on at home.example.net:51900 · this device uses it away from home",
         "Cloudflare (account 0123456789abcdef)",
         "https://herder-relay.example.workers.dev",
         "devbox  100.101.1.2:7447",
@@ -3105,13 +3105,8 @@ fn the_remote_access_screen_keeps_a_new_cloudflare_token_before_setting_it_up() 
 }
 
 #[test]
-fn the_remote_access_screen_uses_the_hubs_wireguard_here_or_stops() {
+fn the_remote_access_screen_removes_an_imported_config() {
     let mut app = fake::remote_access();
-    let effects = app.update(key(KeyCode::Enter));
-    assert!(matches!(
-        &effects[..],
-        [crate::app::Effect::SetHubWireGuard { enabled: false, .. }]
-    ));
     let effects = app.update(key(KeyCode::Char('d')));
     assert!(matches!(
         &effects[..],

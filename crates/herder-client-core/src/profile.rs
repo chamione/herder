@@ -45,7 +45,7 @@ pub(crate) struct SavedMachine {
     #[serde(default, skip_serializing_if = "Routes::is_empty")]
     pub(crate) routes: Routes,
     /// This device's enrollment with the machine's WireGuard endpoint, a hub's
-    /// ([`crate::Client::set_hub_wireguard`]); secret.
+    /// (on its own, on each connection to the hub); secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) wireguard: Option<HubEnrollment>,
     /// This device's key for the machine, as PEM; secret.

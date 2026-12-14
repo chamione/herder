@@ -98,8 +98,8 @@ struct RemoteAccessSetup: View {
                       height: 600, busy: turning) {
             if on {
                 Callout(.success, title: "herder’s VPN is on",
-                        message: "It shows as working once a device uses it away from home. On your other devices, "
-                            + "turn on **Use on this device** in **Hub › Remote access › herder’s VPN**.")
+                        message: "It shows as working once a device uses it away from home. Your devices join it "
+                            + "on their own, each on its next connection.")
             } else {
                 NumberedStep(number: 1, title: "Your home’s public address") {
                     FormField(label: "Public IP or name",
@@ -154,7 +154,7 @@ struct RemoteAccessSetup: View {
         return "On your router, forward UDP port `\(port)` to \(target). A hub in Kubernetes takes it on its Service."
     }
 
-    /// Turns herder's VPN on at `endpoint` on the hub, then uses it on this device.
+    /// Turns herder's VPN on at `endpoint` on the hub; this device joins it on its own.
     private func turnOn(_ endpoint: String, port: UInt16) {
         turning = true
         error = ""
@@ -162,7 +162,6 @@ struct RemoteAccessSetup: View {
         Task {
             do {
                 try await actions.setSettings(settings)
-                try await actions.useHubWireGuard(true)
             } catch {
                 self.error = describe(error)
             }

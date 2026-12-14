@@ -8,8 +8,8 @@
 //!  Your VPN                                             i import · d remove
 //!  ▶ home-router  vpn.example.net:51820  up
 //!
-//!  herder's WireGuard on the hub                   w set up · enter use here
-//!    on at home.example.net:51900 · used on this device
+//!  herder's WireGuard on the hub                                  w set up
+//!    on at home.example.net:51900 · this device uses it away from home
 //!
 //!  Cloudflare (account 0123…)              c set up · l relay · h tunnel
 //!    relay   ✓ up  https://herder-relay.example.workers.dev
@@ -144,11 +144,7 @@ fn own_vpn(ui: Ui, screen: &RemoteAccess, width: usize) -> Vec<Line<'static>> {
 /// What the hub offers and how it is set: herder's WireGuard, then Cloudflare.
 fn hub_options(ui: Ui, screen: &RemoteAccess, width: usize) -> Vec<Line<'static>> {
     let owner = screen.owner;
-    let wireguard_keys = if owner {
-        "w set up · enter use here"
-    } else {
-        "enter use here"
-    };
+    let wireguard_keys = if owner { "w set up" } else { "" };
     let mut lines = vec![title(
         ui,
         "herder's WireGuard on the hub",
@@ -172,9 +168,9 @@ fn hub_options(ui: Ui, screen: &RemoteAccess, width: usize) -> Vec<Line<'static>
     lines.push(match &offer.wireguard {
         Some(wireguard) => {
             let used = if wireguard.enrolled {
-                "used on this device"
+                "this device uses it away from home"
             } else {
-                "not used on this device"
+                "this device joins it on its next connection"
             };
             fact(ui.text(), format!("on at {} · {used}", wireguard.endpoint))
         }

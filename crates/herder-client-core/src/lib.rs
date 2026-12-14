@@ -226,7 +226,7 @@ pub use wireguard::{WireGuardKind, WireGuardTunnel};
 /// The version of this crate's public API, `API.md`. It goes up by one with every change
 /// that can break a client: anything removed, renamed or changed in what is listed there.
 /// Additions keep it.
-pub const CLIENT_API_VERSION: u32 = 31;
+pub const CLIENT_API_VERSION: u32 = 32;
 
 /// An account to add with [`Client::add_account`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -574,6 +574,9 @@ struct Inner {
     push: Mutex<Option<PushRegistration>>,
     /// What each hub was last told of [`Inner::push`]: on which of its connections, and what.
     push_sent: Mutex<HashMap<HostId, (u32, Option<PushRegistration>)>>,
+    /// On which of its connections each hub was last asked whether it runs herder's
+    /// WireGuard ([`keep_hub_wireguard`]).
+    wireguard_asked: Mutex<HashMap<HostId, u32>>,
     /// When each host a hub lists was last tried with this device's key for the hub.
     tried: discover::Tried,
 }
@@ -660,6 +663,7 @@ impl Client {
             relay_asked: Mutex::default(),
             push: Mutex::default(),
             push_sent: Mutex::default(),
+            wireguard_asked: Mutex::default(),
             tried: discover::Tried::default(),
         });
         tokio::spawn(follow_profile(
@@ -696,6 +700,7 @@ impl Client {
                 relay_asked: Mutex::default(),
                 push: Mutex::default(),
                 push_sent: Mutex::default(),
+                wireguard_asked: Mutex::default(),
                 tried: discover::Tried::default(),
             }),
         }
@@ -1231,66 +1236,6 @@ impl Client {
         Ok(())
     }
 
-    /// Turns herder's own WireGuard on the hub `host_id` on or off for this device: on, it
-    /// generates a key on the device, enrolls its public half with the hub
-    /// (`enroll_wireguard`) and adds the hub's `wg://hub/` address; off, it unenrolls and
-    /// deletes the key and the address. The hub must offer it (`get_remote_access`).
-    pub async fn set_hub_wireguard(&self, host_id: HostId, enabled: bool) -> Result<(), Error> {
-        self.live()?;
-        self.machine(&host_id)?;
-        let local = |message: String| Error::Local { message };
-        if !enabled {
-            // The hub drops the key when it hears of it; the device forgets it either way.
-            if let Err(err) = self
-                .send(host_id.clone(), CommandBody::UnenrollWireGuard)
-                .await
-            {
-                warn!(hub = %host_id, "the hub did not hear that this device stops using its WireGuard: {err}");
-            }
-            return self.update(|all| {
-                let machine = saved_mut(all, &host_id)?;
-                machine.wireguard = None;
-                machine.addresses.retain(|address| {
-                    !matches!(address::wireguard(address), Some((tunnel, _)) if tunnel == wireguard::HUB)
-                });
-                let kept = machine.addresses.clone();
-                machine.routes.keep(&kept);
-                machine.headers.retain(|address, _| kept.contains(address));
-                Ok(())
-            });
-        }
-        let key = herder_wireguard::Key::generate().map_err(local)?;
-        let enrolled = self
-            .send(
-                host_id.clone(),
-                CommandBody::EnrollWireGuard {
-                    public_key: key.public().to_base64(),
-                },
-            )
-            .await?;
-        let CommandResult::WireGuardEnrolled { enrollment } = enrolled else {
-            return Err(local(format!(
-                "the hub answered enroll_wireguard with {enrolled:?}"
-            )));
-        };
-        let route = address::through_tunnel(wireguard::HUB, &enrollment.hub_address);
-        self.update(|all| {
-            let machine = saved_mut(all, &host_id)?;
-            machine.wireguard = Some(profile::HubEnrollment {
-                private_key: key.to_base64(),
-                hub_public_key: enrollment.hub_public_key,
-                endpoint: enrollment.endpoint,
-                address: enrollment.address,
-                hub_address: enrollment.hub_address,
-            });
-            machine.addresses.retain(|address| {
-                !matches!(address::wireguard(address), Some((tunnel, _)) if tunnel == wireguard::HUB)
-            });
-            address::insert_ranked(&mut machine.addresses, route);
-            Ok(())
-        })
-    }
-
     /// Drops a machine's connection, if up, and connects again at once, racing its addresses
     /// in their order, whichever answered last: the address the new connection uses, or
     /// [`Error::Unreachable`] when none answered (the supervisor then retries after its
@@ -1512,6 +1457,15 @@ impl Client {
                     .map(|m| m.saved.host_id.clone())
                     .collect::<Vec<_>>();
                 self.inner.library.wrote(&host_id, machines);
+            }
+            CommandBody::SetRemoteAccess { .. } => {
+                // This device follows its owner's change at once, not on its next connection.
+                self.inner
+                    .wireguard_asked
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&host_id);
+                return Ok(result);
             }
             _ => return Ok(result),
         }
@@ -2084,6 +2038,7 @@ async fn follow_profile(inner: Weak<Inner>, stop: CancellationToken) {
         inner.keep_vpn_routes(&mut machines);
         inner.tunnels.close_idle();
         renew_relay_tokens(&inner, &machines);
+        keep_hub_wireguard(&inner, &machines);
         keep_push(&inner, &machines);
     }
 }
@@ -2139,6 +2094,110 @@ fn renew_relay_tokens(inner: &Arc<Inner>, machines: &[Arc<Supervisor>]) {
                 inner.keep_relay_grant(&mut machines, &machine.saved.host_id, grant);
             }
         });
+    }
+}
+
+/// Keeps this device in herder's WireGuard on each connected hub, asked once per connection
+/// (`get_remote_access`): a hub that runs it and has no current key of this device's gets one
+/// made here (`enroll_wireguard`), saved with the hub beside its `wg://hub/` address; a hub
+/// that does not run it has this device forget its key and that address. A failure is logged
+/// and left until the next connection.
+fn keep_hub_wireguard(inner: &Arc<Inner>, machines: &[Arc<Supervisor>]) {
+    for machine in machines {
+        // Only a hub runs herder's WireGuard; it says it is one with its status.
+        let view = machine.view();
+        if view.connection != ConnectionState::Connected || view.hub.is_none() {
+            continue;
+        }
+        let connection = machine.connections();
+        {
+            let mut asked = inner
+                .wireguard_asked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if asked.get(&machine.saved.host_id) == Some(&connection) {
+                continue;
+            }
+            asked.insert(machine.saved.host_id.clone(), connection);
+        }
+        let (weak, machine) = (Arc::downgrade(inner), Arc::clone(machine));
+        tokio::spawn(async move {
+            let hub = machine.saved.host_id.clone();
+            let offer = match once(&machine, CommandBody::GetRemoteAccess).await {
+                Ok(CommandResult::RemoteAccess { remote_access }) => remote_access.wireguard,
+                Err(Error::Rejected { info }) if info.code == ErrorCode::Unsupported => None,
+                Ok(other) => return warn!(%hub, "get_remote_access was answered with {other:?}"),
+                Err(err) => return debug!(%hub, "cannot ask the hub about its WireGuard: {err}"),
+            };
+            let Some(inner) = weak.upgrade() else { return };
+            // The profile, not the machine, holds its enrollment as it is now.
+            let saved = match profile::load(&inner.config_dir) {
+                Ok(all) => all
+                    .into_iter()
+                    .find(|m| m.host_id == hub)
+                    .and_then(|m| m.wireguard),
+                Err(err) => return warn!("reading the profile: {err}"),
+            };
+            drop(inner);
+            let enrollment = match offer {
+                // Enrolled already, with the endpoint the hub gives now.
+                Some(offer)
+                    if offer.enrolled
+                        && saved.as_ref().is_some_and(|s| s.endpoint == offer.endpoint) =>
+                {
+                    return;
+                }
+                Some(_) => match enroll_hub_wireguard(&machine).await {
+                    Ok(enrollment) => Some(enrollment),
+                    Err(err) => {
+                        return warn!(%hub, "cannot enroll with the hub's WireGuard: {err}");
+                    }
+                },
+                None if saved.is_none() => return,
+                None => None,
+            };
+            let Some(inner) = weak.upgrade() else { return };
+            let mut machines = inner.lock();
+            let kept = inner.update(&mut machines, |all| {
+                let machine = saved_mut(all, &hub)?;
+                machine.addresses.retain(|address| {
+                    !matches!(address::wireguard(address), Some((tunnel, _)) if tunnel == wireguard::HUB)
+                });
+                if let Some(enrollment) = &enrollment {
+                    let route = address::through_tunnel(wireguard::HUB, &enrollment.hub_address);
+                    address::insert_ranked(&mut machine.addresses, route);
+                }
+                machine.wireguard = enrollment;
+                let kept = machine.addresses.clone();
+                machine.routes.keep(&kept);
+                machine.headers.retain(|address, _| kept.contains(address));
+                Ok(())
+            });
+            if let Err(err) = kept {
+                warn!(%hub, "saving this device's enrollment with the hub's WireGuard: {err}");
+            }
+        });
+    }
+}
+
+/// Enrolls a WireGuard key made now with the hub `machine`: the enrollment, its private key
+/// in it.
+async fn enroll_hub_wireguard(machine: &Supervisor) -> Result<profile::HubEnrollment, Error> {
+    let key = herder_wireguard::Key::generate().map_err(|message| Error::Local { message })?;
+    let body = CommandBody::EnrollWireGuard {
+        public_key: key.public().to_base64(),
+    };
+    match once(machine, body).await? {
+        CommandResult::WireGuardEnrolled { enrollment } => Ok(profile::HubEnrollment {
+            private_key: key.to_base64(),
+            hub_public_key: enrollment.hub_public_key,
+            endpoint: enrollment.endpoint,
+            address: enrollment.address,
+            hub_address: enrollment.hub_address,
+        }),
+        other => Err(Error::Local {
+            message: format!("the hub answered enroll_wireguard with {other:?}"),
+        }),
     }
 }
 

@@ -129,7 +129,6 @@ fn buttons(app: &App) -> Vec<Button> {
         }
         return vec![
             button("i", "import", char('i')),
-            button("⏎", "use here", enter()),
             button("w", "WireGuard", char('w')),
             button("c", "Cloudflare", char('c')),
             button("r", "reload", char('r')),

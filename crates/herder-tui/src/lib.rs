@@ -274,9 +274,6 @@ async fn run_in(config_dir: PathBuf) -> Result<()> {
                         let tunnels = client.wireguard_tunnels().map_err(|err| err.to_string());
                         let _ = tx.send(Msg::WireGuardTunnels(tunnels));
                     }
-                    Effect::SetHubWireGuard { host_id, enabled } => {
-                        set_hub_wireguard(&client, host_id, enabled, tx.clone());
-                    }
                     Effect::FrontDoorSignIn { host_id, address } => {
                         front_door_sign_in(&client, host_id, address, tx.clone());
                     }
@@ -624,33 +621,6 @@ fn import_wireguard(client: &Client, path: String, tx: mpsc::UnboundedSender<Msg
         let _ = tx.send(Msg::Notice(notice));
         let tunnels = client.wireguard_tunnels().map_err(|err| err.to_string());
         let _ = tx.send(Msg::WireGuardTunnels(tunnels));
-    });
-}
-
-/// Enrolls this device with `host_id`'s WireGuard, or removes it, then asks the hub what it
-/// offers and lists the configs again.
-fn set_hub_wireguard(
-    client: &Client,
-    host_id: herder_protocol::HostId,
-    enabled: bool,
-    tx: mpsc::UnboundedSender<Msg>,
-) {
-    let client = client.clone();
-    tokio::spawn(async move {
-        let notice = match client.set_hub_wireguard(host_id.clone(), enabled).await {
-            Ok(()) if enabled => "this device uses the hub's WireGuard".to_owned(),
-            Ok(()) => "this device no longer uses the hub's WireGuard".to_owned(),
-            Err(err) => format!("the hub's WireGuard: {err}"),
-        };
-        let _ = tx.send(Msg::Notice(notice));
-        let tunnels = client.wireguard_tunnels().map_err(|err| err.to_string());
-        let _ = tx.send(Msg::WireGuardTunnels(tunnels));
-        let origin = compose::Origin::RemoteAccess(remote_access::Sent::Get(host_id.clone()));
-        let result = client
-            .send(host_id, herder_protocol::CommandBody::GetRemoteAccess)
-            .await
-            .map_err(|err| err.to_string());
-        let _ = tx.send(Msg::Sent { origin, result });
     });
 }
 

@@ -591,7 +591,8 @@ over the fleet, for the selected machine; the same options as the apps' Remote a
   machine is selected. `i` asks for a config file's path and imports it (`import_wireguard`),
   named after the file; `d` removes the selected one (`j`/`k`).
 - **herder's WireGuard on the hub**: on a hub, from `get_remote_access`: where it is on and
-  whether this device uses it. `enter` uses it here or stops (`set_hub_wireguard`). Owners
+  whether this device uses it: every device signed in to the hub joins it on its own while it
+  is on, so there is no key for it. Owners
   press `w` to set the endpoint, `host:port` (the port bound is the one it names; empty turns
   it off), sent with `set_remote_access`, which keeps the rest of the hub's settings.
 - **Cloudflare**: `c` asks for the account id, then the API token, shown as dots; the token is
@@ -603,7 +604,7 @@ over the fleet, for the selected machine; the same options as the apps' Remote a
   one.
 - **Routes in use**: each machine's route and its last round trip; `o` in the fleet ranks them.
 
-Members see the hub's options and use its WireGuard; the keys that change the hub are refused
+Members see the hub's options; the keys that change the hub are refused
 with a notice. `r` asks again; esc goes back to the fleet. Snapshots: `remote_access_*`.
 
 ```text
@@ -612,8 +613,8 @@ with a notice. `r` asks again; esc goes back to the fleet. Snapshots: `remote_ac
  Your VPN                                            i import · d remove
  ▶ home-router  vpn.example.net:51820  up
 
- herder's WireGuard on the hub                 w set up · enter use here
-   on at home.example.net:51900 · used on this device
+ herder's WireGuard on the hub                                w set up
+   on at home.example.net:51900 · this device uses it away from home
 
  Cloudflare (account 0123456789abcdef)     c set up · l relay · h tunnel
    relay   ✓ up  https://herder-relay.example.workers.dev
@@ -626,7 +627,7 @@ with a notice. `r` asks again; esc goes back to the fleet. Snapshots: `remote_ac
    devbox  system VPN · 38 ms
    laptop  home network · 38 ms
    hub     internet · 3 ms
- j/k move  i import  d remove  enter use here  w WireGuard  c Cloudflare  l relay  h tunnel
+ j/k move  i import  d remove  w WireGuard  c Cloudflare  l relay  h tunnel
 ```
 
 ### 2.7 Switch account / provider / model (picker)

@@ -188,14 +188,6 @@ pub enum Effect {
     },
     /// Remove an imported WireGuard config, by its id; as [`Effect::ImportWireGuard`].
     RemoveWireGuard(String),
-    /// Enroll this device with a hub's WireGuard, or remove it; as
-    /// [`Effect::ImportWireGuard`], and the hub's offer is asked again.
-    SetHubWireGuard {
-        /// The hub.
-        host_id: HostId,
-        /// Whether to use it.
-        enabled: bool,
-    },
     /// Clear the screen and draw every cell anew, as after a resize.
     Repaint,
     /// Suspend the TUI and attach the local terminal to a daemon terminal.

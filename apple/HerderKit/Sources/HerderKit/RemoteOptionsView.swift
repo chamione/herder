@@ -15,8 +15,6 @@ struct RemoteActions {
     var removeTunnel: @MainActor (String) throws -> Void = { _ in }
     /// Puts a machine's address first and reconnects it through that address now.
     var connectThrough: @MainActor (HostId, String) async throws -> Void = { _, _ in }
-    /// Uses herder's WireGuard on the hub on this device, or stops.
-    var useHubWireGuard: @MainActor (Bool) async throws -> Void = { _ in }
     /// Sets what the hub sets up (owners).
     var setSettings: @MainActor (RemoteAccessSettings) async throws -> Void = { _ in }
     /// Keeps the Cloudflare API token on the hub (owners).
@@ -341,7 +339,8 @@ struct OwnVpnFacts: View {
     }
 }
 
-/// herder's WireGuard on the hub: to every device, whether it uses it; to an owner, its
+/// herder's WireGuard on the hub: to every device, whether it uses it (every device signed in
+/// to the hub joins it on its own); to an owner, its
 /// endpoint and port, to turn it on, change it or turn it off.
 struct HubWireGuardFacts: View {
     let options: RemoteOptions
@@ -357,14 +356,11 @@ struct HubWireGuardFacts: View {
         VStack(alignment: .leading, spacing: Space.p12) {
             if let on = options.hubWireGuard {
                 VStack(spacing: 0) {
-                    SettingRow(label: "Use on this device", hint: on) {
-                        Toggle("Use on this device", isOn: Binding(get: { options.enrolled }, set: { use in
-                            run { try await actions.useHubWireGuard(use) }
-                        }))
-                        .labelsHidden()
-                        .toggleStyle(.settings)
-                        .accessibilityIdentifier("remote-access-hub-wireguard-use")
+                    SettingRow(label: options.enrolled ? "This device uses it away from home"
+                                   : "This device joins it on its next connection", hint: on) {
+                        EmptyView()
                     }
+                    .accessibilityIdentifier("remote-access-hub-wireguard-status")
                 }
             }
             if options.owner, options.answered {
@@ -448,7 +444,7 @@ struct HubWireGuardFacts: View {
             scope: .hub(hubName), preposition: "on",
             consequences: ["Every device and machine that uses it loses this route and reconnects another way."],
             irreversible: "The hub’s WireGuard keys and every device’s pairing are deleted. Turned on again, it "
-                + "has new keys, and each device turns on Use on this device again.", perform: perform)
+                + "has new keys, and each device joins it again on its next connection.", perform: perform)
     }
 
     private func run(_ action: @escaping () async throws -> Void) {

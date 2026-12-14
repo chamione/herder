@@ -4,8 +4,8 @@
 //!
 //! `w` on a machine in the fleet opens it. Your own VPN's WireGuard configs are this
 //! device's, whatever machine is selected: `i` imports one from a file, `d` removes the one
-//! selected. On a hub, `get_remote_access` says what it offers: `enter` uses its WireGuard on
-//! this device or stops, and its owners set it up: `w` sets herder's WireGuard endpoint, `c`
+//! selected. On a hub, `get_remote_access` says what it offers and whether this device uses
+//! its WireGuard (it joins on its own), and its owners set it up: `w` sets herder's WireGuard endpoint, `c`
 //! the Cloudflare account and API token, `l` turns the relay on or off and `h` sets the
 //! tunnel's hostname. `r` asks again. Routes are ranked, pinned and disabled per machine
 //! with `o` in the fleet.
@@ -118,8 +118,6 @@ pub enum Input {
     Import,
     /// Remove the selected imported config.
     Remove,
-    /// Use the hub's WireGuard on this device, or stop.
-    UseHere,
     /// Set herder's WireGuard endpoint on the hub.
     WireGuard,
     /// Set the hub's Cloudflare account and token.
@@ -158,7 +156,6 @@ pub fn for_key(key: KeyEvent, screen: &RemoteAccess) -> Option<Action> {
             KeyCode::Char('r') => Input::Reload,
             KeyCode::Char('i') => Input::Import,
             KeyCode::Char('d') => Input::Remove,
-            KeyCode::Enter | KeyCode::Char(' ') => Input::UseHere,
             KeyCode::Char('w') => Input::WireGuard,
             KeyCode::Char('c') => Input::Cloudflare,
             KeyCode::Char('l') => Input::Relay,
@@ -333,27 +330,6 @@ impl App {
                     return vec![Effect::RemoveWireGuard(tunnel.id.clone())];
                 }
                 self.notice = Some("remote access: no config of your VPN to remove".to_owned());
-            }
-            Input::UseHere => {
-                let offered = match &screen.offer {
-                    Load::Loaded(offer) => offer.wireguard.as_ref(),
-                    _ => None,
-                };
-                match (&screen.hub, offered) {
-                    (Some(hub), Some(wireguard)) => {
-                        return vec![Effect::SetHubWireGuard {
-                            host_id: hub.clone(),
-                            enabled: !wireguard.enrolled,
-                        }];
-                    }
-                    _ => {
-                        self.notice = Some(
-                            "remote access: the hub's WireGuard is off; its owners turn it on \
-                             with w"
-                                .to_owned(),
-                        );
-                    }
-                }
             }
             Input::WireGuard => match owned_hub(screen, "WireGuard") {
                 Ok(_) => {

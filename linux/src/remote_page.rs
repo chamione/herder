@@ -131,8 +131,6 @@ impl Reader {
 
 /// Sends a remote access command to a hub.
 pub type Ask = Rc<dyn Fn(&HostId, CommandBody)>;
-/// Uses herder's WireGuard on a hub on this device, or stops.
-pub type UseWireGuard = Rc<dyn Fn(&HostId, bool)>;
 
 /// What the page does, beyond the client: Hub asks its hubs and keeps their answers.
 #[derive(Clone)]
@@ -141,8 +139,6 @@ pub struct Actions {
     pub sender: Option<Sender>,
     /// Sends a remote access command to the hub, keeping its answer.
     pub ask: Ask,
-    /// Uses herder's WireGuard on the hub on this device, or stops.
-    pub use_wireguard: UseWireGuard,
     pub open_machine: Rc<dyn Fn(&HostId)>,
     /// Draws again after a change only this device knows of, such as a config imported.
     pub changed: Rc<dyn Fn()>,
@@ -225,7 +221,8 @@ fn hub_wireguard_steps(reach: &Reach) -> Vec<SetupOption> {
                 "On your router, forward UDP port `{port}` to {name}. A hub in Kubernetes has it \
                  on its Service already."
             ),
-            "On each device, turn on **Use on this device**.".to_owned(),
+            "Each device signed in to the hub joins it on its own, on its next connection."
+                .to_owned(),
         ],
     }]
 }
@@ -1204,24 +1201,15 @@ impl RemotePage {
         };
         let mut facts: Vec<gtk::Widget> = Vec::new();
         if let Some(endpoint) = &options.hub_wireguard {
-            let switch = gtk::Switch::builder()
-                .active(options.enrolled)
-                .valign(gtk::Align::Center)
-                .build();
-            switch.update_property(&[gtk::accessible::Property::Label("Use on this device")]);
-            switch.set_widget_name("use-on-this-device");
-            let actions = self.actions();
-            let hub = hub.clone();
-            switch.connect_active_notify(move |switch| {
-                (actions.use_wireguard)(&hub, switch.is_active());
-            });
             let line = adw::ActionRow::builder()
-                .title("Use on this device")
+                .title(if options.enrolled {
+                    "This device uses it away from home"
+                } else {
+                    "This device joins it on its next connection"
+                })
                 .subtitle(endpoint)
                 .use_markup(false)
-                .activatable_widget(&switch)
                 .build();
-            line.add_suffix(&switch);
             facts.push(line.upcast());
         }
         if options.owner && options.answered {
@@ -1655,9 +1643,8 @@ pub fn setup(
                         said.append(&design::callout(
                             Tone::Success,
                             "herder’s VPN is on",
-                            "It shows as working once a device uses it away from home. On your \
-                             other devices, turn on Use on this device in Hub › Remote access › \
-                             herder’s VPN.",
+                            "It shows as working once a device uses it away from home. Your \
+                             devices join it on their own, each on its next connection.",
                             &[],
                         ));
                         turn.set_label("Done");
@@ -1696,7 +1683,7 @@ pub fn turning_off(options: &Options, hub: &str) -> DestructiveAction {
         recovery: None,
         irreversible: Some(
             "The hub’s WireGuard keys and every device’s pairing are deleted. Turned on again, it \
-             has new keys, and each device turns on Use on this device again."
+             has new keys, and each device joins it again on its next connection."
                 .to_owned(),
         ),
     }

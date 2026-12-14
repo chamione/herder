@@ -1,6 +1,6 @@
 # herder-client-core public API
 
-`CLIENT_API_VERSION = 31`
+`CLIENT_API_VERSION = 32`
 
 This is the reviewed reference for the API the TUI, the `herder` CLI and the native apps
 (SwiftUI, GTK4, Compose) build on. The rustdoc of each item is the detailed contract; this file
@@ -126,7 +126,7 @@ the daemon does not remember it, so a resend after a reconnect asks again.
 
 | Area      | Read                                                                 | Act                                                                                       |
 | --------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Machines  | `Client::machines`, `Client::changes`, `Machine::connection`, `quality`, `role`, `user_id`, `person_id`, `address_headers`, `pinned_address`, `disabled_addresses`, `front_doors`; `route_kind`; `Client::wireguard_tunnels` | `Client::sign_in`, `share`, `rename`, `set_addresses`, `set_address_headers`, `begin_front_door_sign_in` (`FrontDoorSignIn::url`, `finish`), `set_route`, `import_wireguard`, `remove_wireguard`, `set_hub_wireguard`, `set_push`, `reconnect`, `forget`, `unforget`, `suspend`, `wake`, `synced`; `FleetLink` |
+| Machines  | `Client::machines`, `Client::changes`, `Machine::connection`, `quality`, `role`, `user_id`, `person_id`, `address_headers`, `pinned_address`, `disabled_addresses`, `front_doors`; `route_kind`; `Client::wireguard_tunnels` | `Client::sign_in`, `share`, `rename`, `set_addresses`, `set_address_headers`, `begin_front_door_sign_in` (`FrontDoorSignIn::url`, `finish`), `set_route`, `import_wireguard`, `remove_wireguard`, `set_push`, `reconnect`, `forget`, `unforget`, `suspend`, `wake`, `synced`; `FleetLink` |
 | Sessions  | `Machine::sessions`, `Client::subscribe_session` → `SessionUpdate`, `Client::show_sessions`; a `UserMessage`'s `attachments`; `SessionHead::queue` | `send`: `CreateSession` (by account, by provider, or the project's default), `ArchiveSession`, `UnarchiveSession`, `SendPrompt` (with `images` and `files`), `GetAttachment` → `CommandResult::Attachment`, `GetLatestEvents` → `CommandResult::LatestEvents`, `Interrupt`, `RemoveQueued`, `MoveQueued`, `SendQueuedNow`, `MergeQueued` (see Prompt queue), `SetModel`, `SetPermissionMode`, `ComposeDown` |
 | Projects  | `Machine::projects`; a `Project`'s `remote`, the URL `CloneProject` clones it onto another machine from (none without a remote), `icon`, the hash of its icon, to cache it by, `icon_uploaded`, whether an owner uploaded it, and `icon_background`, the colour behind it | anyone: `send`: `GetProjectIcon` → `CommandResult::ProjectIcon` (`not_found` when it has none; fetch again when `icon` changes). Owners: `send`: `ListDirectory` → `CommandResult::Directory`, `AddProject` → `CommandResult::ProjectAdded`, `CloneProject` (a git URL or GitHub `owner/repo`, into a new folder, or without one into a folder named after the repository in the machine's projects dir; `conflict` when it exists) → `CommandResult::ProjectAdded`, `SetProjectSettings`, `RemoveProject` (refused with `conflict` while it has live sessions; deletes nothing on disk), `SetProjectIcon` (an `Image` of one of `PROJECT_ICON_MEDIA_TYPES`, at most `MAX_PROJECT_ICON_BYTES`, else `bad_request`; `None` goes back to the icon found in the clone) |
 | Approvals | `ApprovalRequested` / `QuestionAsked` / `…Escalated` / `…Resolved` / `QuestionAnswered` events; `SessionHead::children_need_you` | `send`: `AnswerApproval`, `AnswerQuestion`                                               |
@@ -187,7 +187,6 @@ everything stops once the last clone is dropped.
 | `import_wireguard(name: String, config: String) -> Result<WireGuardTunnel, Error>` | Imports a WireGuard config (a `.conf` file's text, or its QR code's) as the tunnel `name`, replacing one of the same id, for herder's own connections only; kept in this device's profile, private key included. Fails with `Local`, saying why, for a config herder cannot use. |
 | `wireguard_tunnels() -> Result<Vec<WireGuardTunnel>, Error>` | The imported tunnels, in import order, then each hub's this device enrolled with; without their keys. |
 | `remove_wireguard(id: String) -> Result<(), Error>` | Removes an imported tunnel and its key. `Local` for an unknown id. |
-| `async set_hub_wireguard(host_id: HostId, enabled: bool) -> Result<(), Error>` | Turns herder's own WireGuard on a hub on or off for this device: a key generated here, its public half enrolled with the hub, the hub's `wg://hub/…` address added; off undoes all three. Until P27.4 it fails with `Local`. |
 | `async set_push(registration: Option<PushRegistration>) -> Result<(), Error>` | Has every hub this device is signed in to push its notifications about sessions to `registration` (`register_push`), or stop with `None` (`unregister_push`): each connected hub at once, any other once it connects, each again on every connection. Kept in memory only: the app sets it on every launch. `Demo` in a demo. |
 | `async reconnect(host_id: HostId) -> Result<String, Error>` | Drops a machine's connection, if up, and connects again at once, racing its addresses in order: the address the new connection uses, or `Unreachable` when none answered. |
 | `forget(host_id: HostId) -> Result<(), Error>` | Unpairs a machine on this device; a hub's list never adds it back. |
@@ -1011,3 +1010,14 @@ or `NeedsGithub`, its message the host's own words. A GitHub repository named by
 is cloned over HTTPS when GitHub does not take the machine's SSH key, with `gh`'s
 credentials when it has `gh`, so a public repository clones on a machine with neither. The
 wire change is additive (protocol 6); the new `Machine` field moves `CLIENT_API_VERSION` to 31.
+
+### Devices join the hub's WireGuard on their own (client API 32)
+
+`Client::set_hub_wireguard` is gone: there is no per-device switch. On each connection to a
+hub, the client asks it `GetRemoteAccess`; while its WireGuard is on and this device has no
+current key there (`WireGuardOffer::enrolled` false, or a saved enrollment for another
+endpoint), it makes a key, enrolls it (`EnrollWireGuard`) and saves the enrollment with the hub
+and its `wg://hub/<hub address>` route; while it is off, the device forgets its enrollment and
+that route. A `SetRemoteAccess` sent through the client asks again at once, so the owner's own
+device follows the change without reconnecting. No wire change; removing the method moves
+`CLIENT_API_VERSION` to 32.

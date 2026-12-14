@@ -539,19 +539,6 @@ impl Client {
         Ok(self.inner.remove_wireguard(id)?)
     }
 
-    /// Turns herder's own WireGuard on a hub on or off for this device.
-    pub async fn set_hub_wireguard(
-        &self,
-        host_id: HostId,
-        enabled: bool,
-    ) -> Result<(), HerderError> {
-        let client = self.inner.clone();
-        call(&self.handle, async move {
-            client.set_hub_wireguard(host_id, enabled).await
-        })
-        .await
-    }
-
     /// Has every hub this device is signed in to push its notifications to `registration`,
     /// or stop with `None`; kept in memory only, so set it on every launch.
     pub async fn set_push(

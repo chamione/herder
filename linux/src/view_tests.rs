@@ -748,13 +748,10 @@ pub(crate) fn two_hubs() -> Vec<herder_client_core::Machine> {
     ]
 }
 
-/// The hub WireGuard switches this device asked for, by hub.
-pub(crate) type Switched = Rc<RefCell<Vec<(HostId, bool)>>>;
-
 /// The machines this device was asked to sign in to, by a link's dialog.
 pub type Logins = Rc<RefCell<Vec<herder_client_core::FleetMachine>>>;
 
-pub(crate) struct FakeOps(pub(crate) Switched, pub(crate) Logins);
+pub(crate) struct FakeOps(pub(crate) Logins);
 
 impl crate::machines::MachineOps for FakeOps {
     fn reconnect(&self, _: HostId) {}
@@ -771,20 +768,11 @@ impl crate::machines::MachineOps for FakeOps {
         shown: Box<dyn Fn(String)>,
         _: Box<dyn FnOnce(Result<String, crate::machines::Failed>)>,
     ) {
-        self.1.borrow_mut().push(machine);
+        self.0.borrow_mut().push(machine);
         shown("K7Q-4PD".to_owned());
     }
     fn share(&self, done: Box<dyn FnOnce(Result<herder_client_core::FleetLink, String>)>) {
         done(Ok(shared_link()));
-    }
-    fn set_hub_wireguard(
-        &self,
-        host_id: HostId,
-        enabled: bool,
-        done: Box<dyn FnOnce(Result<(), String>)>,
-    ) {
-        self.0.borrow_mut().push((host_id, enabled));
-        done(Ok(()));
     }
     fn install_provider(
         &self,
@@ -882,7 +870,7 @@ pub fn joining_with_pass() -> (MainWindow, Logins) {
     adw::init().expect("libadwaita initializes");
     let window = MainWindow::new(None);
     let logins: Logins = Rc::default();
-    window.set_ops(Rc::new(FakeOps(Rc::default(), Rc::clone(&logins))));
+    window.set_ops(Rc::new(FakeOps(Rc::clone(&logins))));
     window.show_machines(&two_hubs());
     window.root().present();
     window.open_link(&link_with_pass().to_string());
@@ -940,8 +928,7 @@ fn hub_hangs_each_hubs_machines_under_it_with_its_remote_access() {
             })
         })
     }));
-    let switched: Switched = Rc::default();
-    window.set_ops(Rc::new(FakeOps(Rc::clone(&switched), Rc::default())));
+    window.set_ops(Rc::new(FakeOps(Rc::default())));
     window.show_machines(&two_hubs());
     window.pick_for_test(crate::lists::Section::Hub);
     window.root().present();
@@ -1016,8 +1003,8 @@ fn hub_hangs_each_hubs_machines_under_it_with_its_remote_access() {
     let texts = window.hub_texts();
     for wanted in [
         "Remote access · home-hub",
-        "On · not used here",
-        "Use on this device",
+        "On · not joined yet",
+        "This device joins it on its next connection",
         "home.example.net:51900",
         "hub.example.com",
         "Turn off on hub…",
@@ -1025,18 +1012,6 @@ fn hub_hangs_each_hubs_machines_under_it_with_its_remote_access() {
     ] {
         assert!(has(&texts, wanted), "{wanted} in {texts:?}");
     }
-
-    // Using it on this device enrolls through the client, then asks the hub again.
-    let asked_before = asked.borrow().len();
-    let switches: Vec<gtk::Switch> = all_in(&window);
-    let switch = switches
-        .iter()
-        .find(|switch| switch.widget_name() == "use-on-this-device")
-        .expect("the switch");
-    switch.set_active(true);
-    settle(Duration::from_millis(50));
-    assert_eq!(*switched.borrow(), [(HostId::new("home-hub"), true)]);
-    assert!(asked.borrow().len() > asked_before);
 
     // A machine's row opens its page.
     window.hub_pop_to_root_for_test();
@@ -1073,8 +1048,7 @@ fn an_owner_whose_machines_work_only_at_home_turns_on_herders_vpn_in_three_steps
             })
         })
     }));
-    let switched: Switched = Rc::default();
-    window.set_ops(Rc::new(FakeOps(Rc::clone(&switched), Rc::default())));
+    window.set_ops(Rc::new(FakeOps(Rc::default())));
     let mut fleet = two_hubs();
     fleet[0].addresses = vec!["172.20.40.200:7448".to_owned()];
     fleet.remove(1);
@@ -1142,11 +1116,7 @@ fn an_owner_whose_machines_work_only_at_home_turns_on_herders_vpn_in_three_steps
         (set.port, set.endpoint.as_str()),
         (51900, "203.0.113.7:51900")
     );
-    // This device uses it too, and the card is gone.
-    assert_eq!(
-        switched.borrow().as_slice(),
-        [(HostId::new("home-hub"), true)]
-    );
+    // This device joins it on its own; the card is gone.
     assert!(!has(&window.hub_texts(), "Your machines work only at home"));
 }
 
@@ -1459,7 +1429,7 @@ fn a_machine_page_shows_its_sections_and_sends_their_changes() {
         log.borrow_mut().push((host_id, command.clone()));
         Box::pin(async move { page_answers(&command) })
     }));
-    window.set_ops(Rc::new(FakeOps(Rc::default(), Rc::default())));
+    window.set_ops(Rc::new(FakeOps(Rc::default())));
     let fleet = page_fleet();
     window.show_machines(&fleet);
     window.pick_for_test(crate::lists::Section::Hub);
@@ -2422,9 +2392,6 @@ impl crate::machines::MachineOps for RemoteOps {
     fn share(&self, done: Box<dyn FnOnce(Result<herder_client_core::FleetLink, String>)>) {
         done(Ok(shared_link()));
     }
-    fn set_hub_wireguard(&self, _: HostId, _: bool, done: Box<dyn FnOnce(Result<(), String>)>) {
-        done(Ok(()));
-    }
     fn install_provider(
         &self,
         host_id: HostId,
@@ -2652,7 +2619,7 @@ fn remote_access_reads_the_fleets_reach_and_changes_its_routes() {
         "Every machine on hub herder-hub-0",
         "This can’t be undone",
         "The hub’s WireGuard keys and every device’s pairing are deleted. Turned on again, it has \
-         new keys, and each device turns on Use on this device again.",
+         new keys, and each device joins it again on its next connection.",
         "Type home.example.net:51900 to confirm",
     ] {
         assert!(has(&texts, wanted), "{wanted} in {texts:?}");
@@ -4111,7 +4078,7 @@ fn hubs_add_shows_a_device_of_yours_the_fleet_code_and_link() {
     window.set_sender(Rc::new(move |host_id: HostId, command| {
         Box::pin(async move { hub_answers(&host_id, &command) })
     }));
-    window.set_ops(Rc::new(FakeOps(Rc::default(), Rc::default())));
+    window.set_ops(Rc::new(FakeOps(Rc::default())));
     // Signed in as no person, this device has nothing to share.
     let mut strangers = hub_fleet();
     for machine in &mut strangers {

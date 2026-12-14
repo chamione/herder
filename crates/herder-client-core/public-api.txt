@@ -1,4 +1,4 @@
-pub const CLIENT_API_VERSION: u32 = 31;
+pub const CLIENT_API_VERSION: u32 = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewAccount {
@@ -228,14 +228,6 @@ impl Client {
     pub async fn set_push(
         &self,
         registration: Option<PushRegistration>,
-    ) -> Result<(), Error> {}
-}
-
-impl Client {
-    pub async fn set_hub_wireguard(
-        &self,
-        host_id: HostId,
-        enabled: bool,
     ) -> Result<(), Error> {}
 }
 
