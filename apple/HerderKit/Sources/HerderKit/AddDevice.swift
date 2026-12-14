@@ -5,6 +5,9 @@ import SwiftUI
 #if os(iOS)
 import UIKit
 #endif
+#if os(macOS)
+import SystemConfiguration
+#endif
 
 /// A link Add a machine takes, scanned, pasted or opened: a request to approve, or the machines
 /// another device of yours shares.
@@ -152,19 +155,72 @@ final class FleetJoin {
     }
 
     /// The machines of a link to show, a row each, the hub first: one listed again, by its host
-    /// id or certificate, is left out, as is this device's old self.
+    /// id or certificate, or by its name at the same address, is left out, as is this device's
+    /// old self.
+    ///
+    /// A link carries a machine's host id only when a hub relays to it, so a machine set up
+    /// again under a new certificate is told apart from its old self by name and address. An
+    /// older sharer lists both, in the order it added them: the later one stays.
     nonisolated static func machines(_ machines: [FleetMachine], known: (String) -> String?,
                                      here: Set<String>) -> [FleetMachine] {
         var seen: Set<String> = []
-        let kept = machines.filter { machine in
-            let fresh = seen.insert(machine.fingerprint).inserted
+        let unique = machines.filter { machine in
+            seen.insert(machine.fingerprint).inserted
                 && machine.hostId.map { seen.insert("host:\($0)").inserted } ?? true
+        }
+        var places: Set<String> = []
+        let placed = unique.reversed().filter { machine in
+            guard let place = place(machine) else { return true }
+            return places.insert(place).inserted
+        }.reversed()
+        let names = Set(here.map(plainName))
+        let kept = placed.filter { machine in
             let oldSelf = known(machine.fingerprint) == nil
-                && machine.name.map { here.contains($0.lowercased()) } == true
-            return fresh && !oldSelf
+                && machine.name.map { names.contains(plainName($0)) } == true
+            return !oldSelf
         }
         return kept.filter { $0.pass != nil } + kept.filter { $0.pass == nil }
     }
+
+    /// A machine's name and the address it shows, lowercased: nil without a name.
+    private nonisolated static func place(_ machine: FleetMachine) -> String? {
+        guard let name = machine.name, !name.isEmpty else { return nil }
+        let host = machine.hosts.first { !$0.hasPrefix("hub://") } ?? machine.hosts.first ?? ""
+        return "\(plainName(name))@\(host.lowercased())"
+    }
+
+    /// `name` lowercased, its letters and digits only, without ".local": "MacBook-Air.local",
+    /// "MacBookAir" and "macbook air" are one name, as a Mac's host name and its daemon's
+    /// machine name may write it.
+    nonisolated static func plainName(_ name: String) -> String {
+        var name = name.lowercased()
+        if name.hasSuffix(".local") { name = String(name.dropLast(".local".count)) }
+        return String(name.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+    }
+
+    /// The names this device goes by besides its host name (`MachineRow.localNames`): on a Mac,
+    /// its computer name and, for "Tomas’s MacBook Air", "MacBook Air", which a Mac set up
+    /// again under another name still shares with its old self. Read from the system's
+    /// configuration, with no lookup.
+    static let deviceNames: Set<String> = {
+        #if os(macOS)
+        guard let computer = SCDynamicStoreCopyComputerName(nil, nil) as String? else { return [] }
+        var names: Set<String> = [computer]
+        for mark in ["’s ", "'s "] {
+            if let range = computer.range(of: mark, options: .backwards) {
+                names.insert(String(computer[range.upperBound...]))
+            }
+        }
+        if let local = SCDynamicStoreCopyLocalHostName(nil) as String? { names.insert(local) }
+        return names
+        #else
+        return []
+        #endif
+    }()
+
+    /// Whether this device holds a WireGuard config of the user's own server, as of the last
+    /// try: machines are then reached through it, and the line over the list says how it does.
+    private(set) var tunnelled = false
 
     /// Reaches every machine still to reach, all at once.
     func check() async {
@@ -172,6 +228,7 @@ final class FleetJoin {
     }
 
     private func check(_ indices: [Int]) async {
+        tunnelled = wireGuard.tunnels().contains { $0.hub == nil }
         await withTaskGroup(of: Void.self) { group in
             for index in indices {
                 group.addTask { await self.check(at: index) }
@@ -239,7 +296,14 @@ final class FleetJoin {
     @discardableResult
     func importWireGuard(name: String, config: String) throws -> Task<Void, Never> {
         try wireGuard.importConfig(name, config)
+        tunnelled = true
         return Task { await retry() }
+    }
+
+    /// Removes the imported WireGuard config `id`.
+    func removeWireGuard(_ id: String) throws {
+        try wireGuard.removeTunnel(id)
+        tunnelled = wireGuard.tunnels().contains { $0.hub == nil }
     }
 
     /// False when Face ID was closed, which stops signing in.
@@ -298,9 +362,31 @@ final class FleetJoin {
         return !tried.isEmpty && tried.allSatisfy { $0.state == .unreachable }
     }
 
-    /// The one line over the list when no machine answered, else nil.
+    /// The one line over the list, with its tone: how the imported WireGuard does while this
+    /// device has one, as every machine is reached through it, else why no machine answered
+    /// when none did. Nil when there is nothing to say for all of them.
+    func topLine(device: String) -> (tone: Tone, text: String)? {
+        if tunnelled {
+            let answered = rows.contains { row in
+                switch row.state {
+                case .ready, .signingIn, .signedIn: true
+                default: false
+                }
+            }
+            if rows.contains(where: { $0.state == .checking }) && !answered {
+                return (.info, "Connecting through WireGuard…")
+            }
+            return noneAnswered
+                ? (.warning, "WireGuard is on but your router didn’t answer: check the VPN on your router.")
+                : nil
+        }
+        return unreachable(device: device).map { (.warning, $0) }
+    }
+
+    /// The one line over the list when no machine answered and no WireGuard is imported, else
+    /// nil.
     func unreachable(device: String) -> String? {
-        guard noneAnswered else { return nil }
+        guard noneAnswered, !tunnelled else { return nil }
         let what = rows.contains { $0.machine.pass != nil } ? "your hub or machines" : rows.count == 1 ? "your machine" : "your machines"
         let they = rows.count == 1 ? "it’s" : "they’re"
         return "This \(device) can’t reach \(what). Join the Wi-Fi \(they) on, or turn on Tailscale."
@@ -449,7 +535,8 @@ extension Fleet {
 extension FleetJoin {
     /// Signing `fleet` in to the machines of `link`, as its person.
     convenience init(fleet: Fleet, link: FleetLink, authenticator: Authenticator = passkeyAuthenticator()) {
-        self.init(link, known: { fleet.machine(fingerprint: $0)?.name }, here: MachineRow.localNames,
+        self.init(link, known: { fleet.machine(fingerprint: $0)?.name },
+                  here: MachineRow.localNames.union(FleetJoin.deviceNames),
                   check: { try await fleet.reach($0) },
                   signIn: { try await fleet.join($0, as: link.person, with: authenticator) })
         wireGuard = WireGuardConfigs(tunnels: { fleet.wireGuardTunnels() },
@@ -743,8 +830,8 @@ struct JoinFleetContent: View {
         if showsProgress {
             FlowProgress(steps: ["Scan", "Sign in", "Done"], current: join.step)
         }
-        if let unreachable = join.unreachable(device: device) {
-            Callout(.warning, title: unreachable)
+        if let line = join.topLine(device: device) {
+            Callout(line.tone, title: line.text)
                 .accessibilityIdentifier("join-unreachable")
         }
         if join.toJoin > 0 {
@@ -793,7 +880,7 @@ private struct JoinWireGuard: View {
                                     tunnels = join.wireGuard.tunnels()
                                 },
                                 removeTunnel: { id in
-                                    try join.wireGuard.removeTunnel(id)
+                                    try join.removeWireGuard(id)
                                     tunnels = join.wireGuard.tunnels()
                                 }),
                             importing: $importing, scanFirst: true)

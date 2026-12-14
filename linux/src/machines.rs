@@ -422,7 +422,12 @@ impl Machines {
                 }
             };
             dialog.set_response_enabled("sign-in", false);
-            show(&message, "Connecting…", false);
+            let connecting = if tunnelled(ops.as_ref()) {
+                "Connecting through WireGuard…"
+            } else {
+                "Connecting…"
+            };
+            show(&message, connecting, false);
             let tries = Tries {
                 total: machines.len(),
                 failed: Vec::new(),
@@ -470,7 +475,7 @@ impl Machines {
     ) {
         if machines.is_empty() {
             dialog.set_can_close(true);
-            match left_line(&tries.failed, tries.total) {
+            match left_line(&tries.failed, tries.total, tunnelled(ops.as_ref())) {
                 None => dialog.set_response_label("close", "Done"),
                 Some(line) => {
                     show(message, &line, true);
@@ -524,6 +529,14 @@ impl Machines {
         };
         ops.log_in(machine, shown, done);
     }
+}
+
+/// Whether this computer holds a WireGuard config of the user's own server, which every
+/// machine is then tried through.
+fn tunnelled(ops: &dyn MachineOps) -> bool {
+    ops.wireguard_tunnels()
+        .iter()
+        .any(|tunnel| tunnel.kind == herder_client_core::WireGuardKind::Imported)
 }
 
 /// Where signing in to a link's machines stands.
@@ -609,13 +622,20 @@ fn reach(machine: &FleetMachine) -> Reach {
 }
 
 /// What is left once each of `total` machines was tried, in one line; `None` when none
-/// failed. When none answered, one line says why for all of them; else each that failed says
-/// why, by the address it was tried at.
-fn left_line(failed: &[(FleetMachine, Failed)], total: usize) -> Option<String> {
+/// failed. When none answered, one line says why for all of them: the router's VPN, when
+/// `tunnelled`, this computer holding a WireGuard config every machine was tried through;
+/// else each that failed says why, by the address it was tried at.
+fn left_line(failed: &[(FleetMachine, Failed)], total: usize, tunnelled: bool) -> Option<String> {
     if failed.is_empty() {
         return None;
     }
     if failed.len() == total && failed.iter().all(|(_, why)| *why == Failed::Unreachable) {
+        if tunnelled {
+            return Some(
+                "WireGuard is on but your router didn’t answer: check the VPN on your router."
+                    .to_owned(),
+            );
+        }
         let what = if failed.iter().any(|(m, _)| m.pass.is_some()) {
             "your hub or machines"
         } else if total == 1 {
@@ -674,13 +694,30 @@ fn show(message: &gtk::Label, text: &str, error: bool) {
 }
 
 /// The machines to sign in to: a fleet link's, a login link's, else the one at `address`.
-/// A fleet link's machines come once each, by certificate or host id, the hub first.
+/// A fleet link's machines come once each, by certificate or host id, or by name at the same
+/// address, the hub first, without this computer's old self.
 pub fn targets(link: &str, address: &str, fingerprint: &str) -> Result<Vec<FleetMachine>, String> {
+    let here = glib::host_name();
+    targets_here(link, address, fingerprint, &here)
+}
+
+/// [`targets`], on a computer named `here`: a machine of the link by that name is its old self,
+/// from before it was set up again, and is left out.
+///
+/// A link carries a machine's host id only when a hub relays to it, so a machine set up again
+/// under a new certificate is told apart from its old self by name and address. An older
+/// sharer lists both, in the order it added them: the later one stays.
+fn targets_here(
+    link: &str,
+    address: &str,
+    fingerprint: &str,
+    here: &str,
+) -> Result<Vec<FleetMachine>, String> {
     let link = link.trim();
     if !link.is_empty() {
         if let Ok(fleet) = FleetLink::from_str(link) {
             let mut seen = std::collections::HashSet::new();
-            let (hubs, rest): (Vec<_>, Vec<_>) = fleet
+            let unique: Vec<FleetMachine> = fleet
                 .machines
                 .into_iter()
                 .filter(|machine| {
@@ -690,6 +727,23 @@ pub fn targets(link: &str, address: &str, fingerprint: &str) -> Result<Vec<Fleet
                             .host_id
                             .as_ref()
                             .is_none_or(|id| seen.insert(format!("host:{id}")))
+                })
+                .collect();
+            let mut places = std::collections::HashSet::new();
+            let mut placed: Vec<FleetMachine> = unique
+                .into_iter()
+                .rev()
+                .filter(|machine| place(machine).is_none_or(|place| places.insert(place)))
+                .collect();
+            placed.reverse();
+            let here = plain_name(here);
+            let (hubs, rest): (Vec<_>, Vec<_>) = placed
+                .into_iter()
+                .filter(|machine| {
+                    machine
+                        .name
+                        .as_deref()
+                        .is_none_or(|name| here.is_empty() || plain_name(name) != here)
                 })
                 .partition(|machine| machine.pass.is_some());
             return Ok(hubs.into_iter().chain(rest).collect());
@@ -714,6 +768,27 @@ pub fn targets(link: &str, address: &str, fingerprint: &str) -> Result<Vec<Fleet
         vec![address.to_owned()],
         fingerprint,
     )])
+}
+
+/// A machine's name and the address it shows, lowercased: `None` without a name.
+fn place(machine: &FleetMachine) -> Option<String> {
+    let name = machine.name.as_deref().filter(|name| !name.is_empty())?;
+    let host = machine
+        .hosts
+        .iter()
+        .find(|host| !host.starts_with("hub://"))
+        .or(machine.hosts.first())
+        .map(|host| host.to_lowercase())
+        .unwrap_or_default();
+    Some(format!("{}@{host}", plain_name(name)))
+}
+
+/// `name` lowercased, its letters and digits only, without `.local`: `MacBook-Air.local` and
+/// `MacBookAir` are one name, as a host name and a daemon's machine name may write it.
+fn plain_name(name: &str) -> String {
+    let name = name.to_lowercase();
+    let name = name.strip_suffix(".local").unwrap_or(&name);
+    name.chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
 /// A machine's connection in words, with its round trip when connected.
@@ -865,9 +940,9 @@ mod tests {
         let home = machine("draugelis", "192.168.1.147:7447", "b");
         let public = machine("vps", "203.0.113.5:7447", "c");
         let unreachable = |m: &FleetMachine| (m.clone(), Failed::Unreachable);
-        assert_eq!(left_line(&[], 2), None);
+        assert_eq!(left_line(&[], 2, false), None);
         assert_eq!(
-            left_line(&[unreachable(&tailnet), unreachable(&home)], 2).as_deref(),
+            left_line(&[unreachable(&tailnet), unreachable(&home)], 2, false).as_deref(),
             Some(
                 "This computer can’t reach your machines. Join the Wi-Fi they’re on, or turn on Tailscale."
             )
@@ -879,7 +954,8 @@ mod tests {
                     unreachable(&home),
                     unreachable(&public)
                 ],
-                4
+                4,
+                false
             )
             .as_deref(),
             Some(
@@ -896,5 +972,40 @@ mod tests {
         let mut routed = machine("x", "hub://h-hub", "a");
         routed.hosts.push("172.20.10.89:7447".to_owned());
         assert_eq!(reach(&routed), Reach::Home);
+    }
+
+    /// With a WireGuard config imported, the line says the router didn't answer, not which
+    /// Wi-Fi to join.
+    #[test]
+    fn with_wireguard_the_line_says_the_router_did_not_answer() {
+        let home = machine("draugelis", "192.168.1.147:7447", "b");
+        assert_eq!(
+            left_line(&[(home, Failed::Unreachable)], 1, true).as_deref(),
+            Some("WireGuard is on but your router didn’t answer: check the VPN on your router.")
+        );
+    }
+
+    /// An older sharer lists a machine set up again twice, under two certificates and no host
+    /// id: the later one stays. This computer's old self, by any way of writing its name, is
+    /// left out.
+    #[test]
+    fn a_machine_listed_again_at_its_address_and_the_old_self_are_left_out() {
+        let vault = machine("herder-vault-0", "172.20.40.200:7447", "a");
+        let old = machine("draugelis", "192.168.1.147:7447", "b");
+        let new = machine("Draugelis", "192.168.1.147:7447", "c");
+        let old_self = machine("MacBookAir", "172.20.10.138:7447", "d");
+        let link = FleetLink {
+            person: herder_client_core::FleetPerson {
+                name: "Robin".to_owned(),
+                passkeys: vec!["cHJvYmU".to_owned()],
+            },
+            machines: vec![vault, old, old_self, new],
+        };
+        let kept: Vec<_> = targets_here(&link.to_string(), "", "", "MacBook-Air.local")
+            .expect("a link")
+            .into_iter()
+            .map(|machine| machine.fingerprint)
+            .collect();
+        assert_eq!(kept, ["a".repeat(64), "c".repeat(64)]);
     }
 }

@@ -262,6 +262,44 @@ import Testing
         #expect(machines.map(\.fingerprint) == [draugelis, again, current].map(\.fingerprint))
     }
 
+    /// An older sharer lists a machine set up again twice, under two certificates and no host
+    /// id: the one it added later stays. This Mac's old self goes by a name the Mac writes
+    /// otherwise ("MacBook-Air.local", "Tomas’s MacBook Air").
+    @Test func leavesOutAMachineListedAgainAtItsAddressAndTheOldSelfByAnyOfItsNames() {
+        let old = FleetMachine(hosts: ["192.168.1.147:7447"], fingerprint: String(repeating: "01", count: 32), name: "draugelis")
+        let new = FleetMachine(hosts: ["192.168.1.147:7447"], fingerprint: String(repeating: "02", count: 32), name: "Draugelis")
+        let vault = FleetMachine(hosts: ["172.20.40.200:7447"], fingerprint: String(repeating: "03", count: 32), name: "herder-vault-0")
+        let oldSelf = FleetMachine(hosts: ["172.20.10.138:7447"], fingerprint: String(repeating: "04", count: 32), name: "MacBookAir")
+        let machines = FleetJoin.machines([vault, old, oldSelf, new], known: { _ in nil },
+                                          here: MachineRow.names(host: "MacBook-Air.local"))
+        #expect(machines.map(\.fingerprint) == [vault, new].map(\.fingerprint))
+        let byComputerName = FleetJoin.machines([oldSelf], known: { _ in nil },
+                                                here: ["Tomas’s MacBook Air", "MacBook Air"])
+        #expect(byComputerName.isEmpty)
+        #expect(FleetJoin.plainName("MacBook-Air.local") == "macbookair")
+    }
+
+    /// With a WireGuard config imported, the line over the list says how the tunnel does, not
+    /// which Wi-Fi to join.
+    @Test func withWireGuardTheLineSaysHowTheTunnelDoes() async throws {
+        var tunnels: [RemoteOptions.Tunnel] = []
+        let join = FleetJoin(FleetLink(person: Self.person, machines: (1...2).map(Self.machine)), known: { _ in nil },
+                             check: { _ in throw HerderError.Unreachable(detail: "away") }) { _ in "ok" }
+        join.wireGuard.tunnels = { tunnels }
+        join.wireGuard.importConfig = { _, _ in
+            tunnels = [RemoteOptions.Tunnel(id: "wireguard", name: "WireGuard", endpoint: "88.135.27.77:51820",
+                                            allowedIps: ["0.0.0.0/0", "::/0"], up: true)]
+        }
+        await join.check()
+        #expect(join.topLine(device: "Mac")?.text == "This Mac can’t reach your machines. Join the Wi-Fi they’re on, or turn on Tailscale.")
+        let retrying = try join.importWireGuard(name: "WireGuard", config: "[Interface]")
+        #expect(join.tunnelled)
+        await retrying.value
+        #expect(join.unreachable(device: "Mac") == nil)
+        #expect(join.topLine(device: "Mac")?.text == "WireGuard is on but your router didn’t answer: check the VPN on your router.")
+        #expect(join.topLine(device: "Mac")?.tone == .warning)
+    }
+
     @Test func closingFaceIDStopsAndSigningInAgainSignsInToTheRest() async {
         var cancel = true
         var asked: [String] = []

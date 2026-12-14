@@ -109,6 +109,11 @@ async fn a_key_the_endpoint_does_not_have_gets_no_answer() {
         .err()
         .unwrap();
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    // It says the server is what did not answer, not the address behind it.
+    assert!(
+        error.to_string().contains("did not answer the handshake"),
+        "{error}"
+    );
 
     // Nor does anything that is not a handshake with the endpoint's key: not one byte back.
     let probe = UdpSocket::bind("127.0.0.1:0").await.unwrap();

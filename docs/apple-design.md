@@ -368,7 +368,13 @@ hub): "Can't reach it: Tailscale may be off on this iPhone" for a Tailscale addr
 (100.64.0.0/10, fd7a:115c:a1e0::/48, `*.ts.net`), "it's on your home network" for a private
 one, "may be on another network" otherwise, with its fix. When no machine answers, a warning
 `Callout` over the list says it once, "This Mac can't reach your hub or machines. Join the Wi-Fi
-they're on, or turn on Tailscale.", and each row only "Can't reach it". One **Try Again** under
+they're on, or turn on Tailscale.", and each row only "Can't reach it". Once a WireGuard config
+is imported, that line follows the tunnel instead: "Connecting through WireGuard…" while the
+machines are reached through it, then "WireGuard is on but your router didn't answer: check the
+VPN on your router." when none answered. A link's machine listed again by name at the same
+address (an older sharer lists a reinstalled machine twice, with no host id) is one row, the
+later; this Mac's old self is matched by its host name, computer name or model name ("MacBook
+Air"), ignoring case, hyphens and `.local`. One **Try Again** under
 the list tries every machine that needs you again. While a machine can't be reached, the step
 offers the import of Remote access (`OwnVpnFacts`) under it, for a device away from home that
 brought its router's config (a UniFi gateway's one-click VPN shows it as a QR code), with

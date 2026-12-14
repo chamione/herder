@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use boringtun::noise::errors::WireGuardError;
@@ -77,6 +78,9 @@ pub struct Tunnel {
     stop: CancellationToken,
     /// Tells the driver the device's network changed.
     roam: Arc<Notify>,
+    /// Whether the server ever answered a handshake: a connection that times out says whether
+    /// the server or the address behind it did not answer.
+    answered: Arc<AtomicBool>,
 }
 
 /// `err` from opening the tunnel's socket to `endpoint`, said in plain words when the system
@@ -129,6 +133,7 @@ impl Tunnel {
         );
         let stop = CancellationToken::new();
         let roam = Arc::new(Notify::new());
+        let answered = Arc::new(AtomicBool::new(false));
         tokio::spawn(
             Driver {
                 shared: Arc::clone(&shared),
@@ -138,6 +143,7 @@ impl Tunnel {
                 endpoint: config.endpoint.clone(),
                 retry: None,
                 recent: VecDeque::new(),
+                answered: Arc::clone(&answered),
             }
             .run(stop.clone(), Arc::clone(&roam)),
         );
@@ -146,6 +152,7 @@ impl Tunnel {
             endpoint: config.endpoint,
             stop,
             roam,
+            answered,
         })
     }
 
@@ -154,14 +161,18 @@ impl Tunnel {
         tokio::time::timeout(CONNECT_TIMEOUT, self.shared.connect(remote))
             .await
             .unwrap_or_else(|_| {
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
+                let (endpoint, secs) = (&self.endpoint, CONNECT_TIMEOUT.as_secs());
+                let message = if self.answered.load(Ordering::Relaxed) {
                     format!(
-                        "no answer from {remote} through the WireGuard server {} in {}s",
-                        self.endpoint,
-                        CONNECT_TIMEOUT.as_secs()
-                    ),
-                ))
+                        "no answer from {remote} through the WireGuard server {endpoint} in {secs}s"
+                    )
+                } else {
+                    format!(
+                        "the WireGuard server {endpoint} did not answer the handshake in {secs}s: \
+                         check the VPN on the router, and that this device's config is still on it"
+                    )
+                };
+                Err(io::Error::new(io::ErrorKind::TimedOut, message))
             })
     }
 
@@ -235,6 +246,8 @@ struct Driver {
     retry: Option<Retry>,
     /// The packets sent in the last [`REPLAY`], for a move to a new path.
     recent: VecDeque<(Instant, Vec<u8>)>,
+    /// Set once the server answers a handshake.
+    answered: Arc<AtomicBool>,
 }
 
 impl Driver {
@@ -355,6 +368,7 @@ impl Driver {
             // nothing.
             if response && input == datagram && !matches!(result, TunnResult::Err(_)) {
                 self.retry = None;
+                self.answered.store(true, Ordering::Relaxed);
             }
             match result {
                 TunnResult::WriteToNetwork(sent) => {

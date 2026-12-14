@@ -171,7 +171,12 @@ pub(crate) fn parse(name: &str, text: &str) -> Result<Imported, String> {
             return Err(at(format!("{line:?} is not `Key = value`")));
         };
         let (key, value) = (key.trim().to_ascii_lowercase(), value.trim());
-        let list = || value.split(',').map(str::trim).filter(|v| !v.is_empty());
+        // Commas, as `wg-quick` writes lists, or spaces, as some exports do.
+        let list = || {
+            value
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|v| !v.is_empty())
+        };
         match (&section, key.as_str()) {
             (Section::Interface, "privatekey") => private_key = Some(self::key(value).map_err(at)?),
             (Section::Interface, "address") => {
@@ -584,6 +589,52 @@ PersistentKeepalive = 25
             tunnel.view(false).kind,
             WireGuardKind::Imported,
             "the view carries no key"
+        );
+    }
+
+    /// A UniFi router's export as some gateways write it: lists by spaces, the full tunnel and
+    /// the home networks on lines of their own, an IPv6 address beside the IPv4 one, and a DNS
+    /// line. Every home address of the machines it is shared with goes through it.
+    #[test]
+    fn a_unifi_config_with_lists_by_spaces_routes_every_home_address() {
+        let text = "[Interface]
+PrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=
+Address = 192.168.3.2/32 fd00:3::2/128
+DNS = 192.168.3.1, fd00:3::1
+
+[Peer]
+PublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=
+AllowedIPs = 0.0.0.0/0 ::/0
+AllowedIPs = 192.168.1.0/24 172.20.40.0/24,172.20.10.0/24
+Endpoint = 88.135.27.77:51820
+";
+        let tunnel = parse("WireGuard", text).unwrap();
+        assert_eq!(tunnel.addresses, ["192.168.3.2/32", "fd00:3::2/128"]);
+        assert_eq!(
+            tunnel.allowed_ips,
+            [
+                "0.0.0.0/0",
+                "::/0",
+                "192.168.1.0/24",
+                "172.20.40.0/24",
+                "172.20.10.0/24"
+            ]
+        );
+        tunnel_config(&tunnel).unwrap();
+        let mut addresses: Vec<String> = ["192.168.1.147:7447", "[fd00::5]:7447", "hub://h"]
+            .map(str::to_owned)
+            .to_vec();
+        let tunnels = [(tunnel.id, tunnel.allowed_ips)];
+        assert!(crate::address::vpn_routes(&mut addresses, &tunnels));
+        assert_eq!(
+            addresses,
+            [
+                "192.168.1.147:7447",
+                "[fd00::5]:7447",
+                "wg://wireguard/192.168.1.147:7447",
+                "wg://wireguard/[fd00::5]:7447",
+                "hub://h"
+            ]
         );
     }
 

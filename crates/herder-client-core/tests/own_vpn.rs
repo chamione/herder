@@ -458,3 +458,44 @@ async fn a_new_device_signs_in_through_a_config_it_imports_before_any_machine() 
     drop(client);
     daemon.stop().await;
 }
+
+/// A UniFi router's full-tunnel export (`AllowedIPs = 0.0.0.0/0, ::/0`, an IPv6 address
+/// beside the IPv4 one, a DNS line) takes the sign-ins setup makes to every machine at once,
+/// each opening the tunnel if no other has yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_tunnel_config_takes_every_sign_in_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("host");
+    seed(&dir.join("data"), "s1");
+    let daemon = Daemon::start(&dir).await;
+    let (_, addresses, fingerprint) = daemon.claim_code().await;
+    let daemon_addr: SocketAddr = addresses[0].parse().unwrap();
+    let client = Client::open(
+        tmp.path().join("client").to_str().unwrap().to_owned(),
+        "herder-test".into(),
+    )
+    .unwrap();
+    let device = Key::generate().unwrap();
+    let endpoint = server(device, daemon_addr).await;
+    let path = Path::to(endpoint.local_addr()).await;
+    let config = format!(
+        "[Interface]\nPrivateKey = {}\nAddress = {DEVICE}/32, fd77::2/128\nDNS = 10.77.0.1\n\n\
+         [Peer]\nPublicKey = {}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {}\nPersistentKeepalive = 25\n",
+        device.to_base64(),
+        endpoint.public_key().to_base64(),
+        path.addr
+    );
+    client.import_wireguard("WireGuard".into(), config).unwrap();
+    let home = SocketAddr::new(HOME.into(), 7447).to_string();
+    let shared = FleetMachine::at(vec![home.clone(), "hub://abc".into()], fingerprint);
+    let (a, b, c) = tokio::join!(
+        client.sign_in_shared(shared.clone(), Vec::new()),
+        client.sign_in_shared(shared.clone(), Vec::new()),
+        client.sign_in_shared(shared.clone(), Vec::new())
+    );
+    assert!(a.is_ok(), "{:?}", a.err());
+    assert!(b.is_ok(), "{:?}", b.err());
+    assert!(c.is_ok(), "{:?}", c.err());
+    drop((a, b, c));
+    daemon.stop().await;
+}
