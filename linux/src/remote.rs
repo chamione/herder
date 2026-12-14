@@ -205,7 +205,7 @@ impl Route {
             Self::Internet => "Internet".to_owned(),
             Self::Hub(hub) => format!("Through {hub}"),
             Self::OwnVpn => "Your WireGuard".to_owned(),
-            Self::HubWireGuard => "Hub WireGuard".to_owned(),
+            Self::HubWireGuard => "herder’s VPN".to_owned(),
             Self::Relay => "Cloudflare relay".to_owned(),
         }
     }
@@ -295,6 +295,73 @@ pub mod ipv4 {
     pub fn is_tailscale(ip: u32) -> bool {
         ip >> 22 == 401
     }
+}
+
+/// What the address typed for home, in herder's VPN's setup, says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HomeAddress {
+    Empty,
+    /// A public name or IP, as devices send to it: "home.example.net:51900".
+    Reachable(String),
+    /// An address in 100.64.0.0/10, which a provider shares among its customers behind
+    /// CGNAT: nothing from outside reaches the router at it.
+    SharedByProvider,
+    /// An address inside a home network, not the one the router has on the internet.
+    InsideHome,
+}
+
+impl HomeAddress {
+    /// What `typed` ("home.example.net", "203.0.113.7", either with a port) says, the hub's
+    /// WireGuard on `port`.
+    pub fn new(typed: &str, port: u16) -> Self {
+        let host = host_of(typed.trim());
+        if host.is_empty() {
+            return Self::Empty;
+        }
+        match ipv4::parse(&host) {
+            Some(ip) if ipv4::is_tailscale(ip) => Self::SharedByProvider,
+            Some(ip) if ipv4::is_home(ip) || ip >> 24 == 127 => Self::InsideHome,
+            _ => Self::Reachable(format!("{host}:{port}")),
+        }
+    }
+
+    /// Why it can't be used, a callout's title and message; `None` when it can.
+    pub fn problem(&self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Empty | Self::Reachable(_) => None,
+            Self::SharedByProvider => Some((
+                "Your internet provider shares this address",
+                "It’s behind CGNAT, so nothing from outside reaches your router. Use Cloudflare \
+                 instead: Hub › Remote access › Cloudflare.",
+            )),
+            Self::InsideHome => Some((
+                "That address is inside your home",
+                "Use the one your router has on the internet: its status page shows it.",
+            )),
+        }
+    }
+
+    /// The home address of `hub` its router forwards to: "172.20.40.200"; `None` when it
+    /// lists none.
+    pub fn lan(hub: &Machine) -> Option<String> {
+        hub.addresses
+            .iter()
+            .map(|address| host_of(address))
+            .find(|host| ipv4::parse(host).is_some_and(ipv4::is_home))
+    }
+}
+
+/// The port forward, with the hub's values: "On your router, forward UDP port 51900 to
+/// 172.20.40.200, herder-hub's home address."
+pub fn forward(port: u16, lan: Option<&str>, hub_name: &str) -> String {
+    let target = lan.map_or_else(
+        || hub_name.to_owned(),
+        |lan| format!("{lan}, {hub_name}’s home address"),
+    );
+    format!(
+        "On your router, forward UDP port {port} to {target}. A hub in Kubernetes takes it on its \
+         Service."
+    )
 }
 
 /// An IPv4 network interface of this device that is up.
@@ -471,6 +538,9 @@ impl Tunnel {
 
 /// The hub's WireGuard port unless set otherwise.
 pub const DEFAULT_PORT: u16 = herder_protocol::DEFAULT_WIREGUARD_PORT;
+
+/// What a route set up but not yet seen working says.
+pub const SHOWS_ONCE_USED: &str = "Shows as working once this device uses it away from home";
 
 /// The hub secret the Cloudflare API token is kept in, where `herder hub tunnel` puts it
 /// too, so either finds the other's.
@@ -1024,11 +1094,11 @@ impl Reach {
             .cloned()
     }
 
-    /// What carries the fleet from outside now, for the summary: "the hub", "Tailscale".
+    /// What carries the fleet from outside now, for the summary: "herder’s VPN", "Tailscale".
     fn carriers(&self) -> Vec<String> {
         [
-            (self.hub.state(), "the hub"),
-            (self.options.hub_wireguard_state(), "Hub WireGuard"),
+            (self.hub.state(), "the hub’s public address"),
+            (self.options.hub_wireguard_state(), "herder’s VPN"),
             (self.options.own_vpn_state(), "your WireGuard"),
             (self.tailscale_state, "Tailscale"),
             (self.router_state, "a VPN app on this device"),
@@ -1040,49 +1110,81 @@ impl Reach {
         .collect()
     }
 
-    /// Where the fleet is reached from, in a few words: the Hub tab row's title.
-    pub fn headline(&self) -> &'static str {
-        match self.overall() {
-            State::Working => "Reachable from anywhere",
-            State::WontWork => "Not reachable from outside",
-            State::Unseen | State::Idle => "Not seen from outside yet",
-            State::NotSetUp => "Reached only at home",
-        }
-    }
-
-    /// The fleet's reach in a sentence, the Remote access page's status: "Reachable from
-    /// anywhere, through the hub and Tailscale".
-    pub fn summary(&self) -> String {
+    /// Where the fleet is reached from, in one plain sentence: the Hub tab row's title.
+    /// "Works only at home", "Works from anywhere through herder’s VPN".
+    pub fn headline(&self) -> String {
         if self.overall() == State::Working {
-            return format!("{}, through {}", self.headline(), joined(&self.carriers()));
+            return format!("Works from anywhere through {}", joined(&self.carriers()));
         }
+        let set = |through: &str| format!("Set to work from anywhere through {through}");
         if self.hub.state() == State::WontWork {
-            return format!(
-                "The hub’s public address {} doesn’t reach it from outside",
-                self.hub.host().unwrap_or_default()
-            );
+            "Works only at home".to_owned()
+        } else if self.options.hub_wireguard.is_some() {
+            set("herder’s VPN")
+        } else if self.options.cloudflare_state() == State::Unseen {
+            set("Cloudflare")
+        } else if self.hub.state() == State::Unseen {
+            set("the hub’s public address")
+        } else if self.options.own_vpn_state() == State::Idle {
+            set("your WireGuard")
+        } else {
+            "Works only at home".to_owned()
         }
-        if self.hub.state() == State::Unseen {
-            return "The hub has a public address, not seen working from outside yet".to_owned();
-        }
-        if self.tailscale_state == State::Unseen {
-            return "Machines have Tailscale addresses, not seen answering on them yet".to_owned();
-        }
-        self.headline().to_owned()
     }
 
-    /// The Hub tab row's second line: what carries the fleet, or what is wrong; empty when
-    /// the headline says it all.
+    /// The Hub tab row's second line: what is wrong or what is left; empty when the
+    /// headline says it all.
     pub fn detail(&self) -> String {
         if self.overall() == State::Working {
-            return format!("Through {}", joined(&self.carriers()));
-        }
-        let summary = self.summary();
-        if summary == self.headline() {
             String::new()
+        } else if self.hub.state() == State::WontWork {
+            format!(
+                "The hub’s public address {} doesn’t reach it from outside",
+                self.hub.host().unwrap_or_default()
+            )
+        } else if self.options.hub_wireguard.is_some() {
+            if self.options.enrolled {
+                SHOWS_ONCE_USED.to_owned()
+            } else {
+                "This device doesn’t use it yet: turn on Use on this device under herder’s VPN"
+                    .to_owned()
+            }
+        } else if self.options.cloudflare_state() == State::Unseen {
+            "Cloudflare is still setting it up".to_owned()
+        } else if self.hub.state() == State::Unseen || self.options.own_vpn_state() == State::Idle {
+            SHOWS_ONCE_USED.to_owned()
+        } else if self.tailscale_state == State::Unseen {
+            "Your machines have Tailscale addresses: with Tailscale on this device, they work \
+             from anywhere"
+                .to_owned()
         } else {
-            summary
+            String::new()
         }
+    }
+
+    /// The fleet's reach in a sentence or two, the Remote access page's status.
+    pub fn summary(&self) -> String {
+        let detail = self.detail();
+        if detail.is_empty() {
+            self.headline()
+        } else {
+            format!("{}. {detail}.", self.headline())
+        }
+    }
+
+    /// Whether the owner's hub runs no way in from outside (herder's VPN, a tunnel, the
+    /// relay, a public address) and nothing else reaches the fleet away from home: Hub's
+    /// Needs you offers herder's VPN.
+    pub fn only_at_home(&self) -> bool {
+        let options = &self.options;
+        options.owner
+            && options.answered
+            && options.hub_wireguard.is_none()
+            && options.relay.is_none()
+            && options.tunnel.is_none()
+            && options.imported().is_empty()
+            && self.hub.address.is_none()
+            && self.overall() != State::Working
     }
 
     /// The fleet's state as one mark: working when any route works, else won't work when
@@ -1307,7 +1409,7 @@ impl Way {
             Self::Tailscale => "Tailscale",
             Self::VpnApp => "VPN app",
             Self::OwnVpn => "Your WireGuard",
-            Self::HubWireGuard => "Hub WireGuard",
+            Self::HubWireGuard => "herder’s VPN",
             Self::Cloudflare => "Cloudflare",
             Self::FrontDoor => "Browser sign-in",
         }
@@ -1535,10 +1637,9 @@ mod tests {
         );
         assert_eq!(
             reach.summary(),
-            "Reachable from anywhere, through the hub and Tailscale"
+            "Works from anywhere through the hub’s public address and Tailscale"
         );
-        assert_eq!(reach.headline(), "Reachable from anywhere");
-        assert_eq!(reach.detail(), "Through the hub and Tailscale");
+        assert_eq!(reach.detail(), "");
         assert_eq!(reach.overall(), State::Working);
         assert_eq!(reach.checked(), "Connected through it now");
         assert_eq!(
@@ -1594,10 +1695,10 @@ mod tests {
             now(),
         );
         assert_eq!(alone.overall(), State::WontWork);
-        assert_eq!(alone.headline(), "Not reachable from outside");
+        assert_eq!(alone.headline(), "Works only at home");
         assert_eq!(
             alone.summary(),
-            "The hub’s public address hub.example.com doesn’t reach it from outside"
+            "Works only at home. The hub’s public address hub.example.com doesn’t reach it from outside."
         );
         assert_eq!(
             reach.checked(),
@@ -1650,7 +1751,7 @@ mod tests {
         assert_eq!(Way::VpnApp.value(&reach), "Working");
         assert_eq!(
             reach.summary(),
-            "Reachable from anywhere, through a VPN app on this device"
+            "Works from anywhere through a VPN app on this device"
         );
     }
 
@@ -1738,13 +1839,121 @@ mod tests {
             now(),
         );
         assert_eq!(reach.overall(), State::NotSetUp);
-        assert_eq!(reach.summary(), "Reached only at home");
+        assert_eq!(reach.summary(), "Works only at home");
         assert_eq!(reach.detail(), "");
         assert_eq!(Way::sorted(&reach), Way::ALL);
         assert!(!Way::ALL.iter().any(|way| way.set_up(&reach)));
         assert_eq!(Way::Tailscale.value(&reach), "Not set up");
         assert_eq!(Way::VpnApp.value(&reach), "None seen");
         assert_eq!(Way::HubWireGuard.value(&reach), "Needs a hub");
+    }
+
+    /// The hub at home only, owned, its machine at home, and what the hub said: nothing set
+    /// up for outside unless `offer` says otherwise.
+    fn home_only(offer: serde_json::Value, tailscale: bool) -> Reach {
+        let mut hub = machine("hub", "herder-hub-0", Vec::new());
+        hub.hosts = vec![
+            serde_json::from_value(json!({ "host_id": "work", "host_name": "work-mbp", "online": true, "last_seen": "2026-11-01T00:00:00Z" }))
+                .expect("a host"),
+        ];
+        hub.addresses = vec!["172.20.40.200:7448".to_owned()];
+        hub.address = Some("172.20.40.200:7448".to_owned());
+        let mut work = machine("work", "work-mbp", Vec::new());
+        work.addresses = vec!["hub://hub".to_owned()];
+        if tailscale {
+            work.addresses.push("100.101.4.2:7447".to_owned());
+        }
+        let mut options = Options {
+            hub: Some(HostId::new("hub")),
+            owner: true,
+            ..Options::default()
+        };
+        options.read(&serde_json::from_value(offer).expect("remote access"));
+        Reach::new(
+            &[hub, work],
+            Some(&HostId::new("hub")),
+            &HashMap::new(),
+            &[],
+            &Sightings::default(),
+            options,
+            now(),
+        )
+    }
+
+    #[test]
+    fn an_owner_whose_machines_work_only_at_home_is_told_in_a_sentence() {
+        let home = home_only(json!({}), true);
+        assert!(home.only_at_home());
+        assert_eq!(home.headline(), "Works only at home");
+        assert_eq!(
+            home.detail(),
+            "Your machines have Tailscale addresses: with Tailscale on this device, they work \
+             from anywhere"
+        );
+        let problem = crate::needs_you::only_at_home(&home).expect("a problem");
+        assert_eq!(problem.title, "Your machines work only at home");
+        assert_eq!(
+            problem.fix,
+            crate::needs_you::Fix::SetUpRemoteAccess {
+                hub: HostId::new("hub")
+            }
+        );
+        // A member is not asked, nor an owner once herder's VPN is on.
+        let mut member = home.clone();
+        member.options.owner = false;
+        assert!(!member.only_at_home());
+        let on = home_only(
+            json!({ "wireguard": { "endpoint": "home.example.net:51900", "enrolled": true } }),
+            false,
+        );
+        assert!(!on.only_at_home() && crate::needs_you::only_at_home(&on).is_none());
+        assert_eq!(
+            on.headline(),
+            "Set to work from anywhere through herder’s VPN"
+        );
+        assert_eq!(
+            on.summary(),
+            format!("{}. {SHOWS_ONCE_USED}.", on.headline())
+        );
+        let mut here = on.clone();
+        here.options.enrolled = false;
+        assert!(here.detail().starts_with("This device doesn’t use it yet"));
+    }
+
+    #[test]
+    fn the_home_address_is_checked_as_typed() {
+        assert_eq!(HomeAddress::new(" ", DEFAULT_PORT), HomeAddress::Empty);
+        assert_eq!(
+            HomeAddress::new(" home.example.net ", 51900),
+            HomeAddress::Reachable("home.example.net:51900".to_owned())
+        );
+        assert_eq!(
+            HomeAddress::new("203.0.113.7:1234", 51900),
+            HomeAddress::Reachable("203.0.113.7:51900".to_owned())
+        );
+        let shared = HomeAddress::new("100.72.1.9", 51900);
+        assert_eq!(shared, HomeAddress::SharedByProvider);
+        assert!(
+            shared
+                .problem()
+                .is_some_and(|(_, why)| why.contains("Cloudflare"))
+        );
+        assert_eq!(
+            HomeAddress::new("192.168.1.1", 51900),
+            HomeAddress::InsideHome
+        );
+        let mut hub = machine("hub", "herder-hub-0", Vec::new());
+        hub.addresses = vec![
+            "hub.tail1.ts.net:7448".to_owned(),
+            "172.20.40.200:7448".to_owned(),
+        ];
+        let lan = HomeAddress::lan(&hub);
+        assert_eq!(lan.as_deref(), Some("172.20.40.200"));
+        assert_eq!(
+            forward(51900, lan.as_deref(), "herder-hub-0"),
+            "On your router, forward UDP port 51900 to 172.20.40.200, herder-hub-0’s home \
+             address. A hub in Kubernetes takes it on its Service."
+        );
     }
 
     #[test]

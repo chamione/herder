@@ -520,7 +520,7 @@ pub fn card(reach: &Reach, named: bool, open: Rc<dyn Fn()>) -> adw::ActionRow {
             reach.headline()
         )
     } else {
-        reach.headline().to_owned()
+        reach.headline()
     };
     let row = adw::ActionRow::builder()
         .title(glib::markup_escape_text(&title))
@@ -1277,7 +1277,7 @@ impl RemotePage {
             let save = save.clone();
             endpoint.connect_changed(move |entry| save.set_sensitive(entry.text().contains(':')));
         }
-        let dialog = sheet("Hub WireGuard", None, &form, &save);
+        let dialog = sheet("herder’s VPN", None, &form, &save);
         let (page, hub, options, closing) =
             (self.clone(), hub.clone(), options.clone(), dialog.clone());
         save.connect_clicked(move |_| {
@@ -1551,6 +1551,133 @@ impl RemotePage {
             }),
         );
     }
+}
+
+/// Turns herder's VPN on at the hub with these settings, then uses it on this device, and
+/// says how that went.
+pub type TurnOn = Rc<dyn Fn(WireGuardSettings, Box<dyn FnOnce(Result<(), String>)>)>;
+
+/// Hub › Needs you's Set up… for an owner whose machines work only at home: herder's VPN on
+/// the hub in three plain steps, as the Mac app's `RemoteAccessSetupSheet`. The home's public
+/// address, the router's port forward with the hub's own values (`lan` its home address), then
+/// Turn on.
+// screen: remote-access-setup
+pub fn setup(
+    anchor: &impl IsA<gtk::Widget>,
+    reach: &Reach,
+    lan: Option<&str>,
+    turn_on: TurnOn,
+) -> adw::Dialog {
+    let options = &reach.options;
+    let hub_name = reach
+        .hub
+        .name
+        .clone()
+        .unwrap_or_else(|| "the hub".to_owned());
+    let port = options.wireguard_port.unwrap_or(DEFAULT_PORT);
+    let address = entry_row(
+        "Public IP or name, as 203.0.113.7 or home.example.net",
+        &remote::host_of(&options.wireguard_endpoint),
+    );
+    let first = fields(
+        "1 · Your home’s public address",
+        "Your router’s status page shows it. A dynamic DNS name is fine.",
+        &[address.upcast_ref()],
+    );
+    let problem = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let second = adw::PreferencesGroup::builder()
+        .title("2 · Forward one port on your router")
+        .description(remote::forward(port, lan, &hub_name))
+        .build();
+    let third = adw::PreferencesGroup::builder()
+        .title("3 · Turn it on")
+        .description(
+            "Only your paired devices get an answer; to anyone else the port looks closed.",
+        )
+        .build();
+    let said = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let steps = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    for part in [
+        first.upcast_ref::<gtk::Widget>(),
+        problem.upcast_ref(),
+        second.upcast_ref(),
+        third.upcast_ref(),
+    ] {
+        steps.append(part);
+    }
+    let content = form(&[steps.clone().upcast(), said.clone().upcast()]);
+    let turn = design::button("Turn on", Kind::Primary);
+    let answered = options.answered;
+    let check = {
+        let (turn, problem) = (turn.clone(), problem.clone());
+        move |typed: &str| {
+            let home = remote::HomeAddress::new(typed, port);
+            while let Some(child) = problem.first_child() {
+                problem.remove(&child);
+            }
+            if let Some((title, message)) = home.problem() {
+                problem.append(&design::callout(Tone::Warning, title, message, &[]));
+            }
+            turn.set_sensitive(answered && matches!(home, remote::HomeAddress::Reachable(_)));
+        }
+    };
+    check(&address.text());
+    address.connect_changed(move |entry| check(&entry.text()));
+    let dialog = sheet(
+        "Reach your machines from anywhere",
+        Some(&format!("herder’s VPN, on {hub_name}")),
+        &content,
+        &turn,
+    );
+    let done = Rc::new(std::cell::Cell::new(false));
+    let closing = dialog.clone();
+    turn.connect_clicked(move |turn| {
+        if done.get() {
+            closing.close();
+            return;
+        }
+        let remote::HomeAddress::Reachable(endpoint) =
+            remote::HomeAddress::new(&address.text(), port)
+        else {
+            return;
+        };
+        turn.set_sensitive(false);
+        let (turn, steps, said, done) = (turn.clone(), steps.clone(), said.clone(), done.clone());
+        turn_on(
+            WireGuardSettings { port, endpoint },
+            Box::new(move |result| {
+                while let Some(child) = said.first_child() {
+                    said.remove(&child);
+                }
+                match result {
+                    Ok(()) => {
+                        steps.set_visible(false);
+                        said.append(&design::callout(
+                            Tone::Success,
+                            "herder’s VPN is on",
+                            "It shows as working once a device uses it away from home. On your \
+                             other devices, turn on Use on this device in Hub › Remote access › \
+                             herder’s VPN.",
+                            &[],
+                        ));
+                        turn.set_label("Done");
+                        done.set(true);
+                    }
+                    Err(err) => {
+                        said.append(&design::callout(
+                            Tone::Danger,
+                            "Couldn’t turn it on",
+                            &err,
+                            &[],
+                        ));
+                    }
+                }
+                turn.set_sensitive(true);
+            }),
+        );
+    });
+    dialog.present(Some(anchor));
+    dialog
 }
 
 /// Turning the hub's WireGuard off, stated in full: every machine on the hub loses it.

@@ -192,7 +192,7 @@ enum WayIn: Hashable, CaseIterable {
         case .tailscale: "Tailscale"
         case .vpnApp: "VPN app"
         case .ownVpn: "Your WireGuard"
-        case .hubWireGuard: "Hub WireGuard"
+        case .hubWireGuard: "herder’s VPN"
         case .cloudflare: "Cloudflare"
         case .frontDoor: "Browser sign-in"
         }

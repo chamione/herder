@@ -18,6 +18,8 @@ struct HubProblem: Identifiable, Equatable {
         case claim
         /// Put these machines on your hub, so your other devices get them (`Fleet.linkToHub`).
         case linkToHub([HostId])
+        /// Set herder's VPN up on this hub (`RemoteAccessSetupSheet`).
+        case setUpRemoteAccess(HostId)
     }
 
     let id: String
@@ -110,10 +112,33 @@ extension HubProblem {
                           detail: detail, action: "Link", fix: .linkToHub(ready.map(\.hostId)))
     }
 
+    /// The owner's machines work only at home (`FleetReach.onlyAtHome`): Set Up… turns
+    /// herder's VPN on at the hub.
+    static func onlyAtHome(_ reach: FleetReach) -> HubProblem? {
+        guard reach.onlyAtHome, let hub = reach.hub.hostId else { return nil }
+        return HubProblem(id: "only-at-home", symbol: "house", title: "Your machines work only at home",
+                          detail: "Turn on herder’s VPN so your devices reach them from anywhere.",
+                          action: "Set Up…", fix: .setUpRemoteAccess(hub))
+    }
+
+    /// The reach of the first connected hub you own, from what it last said of its remote
+    /// access; nil until it said.
+    @MainActor static func ownHubReach(fleet: Fleet) -> FleetReach? {
+        let machines = fleet.machines
+        guard let hub = machines.first(where: { $0.isHub && $0.role == .owner && $0.connection == .connected }),
+              let offer = fleet.remoteOffers[hub.hostId] else { return nil }
+        var options = RemoteOptions(hub: hub.hostId, owner: true, tunnels: fleet.wireGuardTunnels())
+        options.read(offer)
+        let seen = RemoteSightings.decode(UserDefaults.standard.string(forKey: RemoteSightings.key) ?? "")
+        return FleetReach(machines: machines, hub: hub.hostId, interfaces: NetworkInterface.current(), seen: seen,
+                          options: options)
+    }
+
     @MainActor static func found(fleet: Fleet, directory: Directory?) -> [HubProblem] {
         var problems = Self.found(machines: fleet.machines, overview: ProvidersOverview(fleet: fleet),
                                   unclaimed: fleet.hasUnclaimed, directory: directory,
                                   latest: HerderRelease.shared.newest(), notOnHub: fleet.notOnHub)
+        if let reach = ownHubReach(fleet: fleet), let problem = onlyAtHome(reach) { problems.insert(problem, at: 0) }
         if let app = AppUpdate.shared?.found { problems.append(appUpdate(app)) }
         return problems
     }
@@ -182,6 +207,8 @@ struct HubView: View {
     @Environment(\.signPasskey) private var sign
     @State private var linking = false
     @State private var linkError: String?
+    /// The hub whose herder's VPN Needs you's Set Up… sets up.
+    @State private var settingUp: HostId?
 
     var body: some View {
         let machines = fleet.machines
@@ -241,6 +268,9 @@ struct HubView: View {
         }
         // Where each machine of yours backs up, for the machines not on your hub.
         .task(id: Self.linkable(machines)) { await fleet.refreshHubLogins(on: Self.linkable(machines)) }
+        .sheet(isPresented: Binding(get: { settingUp != nil }, set: { if !$0 { settingUp = nil } })) {
+            if let settingUp { RemoteAccessSetupSheet(fleet: fleet, hub: settingUp) }
+        }
         .navigationTitle("Hub")
         .toolbar {
             #if os(iOS)
@@ -258,6 +288,7 @@ struct HubView: View {
         case .signIn(let loginId): pages.open(.account(loginId: loginId))
         case .claim: fleet.offerClaim(in: $sheet)
         case .linkToHub(let hosts): link(hosts)
+        case .setUpRemoteAccess(let hub): settingUp = hub
         }
     }
 

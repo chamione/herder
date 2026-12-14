@@ -347,6 +347,12 @@ apple = "RemoteAccessPage"
 linux = "linux/src/remote_page.rs:RemotePage"
 
 [[screen]]
+id = "remote-access-setup"
+name = "Remote access: set up herder's VPN from Needs you"
+apple = "RemoteAccessSetupSheet"
+linux = "linux/src/remote_page.rs:setup"
+
+[[screen]]
 id = "address-headers"
 name = "Tunnel address headers"
 apple = "AddressHeadersSheet"

@@ -749,12 +749,12 @@ pub(crate) fn two_hubs() -> Vec<herder_client_core::Machine> {
 }
 
 /// The hub WireGuard switches this device asked for, by hub.
-type Switched = Rc<RefCell<Vec<(HostId, bool)>>>;
+pub(crate) type Switched = Rc<RefCell<Vec<(HostId, bool)>>>;
 
 /// The machines this device was asked to sign in to, by a link's dialog.
 pub type Logins = Rc<RefCell<Vec<herder_client_core::FleetMachine>>>;
 
-struct FakeOps(Switched, Logins);
+pub(crate) struct FakeOps(pub(crate) Switched, pub(crate) Logins);
 
 impl crate::machines::MachineOps for FakeOps {
     fn reconnect(&self, _: HostId) {}
@@ -945,7 +945,7 @@ fn hub_hangs_each_hubs_machines_under_it_with_its_remote_access() {
     window.show_machines(&two_hubs());
     window.pick_for_test(crate::lists::Section::Hub);
     window.root().present();
-    let card = "home-hub · Reached only at home";
+    let card = "home-hub · Set to work from anywhere through herder’s VPN";
     until("the hubs' remote access", || {
         settle(Duration::from_millis(10));
         has(&window.hub_texts(), card)
@@ -970,7 +970,7 @@ fn hub_hangs_each_hubs_machines_under_it_with_its_remote_access() {
         "spare",
         "Remote access",
         card,
-        "office-hub · Reached only at home",
+        "office-hub · Works only at home",
     ];
     let places: Vec<usize> = order.iter().map(|wanted| at(wanted)).collect();
     assert!(places.is_sorted(), "{order:?} in order in {texts:?}");
@@ -1048,6 +1048,106 @@ fn hub_hangs_each_hubs_machines_under_it_with_its_remote_access() {
     devbox.emit_activate();
     settle(Duration::from_millis(50));
     assert!(has(&window.hub_texts(), "127.0.0.1:7447"));
+}
+
+#[gtk::test]
+fn an_owner_whose_machines_work_only_at_home_turns_on_herders_vpn_in_three_steps() {
+    adw::init().expect("libadwaita initializes");
+    let window = MainWindow::new(None);
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&sent);
+    let on: Rc<RefCell<Option<serde_json::Value>>> = Rc::default();
+    window.set_sender(Rc::new(move |_: HostId, command: CommandBody| {
+        log.borrow_mut().push(command.clone());
+        // Nothing for outside until herder's VPN is turned on.
+        if let CommandBody::SetRemoteAccess { settings } = &command {
+            *on.borrow_mut() = Some(serde_json::json!({
+                "settings": settings,
+                "wireguard": { "endpoint": "203.0.113.7:51900", "enrolled": true },
+            }));
+        }
+        let offer = on.borrow().clone().unwrap_or_else(|| serde_json::json!({}));
+        Box::pin(async move {
+            Ok(CommandResult::RemoteAccess {
+                remote_access: serde_json::from_value(offer).expect("remote access"),
+            })
+        })
+    }));
+    let switched: Switched = Rc::default();
+    window.set_ops(Rc::new(FakeOps(Rc::clone(&switched), Rc::default())));
+    let mut fleet = two_hubs();
+    fleet[0].addresses = vec!["172.20.40.200:7448".to_owned()];
+    fleet.remove(1);
+    window.show_machines(&fleet);
+    window.pick_for_test(crate::lists::Section::Hub);
+    window.root().present();
+    until("the card", || {
+        settle(Duration::from_millis(10));
+        has(&window.hub_texts(), "Your machines work only at home")
+    });
+    assert!(has(&window.hub_texts(), "Works only at home"));
+    let buttons: Vec<gtk::Button> = all_in(&window);
+    buttons
+        .iter()
+        .find(|b| b.label().as_deref() == Some("Set up…"))
+        .expect("Set up…")
+        .emit_clicked();
+    settle(Duration::from_millis(20));
+    let dialog = top_dialog(&window);
+    let texts = dialog_texts(&dialog);
+    assert!(
+        has(
+            &texts,
+            "On your router, forward UDP port 51900 to 172.20.40.200, home-hub’s home address. A \
+             hub in Kubernetes takes it on its Service."
+        ),
+        "{texts:?}"
+    );
+    let turn = {
+        let mut buttons: Vec<gtk::Button> = Vec::new();
+        crate::window::find_all_for_test(dialog.upcast_ref(), &mut buttons);
+        buttons
+            .into_iter()
+            .find(|b| b.label().as_deref() == Some("Turn on"))
+            .expect("Turn on")
+    };
+    assert!(!turn.is_sensitive());
+    let address = entry(
+        &dialog,
+        "Public IP or name, as 203.0.113.7 or home.example.net",
+    );
+    // An address the provider shares can't be forwarded to: Cloudflare can.
+    address.set_text("100.72.1.9");
+    assert!(!turn.is_sensitive());
+    assert!(has(
+        &dialog_texts(&dialog),
+        "Your internet provider shares this address"
+    ));
+    address.set_text("203.0.113.7");
+    assert!(turn.is_sensitive());
+    turn.emit_clicked();
+    until("herder’s VPN on", || {
+        settle(Duration::from_millis(10));
+        has(&dialog_texts(&dialog), "herder’s VPN is on")
+    });
+    let set = sent
+        .borrow()
+        .iter()
+        .find_map(|command| match command {
+            CommandBody::SetRemoteAccess { settings } => settings.wireguard.clone(),
+            _ => None,
+        })
+        .expect("set");
+    assert_eq!(
+        (set.port, set.endpoint.as_str()),
+        (51900, "203.0.113.7:51900")
+    );
+    // This device uses it too, and the card is gone.
+    assert_eq!(
+        switched.borrow().as_slice(),
+        [(HostId::new("home-hub"), true)]
+    );
+    assert!(!has(&window.hub_texts(), "Your machines work only at home"));
 }
 
 /// `studio`, which runs the trash-can bot, and `laptop`, whose session came from a bot but
@@ -2409,6 +2509,10 @@ fn all_in<W: IsA<gtk::Widget>>(window: &MainWindow) -> Vec<W> {
     found
 }
 
+/// The remote fleet's reach, the Hub row's title and the page's status.
+const REACHED: &str =
+    "Works from anywhere through the hub’s public address, your WireGuard and Tailscale";
+
 #[gtk::test]
 fn remote_access_reads_the_fleets_reach_and_changes_its_routes() {
     adw::init().expect("libadwaita initializes");
@@ -2425,18 +2529,18 @@ fn remote_access_reads_the_fleets_reach_and_changes_its_routes() {
     window.pick_for_test(crate::lists::Section::Hub);
     window.root().present();
     until("the remote access row", || {
-        has(&window.hub_texts(), "Reachable from anywhere")
+        has(&window.hub_texts(), REACHED)
     });
     window
         .hub_rows()
         .into_iter()
-        .find(|row| row.title() == "Reachable from anywhere")
+        .find(|row| row.title() == REACHED)
         .expect("the row")
         .emit_activate();
     settle(Duration::from_millis(50));
 
     // The reach in a sentence, each machine's route, then every way in with its state.
-    let summary = "Reachable from anywhere, through the hub, your WireGuard and Tailscale";
+    let summary = REACHED;
     let texts = window.hub_texts();
     for wanted in [
         summary,
@@ -2452,7 +2556,7 @@ fn remote_access_reads_the_fleets_reach_and_changes_its_routes() {
         "VPN app",
         "Your WireGuard",
         "1 config · up now",
-        "Hub WireGuard",
+        "herder’s VPN",
         "Cloudflare",
         "Browser sign-in",
     ] {

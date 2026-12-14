@@ -13,6 +13,7 @@ use gtk::{gio, glib};
 use herder_client_core::{ConnectionState, Machine, RouteKind, route_kind};
 use herder_protocol::{
     CommandBody, CommandResult, HostId, PersonInfo, RemoteAccess, Role, SessionStatus, UpdateWhen,
+    WireGuardSettings,
 };
 
 use crate::directory::Directory;
@@ -144,7 +145,7 @@ pub fn route_name(address: &str, machines: &[Machine]) -> String {
         RouteKind::OwnVpn { .. } => "Your WireGuard".to_owned(),
         RouteKind::Direct => "Internet".to_owned(),
         RouteKind::SystemVpn => "Tailscale".to_owned(),
-        RouteKind::HubWireGuard => "Hub WireGuard".to_owned(),
+        RouteKind::HubWireGuard => "herder’s VPN".to_owned(),
         RouteKind::Tunnel => "Tunnel".to_owned(),
         RouteKind::Hub { hub } => format!(
             "Through {}",
@@ -512,7 +513,10 @@ impl HubPage {
             .collect();
         let directory = Directory::new(&machines, &self.state.borrow().people);
         let latest = self.state.borrow().latest.clone();
-        let problems = needs_you::found(&machines, directory.as_ref(), latest.as_deref());
+        let mut problems = needs_you::found(&machines, directory.as_ref(), latest.as_deref());
+        if let Some(problem) = reaches.iter().find_map(needs_you::only_at_home) {
+            problems.insert(0, problem);
+        }
         self.status.set_label(&needs_you::status(&problems));
         self.show_remote_page();
         self.show_hub_page(&cards);
@@ -598,6 +602,7 @@ impl HubPage {
                 });
             }
             Fix::OnTheMachine => {}
+            Fix::SetUpRemoteAccess { hub } => self.set_up_remote_access(hub),
             Fix::UseHubAccounts {
                 host_id,
                 machine,
@@ -992,6 +997,74 @@ impl HubPage {
                 }
             }),
         );
+    }
+
+    /// Opens herder's VPN's guided setup for `hub`.
+    fn set_up_remote_access(&self, hub: &HostId) {
+        let machines = self.state.borrow().all.clone();
+        let structure = Structure::new(&machines);
+        let Some(reach) = self
+            .reaches(&machines, &structure)
+            .into_iter()
+            .find(|reach| reach.options.hub.as_ref() == Some(hub))
+        else {
+            return;
+        };
+        let lan = machines
+            .iter()
+            .find(|m| &m.host_id == hub)
+            .and_then(remote::HomeAddress::lan);
+        let (page, hub) = (self.clone(), hub.clone());
+        remote_page::setup(
+            &self.page,
+            &reach,
+            lan.as_deref(),
+            Rc::new(move |settings, done| page.turn_on_vpn(&hub, settings, done)),
+        );
+    }
+
+    /// Turns herder's VPN on at `hub` with `settings`, keeping the rest of its remote access,
+    /// then uses it on this device; `done` says how that went.
+    fn turn_on_vpn(
+        &self,
+        hub: &HostId,
+        settings: WireGuardSettings,
+        done: Box<dyn FnOnce(Result<(), String>)>,
+    ) {
+        let Some(sender) = self.state.borrow().sender.clone() else {
+            return done(Err("Not connected".to_owned()));
+        };
+        let machines = self.state.borrow().all.clone();
+        let reach = self
+            .reaches(&machines, &Structure::new(&machines))
+            .into_iter()
+            .find(|reach| reach.options.hub.as_ref() == Some(hub));
+        let Some(reach) = reach else {
+            return done(Err("The hub isn’t connected".to_owned()));
+        };
+        let settings = reach.options.with_wireguard(Some(settings));
+        let reply = sender(
+            hub.clone(),
+            CommandBody::SetRemoteAccess {
+                settings: Box::new(settings),
+            },
+        );
+        let (page, hub) = (self.clone(), hub.clone());
+        glib::spawn_future_local(async move {
+            match reply.await {
+                Ok(CommandResult::RemoteAccess { remote_access }) => {
+                    page.state
+                        .borrow_mut()
+                        .remote
+                        .insert(hub.clone(), Remote::Answered(remote_access));
+                    page.use_wireguard(&hub, true);
+                    page.refresh();
+                    done(Ok(()));
+                }
+                Ok(other) => done(Err(format!("The hub answered {other:?}"))),
+                Err(err) => done(Err(remote::explain(&err))),
+            }
+        });
     }
 
     /// Opens the machine's page.

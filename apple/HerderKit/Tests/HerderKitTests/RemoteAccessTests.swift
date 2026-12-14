@@ -46,7 +46,7 @@ func interface(_ name: String, _ address: String, _ netmask: String = "255.255.2
         #expect(access.hub == FleetReach.Hub())
         #expect(access.tailscaleState == .notSetUp && access.router.state == .notSetUp)
         #expect(access.overall == .notSetUp)
-        #expect(access.summary == "Reached only at home" && access.detail == "")
+        #expect(access.summary == "Works only at home" && access.detail == "")
         #expect(WayIn.tailscale.value(access) == "Not set up" && WayIn.vpnApp.value(access) == "None seen")
         // What the hub runs needs one first.
         #expect(WayIn.hubWireGuard.value(access) == "Needs a hub" && WayIn.publicAddress.value(access) == "Needs a hub")
@@ -76,8 +76,8 @@ func interface(_ name: String, _ address: String, _ netmask: String = "255.255.2
         #expect(home.hub.frontDoor == ["cf-access-client-id", "cf-access-client-secret"])
         #expect(home.hub.relays == ["trash-can-01", "work-mbp"])
         #expect(home.checked == "Not seen working from outside yet")
-        #expect(home.summary == "Reachable from anywhere, through Tailscale")
-        #expect(home.headline == "Reachable from anywhere" && home.detail == "Through Tailscale")
+        #expect(home.summary == "Works from anywhere through Tailscale")
+        #expect(home.headline == "Works from anywhere through Tailscale" && home.detail == "")
         #expect(WayIn.publicAddress.value(home) == "hub.example.com")
         #expect(home.sightings == ["tailscale:h-can"])
 
@@ -85,7 +85,7 @@ func interface(_ name: String, _ address: String, _ netmask: String = "255.255.2
         machines[3].address = "wss://hub.example.com"
         let away = FleetReach(machines: machines, now: now)
         #expect(away.hub.state == .working && away.checked == "Connected through it now")
-        #expect(away.summary == "Reachable from anywhere, through the hub and Tailscale")
+        #expect(away.summary == "Works from anywhere through the hub’s public address and Tailscale")
         #expect(away.sightings.contains("hub:wss://hub.example.com"))
 
         // Back home, it is remembered.
@@ -93,7 +93,7 @@ func interface(_ name: String, _ address: String, _ netmask: String = "255.255.2
         let seen = ["hub:wss://hub.example.com": now.addingTimeInterval(-2 * 3600)]
         let later = FleetReach(machines: machines, seen: seen, now: now)
         #expect(later.hub.state == .working && later.checked == "Worked from outside 2h ago")
-        #expect(later.summary == "Reachable from anywhere, through the hub and Tailscale")
+        #expect(later.summary == "Works from anywhere through the hub’s public address and Tailscale")
     }
 
     /// A public name that resolves only to the LAN cannot work, and says so first.
@@ -120,7 +120,7 @@ func interface(_ name: String, _ address: String, _ netmask: String = "255.255.2
         }
         let alone = FleetReach(machines: nothingElse, resolved: ["home.example.net": ["172.20.40.200"]], now: now)
         #expect(alone.overall == .wontWork)
-        #expect(alone.summary == "The hub’s public address home.example.net doesn’t reach it from outside")
+        #expect(alone.summary == "Works only at home. The hub’s public address home.example.net doesn’t reach it from outside.")
         #expect(access.checked == "Resolves only to your local network (172.20.40.200)")
         #expect(access.hub.lookup == "home.example.net")
         // A hub with no public address is not set up.
@@ -155,7 +155,7 @@ func interface(_ name: String, _ address: String, _ netmask: String = "255.255.2
         #expect(away.router == FleetReach.Router(subnets: ["172.20.40.0/24"], state: .working))
         #expect(WayIn.vpnApp.value(away) == "Working")
         #expect(away.sightings.contains("vpn:172.20.40.0/24"))
-        #expect(away.summary == "Reachable from anywhere, through Tailscale and a VPN app on this device")
+        #expect(away.summary == "Works from anywhere through Tailscale and a VPN app on this device")
 
         // Tailscale's own tunnel is not a router's VPN, and at home the hub is on this network.
         let tailscale = interface("utun3", "100.101.2.3", "255.192.0.0")

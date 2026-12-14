@@ -11,6 +11,7 @@ use herder_protocol::{HostId, HostNeed, Role};
 use crate::design::{self, DestructiveAction, Kind, Scope, Tone};
 use crate::directory::{self, Directory, list};
 use crate::provider_versions::{self, is_newer, provider_name};
+use crate::remote::Reach;
 
 /// What a problem's button does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +36,8 @@ pub enum Fix {
         names: String,
         count: usize,
     },
+    /// Set herder's VPN up on this hub ([`crate::remote_page::setup`]).
+    SetUpRemoteAccess { hub: HostId },
 }
 
 /// Something on your machines with the one button that deals with it.
@@ -341,6 +344,21 @@ pub fn missing_devices(directory: &Directory) -> Vec<Problem> {
             })
         })
         .collect()
+}
+
+/// The owner's machines work only at home ([`Reach::only_at_home`]): Set up… turns herder's
+/// VPN on at the hub.
+pub fn only_at_home(reach: &Reach) -> Option<Problem> {
+    let hub = reach.hub.host_id.clone().filter(|_| reach.only_at_home())?;
+    Some(Problem {
+        id: "only-at-home".to_owned(),
+        suggestion: false,
+        icon: "go-home-symbolic",
+        title: "Your machines work only at home".to_owned(),
+        detail: "Turn on herder’s VPN so your devices reach them from anywhere.".to_owned(),
+        action: "Set up…".to_owned(),
+        fix: Fix::SetUpRemoteAccess { hub },
+    })
 }
 
 /// Hub's header line: "2 need you", or "Everything is set up" with nothing to fix.

@@ -133,6 +133,9 @@ public final class Fleet {
     /// Where each machine last said it backs up, so its page shows that at once; see
     /// `backupLink(of:)`.
     var backupLinks: [HostId: BackupLink] = [:]
+    /// What each hub last said of its remote access (`remoteAccess(of:)`), so Hub's Needs you
+    /// knows a hub that runs no way in from outside.
+    var remoteOffers: [HostId: Herder.RemoteAccess] = [:]
     /// The rebuild of `lists` waiting to run; see `listsChanged`.
     @ObservationIgnored private var listsRefresh: Task<Void, Never>?
     /// The sessions shown on screen now, whose turns ending are seen.

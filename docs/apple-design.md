@@ -260,10 +260,16 @@ primary button on the Mac and iPad, and the toolbar's + on iPhone. In order, the
   - With no hub, the section is **Machines**, and one line says what a hub would add, with
     **Add a hub…**.
 - **Remote access** (`RemoteAccessSection`, §4.4.1): one row that says how this fleet is
-  reached from outside home, "Reachable from anywhere" over "Through the hub and Tailscale"
-  when all is well. It opens the Remote access page. With several hubs, a row per hub, its
-  name leading ("draugelis-hub · Reached only at home"), each opening that hub's page
-  (`HubsRemoteAccessSection`).
+  reached from outside home in one plain sentence, "Works from anywhere through herder’s VPN"
+  when all is well, "Works only at home" when nothing does. It opens the Remote access page.
+  With several hubs, a row per hub, its name leading ("draugelis-hub · Works only at home"),
+  each opening that hub's page (`HubsRemoteAccessSection`). While an owner's hub runs no way in
+  from outside and nothing else reaches the fleet (`FleetReach.onlyAtHome`), Needs you leads
+  with "Your machines work only at home" and **Set Up…**, which opens
+  `RemoteAccessSetupSheet`: the home's public address (an address in 100.64.0.0/10 is called
+  out as CGNAT, pointing to Cloudflare), the router's UDP port forward with the hub's own
+  port and home address, then **Turn On**, which turns herder's VPN on at the hub and uses it
+  on this device.
 - **Updates** (`UpdatesSection`), only while there are any: a quiet row each for a newer
   herder ("herder 0.21.0 is out", Update) and newer provider CLIs ("Claude and Codex have
   updates", Update All). In the direct-download Mac app, a newer app for this Mac is one more
@@ -489,17 +495,18 @@ and `RemoteAccessReader` take it; with several hubs the page's title names it ("
 draugelis-hub"). Imported configs and Tailscale are this device's and show on every hub's page.
 
 **On the Hub tab** (`RemoteAccessSection`): a `SectionHeader` **Remote access** over one
-`DataRow` (`RemoteAccessRow`): the overall `RouteMark`, `FleetReach.headline` ("Reachable from
-anywhere", "Not seen from outside yet", "Not reachable from outside", "Reached only at home"),
-and under it `FleetReach.detail`: what carries the fleet ("Through the hub and Tailscale"), or
-what is wrong. It opens the page. With several hubs (`HubsRemoteAccessSection`), a row per hub,
+`DataRow` (`RemoteAccessRow`): the overall `RouteMark`, `FleetReach.headline`, one plain
+sentence ("Works from anywhere through herder’s VPN and Tailscale", "Set to work from anywhere
+through herder’s VPN", "Works only at home"), and under it `FleetReach.detail`: what is wrong
+or left ("Shows as working once this device uses it away from home"), empty when the headline
+says it all. It opens the page. With several hubs (`HubsRemoteAccessSection`), a row per hub,
 its name leading. A hub's own page has the same row.
 
 **The page** (`RemoteAccessView`, a `DetailPage`), top to bottom:
 
-1. **The header**: the title and `FleetReach.summary` as its live status ("Reachable from
-   anywhere, through the hub and Tailscale"; "The hub's public address home.example.net
-   doesn't reach it from outside"; "Reached only at home"). Its one primary action,
+1. **The header**: the title and `FleetReach.summary`, the headline and the detail, as its
+   live status ("Works from anywhere through the hub’s public address and Tailscale"; "Works
+   only at home. The hub's public address home.example.net doesn't reach it from outside."). Its one primary action,
    **Import WireGuard config…**, shows only while nothing reaches the fleet from outside; it
    opens Your WireGuard with its form.
 2. A warning `Callout` with **Try Again** when the hub could not say what it sets up (a hub too

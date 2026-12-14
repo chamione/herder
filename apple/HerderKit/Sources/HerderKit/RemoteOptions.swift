@@ -301,6 +301,7 @@ extension Fleet {
         guard case .remoteAccess(let offer) = try await client.send(hostId: hub, command: .getRemoteAccess) else {
             throw HerderError.Local(detail: "the hub did not say what it offers")
         }
+        remoteOffers[hub] = offer
         return offer
     }
 
@@ -308,6 +309,7 @@ extension Fleet {
     func setRemoteAccess(of hub: HostId, to settings: RemoteAccessSettings) async throws -> Herder.RemoteAccess {
         guard case .remoteAccess(let offer) = try await client.send(hostId: hub, command: .setRemoteAccess(settings: settings))
         else { throw HerderError.Local(detail: "the hub did not apply the settings") }
+        remoteOffers[hub] = offer
         return offer
     }
 

@@ -103,7 +103,7 @@ func homeTunnel(up: Bool = false) -> RemoteOptions.Tunnel {
         machines[1].addresses = ["172.20.40.9:7447"]
         machines[1].address = "172.20.40.9:7447"
         let access = FleetReach(machines: machines, options: options, now: now)
-        #expect(access.summary == "Reachable from anywhere, through your WireGuard")
+        #expect(access.summary == "Works from anywhere through your WireGuard")
         #expect(WayIn.ownVpn.value(access) == "1 config · up now")
         #expect(access.overall == .working)
     }

@@ -2760,3 +2760,95 @@ fn join_with_pass_screenshots() {
     settle(Duration::from_millis(1500));
     capture(&window.root(), &dir.join("waiting-for-approval.png"));
 }
+
+/// Hub's Needs you for an owner whose machines work only at home, and its guided setup of
+/// herder's VPN: the card, the three steps with an address typed, an address behind CGNAT,
+/// and the VPN on.
+#[gtk::test]
+#[ignore = "writes the PR's screenshots; needs a display"]
+fn remote_setup_screenshots() {
+    use herder_protocol::{CommandBody, CommandResult};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    adw::init().expect("libadwaita initializes");
+    crate::theme::load();
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+    let dir = out_dir("p27-offer-remote-access");
+    let window = MainWindow::new(None);
+    window.present();
+    window.set_size(1200, 900);
+    let on: Rc<RefCell<Option<serde_json::Value>>> = Rc::default();
+    window.set_sender(Rc::new(move |_, command: CommandBody| {
+        if let CommandBody::SetRemoteAccess { settings } = &command {
+            *on.borrow_mut() = Some(json!({
+                "settings": settings,
+                "wireguard": { "endpoint": "203.0.113.7:51900", "enrolled": true },
+            }));
+        }
+        let offer = on.borrow().clone().unwrap_or_else(|| json!({}));
+        Box::pin(async move {
+            Ok(match command {
+                CommandBody::GetRemoteAccess | CommandBody::SetRemoteAccess { .. } => {
+                    CommandResult::RemoteAccess {
+                        remote_access: serde_json::from_value(offer).expect("remote access"),
+                    }
+                }
+                other => crate::view_tests::remote_answers(&other)?,
+            })
+        })
+    }));
+    window.set_ops(Rc::new(crate::view_tests::FakeOps(
+        Rc::default(),
+        Rc::default(),
+    )));
+    // At home: the hub at its home address, the rest through it, Tailscale listed and silent.
+    let mut fleet = crate::view_tests::remote_fleet();
+    for machine in &mut fleet {
+        if machine.name == "herder-hub-0" {
+            machine.addresses = vec!["172.20.40.200:7448".to_owned()];
+            machine.address = Some("172.20.40.200:7448".to_owned());
+            machine.address_headers.clear();
+        } else {
+            let hub = "hub://herder-hub-0".to_owned();
+            if !machine.addresses.contains(&hub) {
+                machine.addresses.push(hub.clone());
+            }
+            machine.address = Some(hub);
+        }
+    }
+    window.show_machines(&fleet);
+    window.pick_for_test(crate::lists::Section::Hub);
+    settle(Duration::from_millis(1500));
+    let shot = |name: &str| {
+        settle(Duration::from_millis(600));
+        capture(&window.root(), &dir.join(format!("linux-{name}.png")));
+    };
+    shot("hub");
+    let mut buttons: Vec<gtk::Button> = Vec::new();
+    crate::window::find_all_for_test(window.root().upcast_ref(), &mut buttons);
+    buttons
+        .iter()
+        .find(|b| b.label().as_deref() == Some("Set up…"))
+        .expect("Set up…")
+        .emit_clicked();
+    settle(Duration::from_millis(300));
+    let mut entries: Vec<adw::EntryRow> = Vec::new();
+    crate::window::find_all_for_test(window.root().upcast_ref(), &mut entries);
+    let address = entries.last().expect("the address").clone();
+    address.set_text("100.72.1.9");
+    shot("setup-cgnat");
+    address.set_text("203.0.113.7");
+    shot("setup");
+    let mut buttons: Vec<gtk::Button> = Vec::new();
+    crate::window::find_all_for_test(window.root().upcast_ref(), &mut buttons);
+    buttons
+        .iter()
+        .find(|b| b.label().as_deref() == Some("Turn on"))
+        .expect("Turn on")
+        .emit_clicked();
+    settle(Duration::from_millis(500));
+    shot("setup-on");
+}

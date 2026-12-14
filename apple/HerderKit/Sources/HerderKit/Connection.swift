@@ -74,7 +74,7 @@ struct MachineRoute: Hashable {
         case .internet: "Internet"
         case .hub(let hub): "Through \(hub)"
         case .ownVpn: "Your WireGuard"
-        case .hubWireGuard: "Hub WireGuard"
+        case .hubWireGuard: "herder’s VPN"
         case .relay: "Cloudflare relay"
         }
     }

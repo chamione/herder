@@ -240,11 +240,11 @@ struct FleetReach: Equatable {
         return tunnelUses[tunnel.id]?.first { $0.instead != nil }
     }
 
-    /// What carries the fleet from outside now, for the summary: "the hub", "Tailscale".
+    /// What carries the fleet from outside now, for the summary: "herder’s VPN", "Tailscale".
     private var carriers: [String] {
         var names: [String] = []
-        if hub.state == .working { names.append("the hub") }
-        if options.hubWireGuardState == .working { names.append("Hub WireGuard") }
+        if hub.state == .working { names.append("the hub’s public address") }
+        if options.hubWireGuardState == .working { names.append("herder’s VPN") }
         if options.ownVpnState == .working { names.append("your WireGuard") }
         if tailscaleState == .working { names.append("Tailscale") }
         if router.state == .working { names.append("a VPN app on this device") }
@@ -252,31 +252,46 @@ struct FleetReach: Equatable {
         return names
     }
 
-    /// Where the fleet is reached from, in a few words: the Hub tab row's title.
+    /// Where the fleet is reached from, in one plain sentence: the Hub tab row's title. "Works
+    /// only at home", "Works from anywhere through herder’s VPN".
     var headline: String {
-        switch overall {
-        case .working: "Reachable from anywhere"
-        case .wontWork: "Not reachable from outside"
-        case .unseen, .idle: "Not seen from outside yet"
-        case .notSetUp: "Reached only at home"
-        }
+        if overall == .working { return "Works from anywhere through \(Self.joined(carriers))" }
+        if hub.state == .wontWork { return "Works only at home" }
+        if options.hubWireGuard != nil { return "Set to work from anywhere through herder’s VPN" }
+        if options.cloudflareState == .unseen { return "Set to work from anywhere through Cloudflare" }
+        if hub.state == .unseen { return "Set to work from anywhere through the hub’s public address" }
+        if options.ownVpnState == .idle { return "Set to work from anywhere through your WireGuard" }
+        return "Works only at home"
     }
 
-    /// The fleet's reach in a sentence, the Remote access page's status: "Reachable from
-    /// anywhere, through the hub and Tailscale".
-    var summary: String {
-        if overall == .working { return "\(headline), through \(Self.joined(carriers))" }
-        if hub.state == .wontWork { return "The hub’s public address \(hub.host ?? "") doesn’t reach it from outside" }
-        if hub.state == .unseen { return "The hub has a public address, not seen working from outside yet" }
-        if tailscaleState == .unseen { return "Machines have Tailscale addresses, not seen answering on them yet" }
-        return headline
-    }
-
-    /// The Hub tab row's second line: what carries the fleet, or what is wrong; empty when
-    /// the headline says it all.
+    /// The Hub tab row's second line: what is wrong or what is left; empty when the headline
+    /// says it all.
     var detail: String {
-        if overall == .working { return "Through " + Self.joined(carriers) }
-        return summary == headline ? "" : summary
+        if overall == .working { return "" }
+        if hub.state == .wontWork { return "The hub’s public address \(hub.host ?? "") doesn’t reach it from outside" }
+        if options.hubWireGuard != nil {
+            return options.enrolled ? Self.showsOnceUsed
+                : "This device doesn’t use it yet: turn on Use on this device under herder’s VPN"
+        }
+        if options.cloudflareState == .unseen { return "Cloudflare is still setting it up" }
+        if hub.state == .unseen || options.ownVpnState == .idle { return Self.showsOnceUsed }
+        if tailscaleState == .unseen {
+            return "Your machines have Tailscale addresses: with Tailscale on this device, they work from anywhere"
+        }
+        return ""
+    }
+
+    static let showsOnceUsed = "Shows as working once this device uses it away from home"
+
+    /// The fleet's reach in a sentence or two, the Remote access page's status.
+    var summary: String { detail.isEmpty ? headline : "\(headline). \(detail)." }
+
+    /// Whether the owner's hub runs no way in from outside (herder's VPN, a tunnel, the relay,
+    /// a public address) and nothing else reaches the fleet away from home: Hub's Needs you
+    /// offers herder's VPN.
+    var onlyAtHome: Bool {
+        options.owner && options.answered && options.hubWireGuard == nil && options.relay == nil
+            && options.tunnel == nil && options.imported.isEmpty && hub.address == nil && overall != .working
     }
 
     /// The fleet's state as one mark: working when any route works, else won't work when the
