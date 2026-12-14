@@ -61,7 +61,9 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: >-
           UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown
           UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
-        INFOPLIST_KEY_NSCameraUsageDescription: herder scans the QR code that herder pair prints, to pair with a machine, and takes photos you attach to a prompt.
+        INFOPLIST_KEY_NSCameraUsageDescription: >-
+          herder scans the QR code that herder pair prints, to pair with a machine, and your
+          router's WireGuard config, and takes photos you attach to a prompt.
         # NSBonjourServices, in App/Info.plist, lists the Multipeer service of setting up a device nearby.
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: >-
           herder connects to the machines you pair with, which may be on your local network,
@@ -266,6 +268,9 @@ targets:
         # The `herder` URL scheme; iOS's launch screen in it means nothing on the Mac.
         INFOPLIST_FILE: App/Info.plist
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        INFOPLIST_KEY_NSCameraUsageDescription: >-
+          herder scans the QR code of your router's WireGuard config, to reach your machines
+          away from home.
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: >-
           herder connects to the machines you pair with, which may be on your local network,
           and finds a new device of yours nearby while herder is open.
@@ -294,6 +299,9 @@ targets:
         ENABLE_HARDENED_RUNTIME: YES
         INFOPLIST_FILE: App/Info.plist
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        INFOPLIST_KEY_NSCameraUsageDescription: >-
+          herder scans the QR code of your router's WireGuard config, to reach your machines
+          away from home.
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: >-
           herder connects to the machines you pair with, which may be on your local network,
           and finds a new device of yours nearby while herder is open.

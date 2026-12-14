@@ -783,7 +783,7 @@ private struct JoinWireGuard: View {
         let join = join
         return SettingsGroup {
             VStack(alignment: .leading, spacing: Space.p8) {
-                Text("Away from home? Import your router’s WireGuard config, and herder reaches your machines through it.")
+                Text("Away from home? Scan the WireGuard QR code your router shows for this device, and herder reaches your machines through it.")
                     .font(Theme.meta).foregroundStyle(Theme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 OwnVpnFacts(access: FleetReach(machines: [], options: options),
@@ -796,7 +796,7 @@ private struct JoinWireGuard: View {
                                     try join.wireGuard.removeTunnel(id)
                                     tunnels = join.wireGuard.tunnels()
                                 }),
-                            importing: $importing)
+                            importing: $importing, scanFirst: true)
             }
             .padding(Theme.cellPadding)
         }

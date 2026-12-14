@@ -131,11 +131,15 @@ struct MachineRoutesList: View {
 }
 
 /// Your WireGuard server, through herder's own WireGuard client: each imported config with its
-/// status, and the form that imports one from a QR code, a file or its text.
+/// status, and the form that imports one from a QR code, a file or its text. A QR code, from
+/// the camera or a screenshot (chosen, dropped, or pasted on the Mac), is imported at once.
 struct OwnVpnFacts: View {
     let access: FleetReach
     let actions: RemoteActions
     @Binding var importing: Bool
+    /// Whether scanning the router's QR code comes first, as setup offers it: **Scan QR Code…**
+    /// is the button, and a file or the config's text one step in.
+    var scanFirst = false
     private var options: RemoteOptions { access.options }
     @State private var choosingFile = false
     @State private var scanning = false
@@ -147,10 +151,12 @@ struct OwnVpnFacts: View {
     @State private var removal: DestructiveAction?
 
     /// `config` fills the form with that text, as a screenshot shows it.
-    init(access: FleetReach, actions: RemoteActions, importing: Binding<Bool>, config: String = "") {
+    init(access: FleetReach, actions: RemoteActions, importing: Binding<Bool>, scanFirst: Bool = false,
+         config: String = "") {
         self.access = access
         self.actions = actions
         _importing = importing
+        self.scanFirst = scanFirst
         _config = State(initialValue: config)
     }
 
@@ -167,6 +173,16 @@ struct OwnVpnFacts: View {
             }
             if importing {
                 form
+            } else if scanFirst {
+                HStack(spacing: Space.p8) {
+                    Button("Scan QR Code…") { scanning = true }
+                        .buttonStyle(.primary)
+                        .accessibilityIdentifier("remote-access-scan-vpn")
+                    Button("File or Text…") { importing = true }
+                        .buttonStyle(.secondary)
+                        .accessibilityIdentifier("remote-access-import-vpn")
+                }
+                .controlSize(.small)
             } else {
                 Button(options.imported.isEmpty ? "Import WireGuard config…" : "Import Another…") { importing = true }
                     .buttonStyle(.secondary).controlSize(.small)
@@ -177,6 +193,30 @@ struct OwnVpnFacts: View {
             }
         }
         .destructiveConfirmation($removal)
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.item]) { result in
+            if case .success(let url) = result { read(url) }
+        }
+        #if os(iOS)
+        .fullScreenCover(isPresented: $scanning) { scanner }
+        #else
+        .sheet(isPresented: $scanning) { scanner }
+        .onDrop(of: [.fileURL, .image], isTargeted: nil) { providers in dropped(providers) }
+        #endif
+    }
+
+    /// The camera, looking for the QR code of a WireGuard config, which it imports at once.
+    private var scanner: some View {
+        QRScanner(
+            hint: "Point the camera at the QR code your router shows for this device’s WireGuard config.",
+            rejected: "That QR code holds no WireGuard config.",
+            otherwise: "Choose the .conf file, or a screenshot of the code, instead.",
+            close: { scanning = false }
+        ) { payload in
+            guard isWireGuardConfig(payload) else { return false }
+            config = payload
+            importConfig()
+            return true
+        }
     }
 
     /// An imported config's row: its mark, name and status (why it is not in use, when it is
@@ -226,47 +266,29 @@ struct OwnVpnFacts: View {
             }
             .controlSize(.small)
         }
-        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.item]) { result in
-            if case .success(let url) = result { read(url) }
-        }
-        #if os(iOS)
-        .fullScreenCover(isPresented: $scanning) {
-            QRScanner(
-                hint: "Point the camera at the QR code your router shows for this device’s WireGuard config.",
-                rejected: "That QR code holds no WireGuard config.",
-                otherwise: "Choose the .conf file instead.",
-                close: { scanning = false }
-            ) { payload in
-                guard isWireGuardConfig(payload) else { return false }
-                config = payload
-                error = nil
-                return true
-            }
-        }
-        #endif
     }
 
-    /// Where a config comes from: a file, and on iPhone a QR code.
+    /// Where a config comes from: the camera first, a QR code being how routers hand it out;
+    /// then a file, the config or a screenshot of its code; on the Mac a pasted screenshot.
     @ViewBuilder private var sources: some View {
-        Button("Choose File…") { choosingFile = true }.buttonStyle(.secondary)
-        #if os(iOS)
+        // The primary button until there is text to import.
         Button("Scan QR Code…") { scanning = true }
-            .buttonStyle(.secondary)
+            .buttonStyle(HerderButtonStyle(config.isEmpty ? .primary : .secondary))
             .accessibilityIdentifier("remote-access-scan-vpn")
+        Button("Choose File…") { choosingFile = true }.buttonStyle(.secondary)
+        #if os(macOS)
+        Button("Paste Image") { pasteImage() }
+            .buttonStyle(.secondary)
+            .help("Imports the QR code in a screenshot you copied.")
         #endif
     }
 
     @ViewBuilder private var finish: some View {
         Button("Cancel") { close() }.buttonStyle(.ghost)
-        Button("Import") {
-            perform {
-                try actions.importConfig(name.isEmpty ? "WireGuard" : name, config)
-                close()
-            }
-        }
-        .buttonStyle(.primary)
-        .disabled(config.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        .accessibilityIdentifier("remote-access-import-vpn-save")
+        Button("Import") { importConfig() }
+            .buttonStyle(HerderButtonStyle(config.isEmpty ? .secondary : .primary))
+            .disabled(config.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityIdentifier("remote-access-import-vpn-save")
     }
 
     /// Asks before removing `tunnel` from this device, saying which machines lose it.
@@ -311,8 +333,69 @@ struct OwnVpnFacts: View {
         }
     }
 
-    /// A `.conf` file's text into the form, named after the file.
+    /// Imports `config`, named as typed, and closes the form.
+    private func importConfig() {
+        perform {
+            try actions.importConfig(name.isEmpty ? "WireGuard" : name, config)
+            close()
+        }
+    }
+
+    /// The QR code of a WireGuard config in the image `data` holds, imported at once.
+    private func importImage(_ data: Data) {
+        guard let payload = QRImage.payloads(in: data).first(where: isWireGuardConfig) else {
+            error = "That image holds no QR code of a WireGuard config."
+            return
+        }
+        config = payload
+        importConfig()
+    }
+
+    #if os(macOS)
+    /// A screenshot copied to the clipboard, or an image file copied in the Finder.
+    private func pasteImage() {
+        let board = NSPasteboard.general
+        let file = (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first
+        if let file, UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true {
+            read(file)
+        } else if let data = board.data(forType: .png) ?? board.data(forType: .tiff) {
+            importImage(data)
+        } else {
+            error = "The clipboard holds no image. Copy a screenshot of the QR code first."
+        }
+    }
+
+    /// A file or an image dropped on the section: read as Choose File… reads it.
+    private func dropped(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first else { return false }
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                guard let url else { return }
+                Task { @MainActor in read(url) }
+            }
+        } else {
+            _ = provider.loadDataRepresentation(for: .image) { data, _ in
+                guard let data else { return }
+                Task { @MainActor in importImage(data) }
+            }
+        }
+        return true
+    }
+    #endif
+
+    /// A `.conf` file's text into the form, named after the file; an image, a screenshot of
+    /// the config's QR code, imported at once.
     private func read(_ url: URL) {
+        if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else {
+                error = "Couldn’t read \(url.lastPathComponent)."
+                return
+            }
+            importImage(data)
+            return
+        }
         do {
             config = try SecretInput(contentsOf: url).text
             if name.isEmpty { name = url.deletingPathExtension().lastPathComponent }

@@ -370,9 +370,13 @@ one, "may be on another network" otherwise, with its fix. When no machine answer
 `Callout` over the list says it once, "This Mac can't reach your hub or machines. Join the Wi-Fi
 they're on, or turn on Tailscale.", and each row only "Can't reach it". One **Try Again** under
 the list tries every machine that needs you again. While a machine can't be reached, the step
-offers **Import WireGuard config…** under it, the import of Remote access (`OwnVpnFacts`), for a
-device away from home that brought its router's config (a UniFi gateway's one-click VPN, a
-`.conf` or its QR code): once imported, every machine that needs you is tried again through it
+offers the import of Remote access (`OwnVpnFacts`) under it, for a device away from home that
+brought its router's config (a UniFi gateway's one-click VPN shows it as a QR code), with
+**Scan QR Code…** as its button (`scanFirst`) and **File or Text…** beside it. The scanner is
+the iPhone's camera, or on the Mac its camera read with Vision (`QRScanner`); a screenshot of the
+code is read too (`QRImage`), chosen as a file, dropped on the section, or on the Mac pasted with
+**Paste Image**. A code that holds a config is imported at once, with no step to confirm, and
+once imported, every machine that needs you is tried again through it
 (`FleetJoin.importWireGuard`). The client holds the config before any machine is saved, and a
 sign-in from a link tries each home address through it too. Linux's Add a machine offers the
 same once a machine can't be reached. One button, **Sign In with Face ID**, signs
@@ -536,9 +540,11 @@ its name leading. A hub's own page has the same row.
      ago"). *VPN app*: its home subnets.
    - *Your WireGuard* (`OwnVpnFacts`): a row per config, its status saying why when unused
      ("Not used: work-mbp is connected through Tailscale", with **Try It Now**), its removal
-     in the row's menu; **Import WireGuard config…** opens Name and Config fields, **Choose
-     File…**, on iPhone **Scan QR Code…**, and **Import**; it fits a 320-point iPhone at large
-     text.
+     in the row's menu; **Import WireGuard config…** opens Name and Config fields,
+     **Scan QR Code…** (the camera, on iPhone and Mac; the primary button until there is text),
+     **Choose File…** (a `.conf`, or a screenshot of its code), on the Mac **Paste Image**, and
+     **Import**; a code scanned, or read from a screenshot chosen, dropped or pasted, imports at
+     once; it fits a 320-point iPhone at large text.
    - *Hub WireGuard* (`HubWireGuardFacts`): read-only, "This device uses it away from home"
      (or "joins it on its next connection"; every device joins on its own); to an owner, the router's
      public name and port and the hub's UDP port (51900 by default) and **Turn On**; once on,
