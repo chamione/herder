@@ -116,13 +116,17 @@ extension HubProblem {
                           detail: detail, action: "Link", fix: .linkToHub(ready.map(\.hostId)))
     }
 
-    /// The owner's machines work only at home (`FleetReach.onlyAtHome`): Set Up… turns
-    /// herder's VPN on at the hub.
+    /// How the owner's devices reach home from outside: the router's VPN, one config each.
+    static let routerVpn = "Away from home, herder connects through your router’s VPN. "
+        + "Scan the QR code your router shows for this device."
+
+    /// The owner's machines work only at home (`FleetReach.onlyAtHome`): Scan QR Code… imports
+    /// the config the router's VPN shows for this device; herder's own VPN on the hub is one
+    /// step in (`RemoteAccessSetupSheet`).
     static func onlyAtHome(_ reach: FleetReach) -> HubProblem? {
         guard reach.onlyAtHome, let hub = reach.hub.hostId else { return nil }
         return HubProblem(id: "only-at-home", symbol: "house", title: "Your machines work only at home",
-                          detail: "Turn on herder’s VPN so your devices reach them from anywhere.",
-                          action: "Set Up…", fix: .setUpRemoteAccess(hub))
+                          detail: routerVpn, action: "Scan QR Code…", fix: .setUpRemoteAccess(hub))
     }
 
     /// The reach of the first connected hub you own, from what it last said of its remote
@@ -234,7 +238,7 @@ struct HubView: View {
     @Environment(\.signPasskey) private var sign
     @State private var linking = false
     @State private var linkError: String?
-    /// The hub whose herder's VPN Needs you's Set Up… sets up.
+    /// The hub whose herder's VPN Needs you's “Or run herder’s own VPN on the hub…” sets up, or whose router's VPN it imports.
     @State private var settingUp: HostId?
     /// Switch Now's confirmation (`ThisMacAgent.switchingNow`).
     @State private var switchingNow: DestructiveAction?

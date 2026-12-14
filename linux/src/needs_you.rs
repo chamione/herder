@@ -36,6 +36,10 @@ pub enum Fix {
         names: String,
         count: usize,
     },
+    /// Import the config the router's VPN gives this device, from a file or its text
+    /// ([`crate::remote_page::import_wireguard`]); herder's own VPN on `hub` is the card's
+    /// second button.
+    ImportRouterVpn { hub: HostId },
     /// Set herder's VPN up on this hub ([`crate::remote_page::setup`]).
     SetUpRemoteAccess { hub: HostId },
 }
@@ -346,8 +350,8 @@ pub fn missing_devices(directory: &Directory) -> Vec<Problem> {
         .collect()
 }
 
-/// The owner's machines work only at home ([`Reach::only_at_home`]): Set up… turns herder's
-/// VPN on at the hub.
+/// The owner's machines work only at home ([`Reach::only_at_home`]): File or text… imports the
+/// config the router's VPN gives this device; herder's own VPN on the hub is the second way.
 pub fn only_at_home(reach: &Reach) -> Option<Problem> {
     let hub = reach.hub.host_id.clone().filter(|_| reach.only_at_home())?;
     Some(Problem {
@@ -355,9 +359,11 @@ pub fn only_at_home(reach: &Reach) -> Option<Problem> {
         suggestion: false,
         icon: "go-home-symbolic",
         title: "Your machines work only at home".to_owned(),
-        detail: "Turn on herder’s VPN so your devices reach them from anywhere.".to_owned(),
-        action: "Set up…".to_owned(),
-        fix: Fix::SetUpRemoteAccess { hub },
+        detail: "Away from home, herder connects through your router’s VPN. Import the config \
+                 your router gives this device."
+            .to_owned(),
+        action: "File or text…".to_owned(),
+        fix: Fix::ImportRouterVpn { hub },
     })
 }
 
@@ -376,13 +382,20 @@ pub fn section(problems: &[Problem], fix: &Rc<dyn Fn(&Fix)>) -> adw::Preferences
     let group = design::group("Needs you", None);
     for problem in problems {
         let button = design::button(&problem.action, Kind::Secondary);
-        let (fix, wanted) = (Rc::clone(fix), problem.fix.clone());
-        button.connect_clicked(move |_| fix(&wanted));
-        let buttons = if problem.fix == Fix::OnTheMachine {
+        let (fixing, wanted) = (Rc::clone(fix), problem.fix.clone());
+        button.connect_clicked(move |_| fixing(&wanted));
+        let mut buttons = if problem.fix == Fix::OnTheMachine {
             Vec::new()
         } else {
             vec![button]
         };
+        // The router's VPN first; herder's own VPN on the hub is the other way.
+        if let Fix::ImportRouterVpn { hub } = &problem.fix {
+            let own = design::button("Or run herder’s own VPN on the hub…", Kind::Ghost);
+            let (fix, wanted) = (Rc::clone(fix), Fix::SetUpRemoteAccess { hub: hub.clone() });
+            own.connect_clicked(move |_| fix(&wanted));
+            buttons.push(own);
+        }
         group.add(&design::callout(
             Tone::Warning,
             &problem.title,

@@ -265,11 +265,16 @@ primary button on the Mac and iPad, and the toolbar's + on iPhone. In order, the
   With several hubs, a row per hub, its name leading ("draugelis-hub · Works only at home"),
   each opening that hub's page (`HubsRemoteAccessSection`). While an owner's hub runs no way in
   from outside and nothing else reaches the fleet (`FleetReach.onlyAtHome`), Needs you leads
-  with "Your machines work only at home" and **Set Up…**, which opens
-  `RemoteAccessSetupSheet`: the home's public address (an address in 100.64.0.0/10 is called
-  out as CGNAT, pointing to Cloudflare), the router's UDP port forward with the hub's own
-  port and home address, then **Turn On**, which turns herder's VPN on at the hub and uses it
-  on this device.
+  with "Your machines work only at home": "Away from home, herder connects through your
+  router’s VPN. Scan the QR code your router shows for this device." and **Scan QR Code…**
+  (Linux: **File or text…**, it has no QR reader). It opens `RemoteAccessSetupSheet` on
+  `RouterVpnSetup`, the import of `OwnVpnFacts` with the scan first; once this device has an
+  imported config the card goes, and the row says "Works from anywhere through your router’s
+  VPN". herder's own VPN is the secondary link under it, "Or run herder’s own VPN on the
+  hub…" (`RemoteAccessSetup`): the home's public address (an address in 100.64.0.0/10 is
+  called out as CGNAT, pointing to Cloudflare), the router's UDP port forward with the hub's
+  own port and home address, then **Turn On**, which turns herder's VPN on at the hub and uses
+  it on this device.
 - **Updates** (`UpdatesSection`), only while there are any: a quiet row each for a newer
   herder ("herder 0.21.0 is out", Update) and newer provider CLIs ("Claude and Codex have
   updates", Update All). In the direct-download Mac app, a newer app for this Mac is one more

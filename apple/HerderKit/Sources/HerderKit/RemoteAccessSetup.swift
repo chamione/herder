@@ -60,19 +60,49 @@ enum HomeAddress: Equatable {
     }
 }
 
-/// Hub › Needs you's **Set Up…** for an owner whose machines work only at home: herder's VPN on
-/// the hub in three plain steps. The home's public address, the router's port forward with the
-/// hub's own values, then Turn On, which also uses it on this device.
+/// Hub › Needs you's **Scan QR Code…** for an owner whose machines work only at home: the
+/// router's VPN first (`RouterVpnSetup`); herder's own VPN on the hub one link in, in three
+/// plain steps (`RemoteAccessSetup`).
 // screen: remote-access-setup
 struct RemoteAccessSetupSheet: View {
     let fleet: Fleet
     let hub: HostId
+    @State private var herdersOwn = false
 
     var body: some View {
         RemoteAccessReader(fleet: fleet, hub: hub) { access, actions in
             let machine = fleet.machines.first { $0.hostId == hub }
-            RemoteAccessSetup(options: access.options, hubName: machine?.name ?? "the hub",
-                              lan: machine.flatMap(HomeAddress.lan(of:)), actions: actions)
+            if herdersOwn || access.options.hubWireGuard != nil {
+                RemoteAccessSetup(options: access.options, hubName: machine?.name ?? "the hub",
+                                  lan: machine.flatMap(HomeAddress.lan(of:)), actions: actions)
+            } else {
+                RouterVpnSetup(access: access, actions: actions) { herdersOwn = true }
+            }
+        }
+    }
+}
+
+/// Away from home through the router's VPN (a UniFi gateway's WireGuard, one client config per
+/// device): its QR code scanned, or its file or text, imported here (`OwnVpnFacts`). herder's
+/// own VPN on the hub is the link under it.
+struct RouterVpnSetup: View {
+    let access: FleetReach
+    let actions: RemoteActions
+    let herdersOwn: () -> Void
+    @State private var importing = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        SheetScaffold(title: "Reach your machines from anywhere", subtitle: HubProblem.routerVpn, height: 600) {
+            OwnVpnFacts(access: access, actions: actions, importing: $importing, scanFirst: true)
+            Button("Or run herder’s own VPN on the hub…", action: herdersOwn)
+                .buttonStyle(.ghost).controlSize(.small)
+                .accessibilityIdentifier("remote-setup-herders-own")
+        } footer: {
+            Spacer()
+            Button("Done") { dismiss() }
+                .buttonStyle(HerderButtonStyle(access.options.imported.isEmpty ? .secondary : .primary))
+                .keyboardShortcut(.defaultAction)
         }
     }
 }

@@ -1148,11 +1148,25 @@ fn an_owner_whose_machines_work_only_at_home_turns_on_herders_vpn_in_three_steps
         has(&window.hub_texts(), "Your machines work only at home")
     });
     assert!(has(&window.hub_texts(), "Works only at home"));
+    // The router's VPN comes first: its config, from a file or its text.
     let buttons: Vec<gtk::Button> = all_in(&window);
     buttons
         .iter()
-        .find(|b| b.label().as_deref() == Some("Set up…"))
-        .expect("Set up…")
+        .find(|b| b.label().as_deref() == Some("File or text…"))
+        .expect("File or text…")
+        .emit_clicked();
+    settle(Duration::from_millis(20));
+    let import = top_dialog(&window);
+    assert!(has(
+        &dialog_texts(&import),
+        "Optional; it names the config in this list."
+    ));
+    import.force_close();
+    settle(Duration::from_millis(20));
+    buttons
+        .iter()
+        .find(|b| b.label().as_deref() == Some("Or run herder’s own VPN on the hub…"))
+        .expect("herder’s own VPN")
         .emit_clicked();
     settle(Duration::from_millis(20));
     let dialog = top_dialog(&window);
@@ -2566,7 +2580,7 @@ fn all_in<W: IsA<gtk::Widget>>(window: &MainWindow) -> Vec<W> {
 
 /// The remote fleet's reach, the Hub row's title and the page's status.
 const REACHED: &str =
-    "Works from anywhere through the hub’s public address, your WireGuard and Tailscale";
+    "Works from anywhere through the hub’s public address, your router’s VPN and Tailscale";
 
 #[gtk::test]
 fn remote_access_reads_the_fleets_reach_and_changes_its_routes() {

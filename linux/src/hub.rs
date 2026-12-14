@@ -602,6 +602,14 @@ impl HubPage {
                 });
             }
             Fix::OnTheMachine => {}
+            Fix::ImportRouterVpn { .. } => {
+                if let Some(ops) = self.machines.ops() {
+                    let hub = self.clone();
+                    crate::remote_page::import_wireguard(&self.page, ops, move || {
+                        hub.redraw_remote();
+                    });
+                }
+            }
             Fix::SetUpRemoteAccess { hub } => self.set_up_remote_access(hub),
             Fix::UseHubAccounts {
                 host_id,

@@ -34,16 +34,23 @@ func nothingOffered() -> Herder.RemoteAccess {
     }
 
     /// An owner whose hub runs no way in, and whom nothing else reaches from outside, is told
-    /// their machines work only at home, with Set Up…; not before the hub said, not a member,
+    /// their machines work only at home, with Scan QR Code… for the router's VPN; not before the hub said, not a member,
     /// and not once a way in is on.
-    @Test func anOwnerWhoseMachinesWorkOnlyAtHomeIsOfferedHerdersVPN() throws {
+    @Test func anOwnerWhoseMachinesWorkOnlyAtHomeIsOfferedTheRoutersVPN() throws {
         let home = reach(nothingOffered())
         #expect(home.onlyAtHome)
         #expect(home.headline == "Works only at home" && home.summary == "Works only at home")
         let problem = try #require(HubProblem.onlyAtHome(home))
         #expect(problem.title == "Your machines work only at home")
-        #expect(problem.detail == "Turn on herder’s VPN so your devices reach them from anywhere.")
-        #expect(problem.action == "Set Up…" && problem.fix == .setUpRemoteAccess("h-hub") && !problem.suggestion)
+        #expect(problem.detail == "Away from home, herder connects through your router’s VPN. "
+            + "Scan the QR code your router shows for this device.")
+        #expect(problem.action == "Scan QR Code…" && problem.fix == .setUpRemoteAccess("h-hub") && !problem.suggestion)
+
+        // Once this device has the router's VPN, the card goes, and that VPN is what carries them.
+        var router = home
+        router.options.tunnels = [homeTunnel(up: true)]
+        #expect(!router.onlyAtHome && HubProblem.onlyAtHome(router) == nil)
+        #expect(router.headline == "Works from anywhere through your router’s VPN")
 
         #expect(!reach(nil).onlyAtHome)
         #expect(!reach(nothingOffered(), owner: false).onlyAtHome)

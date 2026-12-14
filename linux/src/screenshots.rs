@@ -2831,8 +2831,8 @@ fn remote_setup_screenshots() {
     crate::window::find_all_for_test(window.root().upcast_ref(), &mut buttons);
     buttons
         .iter()
-        .find(|b| b.label().as_deref() == Some("Set up…"))
-        .expect("Set up…")
+        .find(|b| b.label().as_deref() == Some("Or run herder’s own VPN on the hub…"))
+        .expect("herder’s own VPN")
         .emit_clicked();
     settle(Duration::from_millis(300));
     let mut entries: Vec<adw::EntryRow> = Vec::new();

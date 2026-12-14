@@ -1099,7 +1099,7 @@ impl Reach {
         [
             (self.hub.state(), "the hub’s public address"),
             (self.options.hub_wireguard_state(), "herder’s VPN"),
-            (self.options.own_vpn_state(), "your WireGuard"),
+            (self.options.own_vpn_state(), "your router’s VPN"),
             (self.tailscale_state, "Tailscale"),
             (self.router_state, "a VPN app on this device"),
             (self.options.relay_state(), "the Cloudflare relay"),
@@ -1126,7 +1126,7 @@ impl Reach {
         } else if self.hub.state() == State::Unseen {
             set("the hub’s public address")
         } else if self.options.own_vpn_state() == State::Idle {
-            set("your WireGuard")
+            set("your router’s VPN")
         } else {
             "Works only at home".to_owned()
         }
@@ -1173,7 +1173,7 @@ impl Reach {
 
     /// Whether the owner's hub runs no way in from outside (herder's VPN, a tunnel, the
     /// relay, a public address) and nothing else reaches the fleet away from home: Hub's
-    /// Needs you offers herder's VPN.
+    /// Needs you offers the router's VPN.
     pub fn only_at_home(&self) -> bool {
         let options = &self.options;
         options.owner
@@ -1891,11 +1891,27 @@ mod tests {
         );
         let problem = crate::needs_you::only_at_home(&home).expect("a problem");
         assert_eq!(problem.title, "Your machines work only at home");
+        assert_eq!(problem.action, "File or text…");
         assert_eq!(
             problem.fix,
-            crate::needs_you::Fix::SetUpRemoteAccess {
+            crate::needs_you::Fix::ImportRouterVpn {
                 hub: HostId::new("hub")
             }
+        );
+        // Once this device has the router's VPN, the card goes, and it is what carries them.
+        let mut router = home.clone();
+        router.options.tunnels.push(Tunnel {
+            id: "home-udm".to_owned(),
+            name: "Home".to_owned(),
+            endpoint: "home.example.net:51820".to_owned(),
+            allowed_ips: vec!["172.20.40.0/24".to_owned()],
+            up: true,
+            hub: None,
+        });
+        assert!(!router.only_at_home() && crate::needs_you::only_at_home(&router).is_none());
+        assert_eq!(
+            router.headline(),
+            "Works from anywhere through your router’s VPN"
         );
         // A member is not asked, nor an owner once herder's VPN is on.
         let mut member = home.clone();

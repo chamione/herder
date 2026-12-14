@@ -348,7 +348,7 @@ linux = "linux/src/remote_page.rs:RemotePage"
 
 [[screen]]
 id = "remote-access-setup"
-name = "Remote access: set up herder's VPN from Needs you"
+name = "Remote access: the router's VPN, or herder's VPN, from Needs you"
 apple = "RemoteAccessSetupSheet"
 linux = "linux/src/remote_page.rs:setup"
 

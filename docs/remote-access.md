@@ -92,7 +92,7 @@ joins it on its own, on its next connection: there is no per-device switch.
   check (`deploy/README.md`). The router forwards that one UDP port
   to the hub (`deploy/hub.yaml` has it on the Service; `deploy/README.md`, herder's
   WireGuard, has the steps and the patch for a hub already running). Each hub has its own:
-  the apps set it on that hub's page (Hub › the hub › Remote access, or Needs you's **Set Up…** while nothing reaches the machines from outside), and a terminal signed
+  the apps set it on that hub's page (Hub › the hub › Remote access, or Needs you's “Or run herder’s own VPN on the hub…” while nothing reaches the machines from outside; that card leads with the router's VPN), and a terminal signed
   in to the hub with `herder hub wireguard on --endpoint home.example.net:51900 [--port
   51900] [--machine <hub>]`, `off` and `status`.
 - **Enrolled on its own**: on each connection to a hub, client-core asks it

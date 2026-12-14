@@ -245,7 +245,7 @@ struct FleetReach: Equatable {
         var names: [String] = []
         if hub.state == .working { names.append("the hub’s public address") }
         if options.hubWireGuardState == .working { names.append("herder’s VPN") }
-        if options.ownVpnState == .working { names.append("your WireGuard") }
+        if options.ownVpnState == .working { names.append("your router’s VPN") }
         if tailscaleState == .working { names.append("Tailscale") }
         if router.state == .working { names.append("a VPN app on this device") }
         if options.relayState == .working { names.append("the Cloudflare relay") }
@@ -260,7 +260,7 @@ struct FleetReach: Equatable {
         if options.hubWireGuard != nil { return "Set to work from anywhere through herder’s VPN" }
         if options.cloudflareState == .unseen { return "Set to work from anywhere through Cloudflare" }
         if hub.state == .unseen { return "Set to work from anywhere through the hub’s public address" }
-        if options.ownVpnState == .idle { return "Set to work from anywhere through your WireGuard" }
+        if options.ownVpnState == .idle { return "Set to work from anywhere through your router’s VPN" }
         return "Works only at home"
     }
 
