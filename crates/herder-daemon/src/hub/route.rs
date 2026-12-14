@@ -9,6 +9,11 @@
 //! protocol. The tunnel opens with the first connection that needs it, and closes once none
 //! uses it and the hub's address answers again. A hub with WireGuard off answers the
 //! enrollment with `unsupported`, and the host forgets any it had.
+//!
+//! Without that enrollment, or when its tunnel fails, a connection goes through a WireGuard
+//! config the user imported into herder on this machine (`herder vpn import`, kept in the
+//! client profile's `wireguard.json`) whose `AllowedIPs` cover the hub's address: the same
+//! "own VPN" the apps and the TUI on the machine reach the hub through.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -17,6 +22,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use herder_protocol::WireGuardEnrollment;
+use herder_wireguard::imported::{self, Imported};
 use herder_wireguard::{KEEPALIVE, Key, TcpStream, Tunnel, TunnelConfig};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -31,17 +37,31 @@ const FILE: &str = "hub-wireguard.json";
 /// next one tries the address again, as the host may be back.
 const PREFER_TUNNEL: Duration = Duration::from_secs(5 * 60);
 
-/// The host's route through its hub's WireGuard.
+/// The host's route to its hub through the hub's WireGuard or one imported on its machine.
 pub struct HubRoute {
     data_dir: PathBuf,
+    /// The client profile's dir on this machine, where imported WireGuard configs are kept.
+    profile_dir: Option<PathBuf>,
     state: Mutex<State>,
 }
 
 #[derive(Default)]
 struct State {
     up: Option<Up>,
+    /// The tunnel of the imported config last used.
+    imported: Option<ImportedUp>,
     /// When the hub's address last failed, while it has not answered since.
     direct_failed: Option<Instant>,
+    /// The way the last connection went, for the log: `false` at the hub's address, `hub`
+    /// through the hub's WireGuard, `imported:<name>` through an imported config.
+    used: String,
+}
+
+/// The tunnel of an imported config while it is open.
+struct ImportedUp {
+    tunnel: Arc<Tunnel>,
+    /// The config it was opened with: one imported again since opens it afresh.
+    opened_with: Imported,
 }
 
 /// The tunnel while it is open.
@@ -70,10 +90,12 @@ struct Enrolled {
 }
 
 impl HubRoute {
-    /// The route kept in `data_dir`.
-    pub fn new(data_dir: PathBuf) -> Arc<Self> {
+    /// The route kept in `data_dir`, also through the WireGuard configs imported in
+    /// `profile_dir`.
+    pub fn new(data_dir: PathBuf, profile_dir: Option<PathBuf>) -> Arc<Self> {
         Arc::new(Self {
             data_dir,
+            profile_dir,
             state: Mutex::default(),
         })
     }
@@ -136,9 +158,81 @@ impl HubRoute {
         self.save(&saved)
     }
 
+    /// A connection to the hub pinned to `hub` at `address` through a WireGuard, and the
+    /// address it reaches: the hub's own, else an imported config's that covers `address`;
+    /// `None` when there is neither.
+    pub(super) async fn connect(
+        &self,
+        hub: &str,
+        address: &str,
+    ) -> Result<Option<(TcpStream, SocketAddr)>> {
+        let hub_failed = match self.through_hub(hub).await {
+            Ok(Some(connected)) => {
+                self.lock().used = "hub".to_owned();
+                return Ok(Some(connected));
+            }
+            Ok(None) => None,
+            Err(err) => Some(err),
+        };
+        match self.through_imported(address).await {
+            Ok(Some(connected)) => Ok(Some(connected)),
+            Ok(None) => hub_failed.map_or(Ok(None), Err),
+            Err(err) => Err(match hub_failed {
+                Some(hub_failed) => hub_failed.context(format!("{err:#}")),
+                None => err,
+            }),
+        }
+    }
+
+    /// A connection to `address` through the first WireGuard config imported on this machine
+    /// whose `AllowedIPs` cover it; `None` when none does, or `address` is not an IP address.
+    async fn through_imported(&self, address: &str) -> Result<Option<(TcpStream, SocketAddr)>> {
+        let Some(profile_dir) = &self.profile_dir else {
+            return Ok(None);
+        };
+        let Ok(remote) = address.parse::<SocketAddr>() else {
+            return Ok(None);
+        };
+        let Some(config) = imported::load(profile_dir)
+            .map_err(|err| anyhow!(err))?
+            .into_iter()
+            .find(|config| config.covers(remote.ip()))
+        else {
+            return Ok(None);
+        };
+        let held = self
+            .lock()
+            .imported
+            .as_ref()
+            .filter(|up| up.opened_with == config)
+            .map(|up| Arc::clone(&up.tunnel));
+        let tunnel = match held {
+            Some(tunnel) => tunnel,
+            None => {
+                let opened = config.tunnel_config().map_err(|err| anyhow!(err))?;
+                let tunnel = Arc::new(Tunnel::open(opened).await.with_context(|| {
+                    format!(
+                        "opening the imported WireGuard {} at {}",
+                        config.name, config.endpoint
+                    )
+                })?);
+                self.lock().imported = Some(ImportedUp {
+                    tunnel: Arc::clone(&tunnel),
+                    opened_with: config.clone(),
+                });
+                tunnel
+            }
+        };
+        let stream = tunnel.connect(remote).await.with_context(|| {
+            format!("connecting through the imported WireGuard {}", config.name)
+        })?;
+        self.lock().used = format!("imported:{}", config.name);
+        Ok(Some((stream, remote)))
+    }
+
     /// A connection to the herder port of the hub pinned to `hub` through its WireGuard, and
     /// the address it reaches; `None` when the host holds no enrollment with that hub.
-    pub(super) async fn connect(&self, hub: &str) -> Result<Option<(TcpStream, SocketAddr)>> {
+    async fn through_hub(&self, hub: &str) -> Result<Option<(TcpStream, SocketAddr)>> {
         let Some(saved) = self.load()? else {
             return Ok(None);
         };
@@ -181,12 +275,20 @@ impl HubRoute {
     pub(super) fn reached_directly(&self) {
         let mut state = self.lock();
         state.direct_failed = None;
+        "false".clone_into(&mut state.used);
         if state
             .up
             .as_ref()
             .is_some_and(|up| up.tunnel.connections() == 0)
         {
             state.up = None;
+        }
+        if state
+            .imported
+            .as_ref()
+            .is_some_and(|up| up.tunnel.connections() == 0)
+        {
+            state.imported = None;
         }
     }
 
@@ -202,9 +304,21 @@ impl HubRoute {
             .is_some_and(|since| since.elapsed() < PREFER_TUNNEL)
     }
 
-    /// Whether the tunnel is open.
+    /// The way the last connection to the hub went: `false` at its address, `hub` through its
+    /// WireGuard, `imported:<name>` through the config imported as `<name>`.
+    pub fn used(&self) -> String {
+        let used = &self.lock().used;
+        if used.is_empty() {
+            "false".to_owned()
+        } else {
+            used.clone()
+        }
+    }
+
+    /// Whether a tunnel is open.
     pub fn is_up(&self) -> bool {
-        self.lock().up.is_some()
+        let state = self.lock();
+        state.up.is_some() || state.imported.is_some()
     }
 }
 
@@ -243,13 +357,21 @@ mod tests {
     #[tokio::test]
     async fn the_key_stays_and_an_enrollment_is_the_hubs_that_gave_it() {
         let dir = tempfile::tempdir().unwrap();
-        let route = HubRoute::new(dir.path().to_owned());
+        let route = HubRoute::new(dir.path().to_owned(), None);
         let key = route.public_key().unwrap();
         assert_eq!(
-            HubRoute::new(dir.path().to_owned()).public_key().unwrap(),
+            HubRoute::new(dir.path().to_owned(), None)
+                .public_key()
+                .unwrap(),
             key
         );
-        assert!(route.connect("hub-a").await.unwrap().is_none());
+        assert!(
+            route
+                .connect("hub-a", "192.0.2.1:7447")
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         route
             .set_enrollment("hub-a", Some(enrollment("127.0.0.1:9")))
@@ -258,10 +380,22 @@ mod tests {
         assert_eq!(saved.enrolled.unwrap().hub, "hub-a");
         assert_eq!(route.public_key().unwrap(), key);
         // Another hub's connection does not go through hub A's tunnel.
-        assert!(route.connect("hub-b").await.unwrap().is_none());
+        assert!(
+            route
+                .connect("hub-b", "192.0.2.1:7447")
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         route.set_enrollment("hub-a", None).unwrap();
-        assert!(route.connect("hub-a").await.unwrap().is_none());
+        assert!(
+            route
+                .connect("hub-a", "192.0.2.1:7447")
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(!route.is_up());
     }
 
@@ -270,7 +404,7 @@ mod tests {
     #[test]
     fn a_failed_address_puts_the_tunnel_first_until_it_answers() {
         let dir = tempfile::tempdir().unwrap();
-        let route = HubRoute::new(dir.path().to_owned());
+        let route = HubRoute::new(dir.path().to_owned(), None);
         assert!(!route.prefers_tunnel());
         route.direct_failed();
         assert!(route.prefers_tunnel());

@@ -2800,6 +2800,8 @@ dependencies = [
  "base64 0.23.1",
  "boringtun",
  "ring",
+ "serde",
+ "serde_json",
  "smoltcp",
  "tokio",
  "tokio-util",

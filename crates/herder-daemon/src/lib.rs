@@ -218,6 +218,7 @@ pub async fn serve(
             sessions: sessions.clone(),
             changed: journal_grew,
             data_dir: data_dir.root().to_owned(),
+            profile_dir: config::profile_dir(),
             shutdown: shutdown.clone(),
             secrets,
             local: local_hub,

@@ -122,6 +122,16 @@ joins it on its own, on its next connection: there is no per-device switch.
   tunnel; for 5 minutes after the address failed, the tunnel goes first. The tunnel closes
   once the address answers and nothing runs in it. Inside, the host authenticates with its
   device key as on the hub's address, so it gets nothing it could not reach there.
+- **Hosts through an imported WireGuard**: a host whose machine has a WireGuard config
+  imported into herder (`herder vpn import`, or the apps' Remote access › Import WireGuard
+  config…, kept in the client profile's `wireguard.json`, `$XDG_CONFIG_HOME/herder` or
+  `~/.config/herder`, which the daemon of the same user reads) reaches its hub through it too,
+  as the apps on that machine do. The same rule applies to every connection the host makes to
+  the hub: when the hub's address does not answer in 5 s, the connection goes through the hub's
+  own WireGuard if the host is enrolled, else through the first imported config whose
+  `AllowedIPs` cover the hub's address, to that address inside it. The tunnel closes, as the
+  hub's does, once the address answers and nothing runs in it. The replicator logs the way it
+  went: `wireguard=false` at the address, `wireguard=hub`, or `wireguard=imported:<name>`.
 - **Revoked with the device**: the key lives on the device's record, so `RevokeDevice`,
   `RevokePerson` or a re-enrollment drops the peer at once, and its session with it.
 - **Silent to strangers**: the endpoint answers only a handshake initiation from an

@@ -822,7 +822,7 @@ mod tests {
             let connector = tokio_rustls::TlsConnector::from(Arc::new(
                 herder_client_core::auth::client_config(fingerprint, &device).unwrap(),
             ));
-            let route = route::HubRoute::new(dir.to_path_buf());
+            let route = route::HubRoute::new(dir.to_path_buf(), None);
             let mut ws = client::dial(&config, &connector, &route).await.unwrap();
             let hello = herder_protocol::HostMessage::Hello(herder_protocol::HostHello {
                 addresses: Vec::new(),
@@ -937,6 +937,104 @@ mod tests {
             .await;
             (version_id, self.next().await)
         }
+    }
+
+    /// A host whose hub's address does not answer, as a laptop away from home, reaches the hub
+    /// through a WireGuard config imported into herder on the same machine whose `AllowedIPs`
+    /// cover the hub's address, as the apps on it do; without one, it cannot.
+    #[tokio::test]
+    async fn a_host_reaches_its_hub_through_a_wireguard_imported_on_its_machine() {
+        use herder_wireguard::imported::{FILE, Imported, Saved};
+        use herder_wireguard::{Endpoint, IpCidr, Key, Peer};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("db")).unwrap();
+        std::fs::create_dir(root.join("tls")).unwrap();
+        let tls = Tls::load_or_create(&root.join("tls"), "hub").unwrap();
+        let fingerprint = tls.fingerprint().to_owned();
+        let auth = Arc::new(Auth::open(root).unwrap());
+        let hub = Server::new(
+            tls,
+            Arc::clone(&auth),
+            HubStore::open(root.join("db/hub.db")).unwrap(),
+            Host {
+                id: HostId::new("hub"),
+                name: "hub".into(),
+            },
+            LIVENESS_TIMEOUT,
+            Retention::default(),
+            None,
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hub_addr = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        let _hub = tokio::spawn(hub.run_tunneled(vec![listener], None, stop.clone()));
+
+        // The hub's address on its home network, which the router's WireGuard routes to it.
+        let home: std::net::Ipv4Addr = "192.0.2.1".parse().unwrap();
+        let address = std::net::SocketAddr::new(home.into(), 7447);
+        let device = Key::generate().unwrap();
+        let router = Endpoint::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            Key::generate().unwrap(),
+            IpCidr::new(home.into(), 24),
+            address,
+        )
+        .await
+        .unwrap();
+        router.set_peers(vec![Peer {
+            public_key: device.public(),
+            address: "192.0.2.2".parse().unwrap(),
+        }]);
+        let router = Arc::new(router);
+        tokio::spawn({
+            let router = Arc::clone(&router);
+            async move {
+                while let Some(accepted) = router.accept().await {
+                    tokio::spawn(async move {
+                        let mut far = tokio::net::TcpStream::connect(hub_addr).await.unwrap();
+                        let mut near = accepted.stream;
+                        let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+                    });
+                }
+            }
+        });
+
+        // The owner imported the router's config on the host's machine.
+        let profile = root.join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        let saved = Saved {
+            tunnels: vec![Imported {
+                id: "home".into(),
+                name: "Home".into(),
+                private_key: device.to_base64(),
+                addresses: vec!["192.0.2.2/32".into()],
+                peer_public_key: router.public_key().to_base64(),
+                preshared_key: None,
+                endpoint: router.local_addr().to_string(),
+                allowed_ips: vec!["192.0.2.0/24".into()],
+                persistent_keepalive: None,
+            }],
+        };
+        std::fs::write(profile.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
+
+        let host_dir = root.join("host");
+        std::fs::create_dir(&host_dir).unwrap();
+        let device_key = Replicator::device_key(&host_dir).unwrap();
+        let config = crate::config::HubConfig::new(address.to_string(), fingerprint.clone(), None);
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(
+            herder_client_core::auth::client_config(&fingerprint, &device_key).unwrap(),
+        ));
+
+        let without = route::HubRoute::new(host_dir.clone(), None);
+        assert!(client::dial(&config, &connector, &without).await.is_err());
+
+        let route = route::HubRoute::new(host_dir.clone(), Some(profile));
+        client::dial(&config, &connector, &route).await.unwrap();
+        assert_eq!(route.used(), "imported:Home");
+        assert!(route.is_up());
+        stop.cancel();
     }
 
     #[tokio::test]
@@ -1371,7 +1469,7 @@ mod tests {
                     changed: Arc::clone(&changed),
                     secrets: Arc::new(HostSecrets::default()),
                     relayed: Arc::default(),
-                    route: route::HubRoute::new(host_dir.clone()),
+                    route: route::HubRoute::new(host_dir.clone(), None),
                 }
                 .run(stop.clone()),
             );
@@ -1693,7 +1791,7 @@ mod tests {
                 changed,
                 secrets: Arc::new(HostSecrets::default()),
                 relayed: Arc::default(),
-                route: route::HubRoute::new(root.to_path_buf()),
+                route: route::HubRoute::new(root.to_path_buf(), None),
             }
             .run(stop_host.clone()),
         );

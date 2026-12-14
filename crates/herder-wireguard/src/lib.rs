@@ -16,6 +16,7 @@ use boringtun::x25519::{PublicKey, StaticSecret};
 use ring::rand::{SecureRandom, SystemRandom};
 
 mod client;
+pub mod imported;
 mod net;
 mod server;
 

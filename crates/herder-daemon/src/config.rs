@@ -2976,6 +2976,19 @@ fn read(path: &Path) -> Result<Option<ConfigFile>> {
 }
 
 /// An XDG base directory: `$var` when set to an absolute path, else `$HOME/<fallback>`.
+/// The dir of the client profile the apps, the TUI and the CLI on this machine share,
+/// `$XDG_CONFIG_HOME/herder` (`~/.config/herder` on macOS too): where `herder vpn import`
+/// keeps WireGuard configs. `None` without a home to find it in.
+pub fn profile_dir() -> Option<PathBuf> {
+    xdg_dir(
+        &|key: &str| std::env::var_os(key),
+        "XDG_CONFIG_HOME",
+        ".config",
+    )
+    .ok()
+    .map(|dir| dir.join("herder"))
+}
+
 fn xdg_dir(env: &impl Fn(&str) -> Option<OsString>, var: &str, fallback: &str) -> Result<PathBuf> {
     if let Some(dir) = env(var).map(PathBuf::from).filter(|dir| dir.is_absolute()) {
         return Ok(dir);

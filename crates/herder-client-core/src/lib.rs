@@ -1159,7 +1159,7 @@ impl Client {
         self.live()?;
         let tunnel =
             wireguard::parse(&name, &config).map_err(|message| Error::Local { message })?;
-        let view = tunnel.view(false);
+        let view = wireguard::view(&tunnel, false);
         wireguard::update(&self.inner.config_dir, |tunnels| {
             tunnels.retain(|held| held.id != tunnel.id);
             tunnels.push(tunnel);
@@ -1176,7 +1176,7 @@ impl Client {
             .iter()
             .map(|tunnel| {
                 let up = self.inner.tunnels.is_up(&tunnel.id);
-                tunnel.view(up)
+                wireguard::view(tunnel, up)
             })
             .collect();
         // Read from the profile: a supervisor holds the machine as it was when it started.

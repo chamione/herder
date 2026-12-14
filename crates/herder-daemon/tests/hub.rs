@@ -290,7 +290,7 @@ impl HostDaemon {
                     changed,
                     secrets: host_secrets,
                     relayed: Arc::default(),
-                    route: herder_daemon::hub::route::HubRoute::new(dir.to_path_buf()),
+                    route: herder_daemon::hub::route::HubRoute::new(dir.to_path_buf(), None),
                 };
                 tokio::spawn(replicator.run(shutdown));
                 sessions

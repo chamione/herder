@@ -214,7 +214,7 @@ impl Replicator {
         info!(
             hub = %self.hub.address,
             sessions = acked.len(),
-            wireguard = self.route.is_up(),
+            wireguard = %self.route.used(),
             "replicating to the hub"
         );
 

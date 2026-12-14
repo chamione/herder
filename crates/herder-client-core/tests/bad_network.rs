@@ -567,7 +567,7 @@ impl Daemon {
                 changed: Arc::new(Notify::new()),
                 secrets: Arc::new(HostSecrets::default()),
                 relayed,
-                route: herder_daemon::hub::route::HubRoute::new(dir.to_path_buf()),
+                route: herder_daemon::hub::route::HubRoute::new(dir.to_path_buf(), None),
             };
             tokio::spawn(replicator.run(shutdown.clone()));
         }

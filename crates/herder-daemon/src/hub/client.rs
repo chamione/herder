@@ -68,10 +68,10 @@ pub(super) async fn dial(
 }
 
 /// [`dial`] to `path`, with the WebSocket configured as `config` says; also the address of
-/// the socket's peer: the hub, the edge of the tunnel to it, or the hub inside its
-/// WireGuard. The hub's address goes first, and the WireGuard when it fails, unless it failed
-/// a short while ago ([`HubRoute::prefers_tunnel`]). A refused upgrade fails with the hub's
-/// reason.
+/// the socket's peer: the hub, the edge of the tunnel to it, or the hub inside its own
+/// WireGuard or one imported on this machine. The hub's address goes first, and the WireGuard
+/// when it fails, unless it failed a short while ago ([`HubRoute::prefers_tunnel`]). A refused
+/// upgrade fails with the hub's reason.
 async fn dial_with(
     hub: &HubConfig,
     connector: &TlsConnector,
@@ -104,7 +104,8 @@ async fn dial_with(
     }
 }
 
-/// [`dial_with`] through the hub's WireGuard; `None` when the host has not enrolled with it.
+/// [`dial_with`] through the hub's WireGuard, or a WireGuard config imported on this machine
+/// that covers the hub's address; `None` when there is neither.
 async fn through_wireguard(
     hub: &HubConfig,
     connector: &TlsConnector,
@@ -112,12 +113,12 @@ async fn through_wireguard(
     path: &str,
     config: Option<WebSocketConfig>,
 ) -> Result<Option<(Ws, SocketAddr)>> {
-    let Some((stream, peer)) = route.connect(&hub.fingerprint).await? else {
+    let Some((stream, peer)) = route.connect(&hub.fingerprint, &hub.address).await? else {
         return Ok(None);
     };
     let dialled = upgrade(Box::new(stream), peer, connector, path, config)
         .await
-        .context("through the hub's WireGuard")?;
+        .context("through WireGuard")?;
     Ok(Some(dialled))
 }
 

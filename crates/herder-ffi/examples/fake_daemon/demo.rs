@@ -1384,6 +1384,7 @@ impl Daemon {
                 sessions: sessions.clone(),
                 changed: journal_grew,
                 data_dir: dir.to_owned(),
+                profile_dir: None,
                 shutdown: shutdown.clone(),
                 secrets: Arc::clone(&secrets),
                 local: None,

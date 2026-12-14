@@ -45,6 +45,9 @@ pub struct Setup {
     pub changed: Arc<Notify>,
     /// The data dir, which keeps the host's device key.
     pub data_dir: PathBuf,
+    /// The client profile's dir on this machine, whose imported WireGuard configs reach the
+    /// hub when its address does not answer; see [`config::profile_dir`].
+    pub profile_dir: Option<PathBuf>,
     /// Stops replicating, with the daemon.
     pub shutdown: CancellationToken,
     /// What the host's sessions get of the hub's secrets.
@@ -82,7 +85,7 @@ impl Link {
             changing: tokio::sync::Mutex::new(()),
             state: Mutex::new(State::default()),
             relayed: Arc::default(),
-            route: HubRoute::new(setup.data_dir.clone()),
+            route: HubRoute::new(setup.data_dir.clone(), setup.profile_dir.clone()),
             setup,
         };
         link.setup.sessions.fork_from(Forks {

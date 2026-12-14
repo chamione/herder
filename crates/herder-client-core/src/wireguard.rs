@@ -13,8 +13,6 @@
 //! are ([`crate::profile`]). The private key never leaves this device.
 
 use std::collections::HashMap;
-use std::fs;
-use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -32,7 +30,6 @@ use serde::{Deserialize, Serialize};
 use crate::Error;
 use crate::profile;
 
-const FILE: &str = "wireguard.json";
 const LOCK: &str = "wireguard.lock";
 
 /// The tunnel id reserved for a hub's own WireGuard, as in `wg://hub/<address>` among the
@@ -71,43 +68,19 @@ pub enum WireGuardKind {
     },
 }
 
-/// An imported config, as saved: secret.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Imported {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    /// This device's private key, base64; secret.
-    pub(crate) private_key: String,
-    pub(crate) addresses: Vec<String>,
-    pub(crate) peer_public_key: String,
-    /// Secret, when set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) preshared_key: Option<String>,
-    pub(crate) endpoint: String,
-    pub(crate) allowed_ips: Vec<String>,
-    /// Seconds between keepalives, as the config sets them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) persistent_keepalive: Option<u16>,
-}
+pub(crate) use herder_wireguard::imported::{FILE, Imported, covers};
 
-impl Imported {
-    /// The tunnel as the API shows it, without its keys.
-    pub(crate) fn view(&self, up: bool) -> WireGuardTunnel {
-        WireGuardTunnel {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            endpoint: self.endpoint.clone(),
-            addresses: self.addresses.clone(),
-            allowed_ips: self.allowed_ips.clone(),
-            kind: WireGuardKind::Imported,
-            up,
-        }
+/// `tunnel`, as the API shows it, without its keys.
+pub(crate) fn view(tunnel: &Imported, up: bool) -> WireGuardTunnel {
+    WireGuardTunnel {
+        id: tunnel.id.clone(),
+        name: tunnel.name.clone(),
+        endpoint: tunnel.endpoint.clone(),
+        addresses: tunnel.addresses.clone(),
+        allowed_ips: tunnel.allowed_ips.clone(),
+        kind: WireGuardKind::Imported,
+        up,
     }
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct Saved {
-    tunnels: Vec<Imported>,
 }
 
 /// The id a tunnel imported as `name` gets: its letters and digits, lowercase, with a hyphen
@@ -279,18 +252,7 @@ fn endpoint(value: &str) -> Result<String, String> {
 
 /// The tunnels imported in `dir`; none when the file does not exist yet.
 pub(crate) fn load(dir: &Path) -> Result<Vec<Imported>, Error> {
-    let path = dir.join(FILE);
-    match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice::<Saved>(&bytes)
-            .map(|saved| saved.tunnels)
-            .map_err(|err| Error::Local {
-                message: format!("{} is not valid: {err}", path.display()),
-            }),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(err) => Err(Error::Local {
-            message: format!("reading {}: {err}", path.display()),
-        }),
-    }
+    herder_wireguard::imported::load(dir).map_err(|message| Error::Local { message })
 }
 
 /// Applies `change` to the tunnels imported in `dir` and saves them, under an exclusive lock
@@ -305,8 +267,8 @@ pub(crate) fn update<T>(
     let lock = profile::lock(dir, LOCK).map_err(local)?;
     let mut tunnels = load(dir)?;
     let changed = change(&mut tunnels)?;
-    let json =
-        serde_json::to_vec_pretty(&Saved { tunnels }).map_err(|err| local(err.to_string()))?;
+    let json = serde_json::to_vec_pretty(&herder_wireguard::imported::Saved { tunnels })
+        .map_err(|err| local(err.to_string()))?;
     profile::write_private(dir, FILE, &json).map_err(local)?;
     drop(lock);
     Ok(changed)
@@ -512,52 +474,12 @@ fn hub_key(hub: &HostId) -> String {
 
 /// What `herder-wireguard` opens a tunnel with, from an imported config.
 fn tunnel_config(config: &Imported) -> anyhow::Result<TunnelConfig> {
-    let key = |text: &str| text.parse::<Key>().map_err(|err| anyhow!(err));
-    let addresses = config
-        .addresses
-        .iter()
-        .map(|cidr| parse_cidr(cidr).with_context(|| format!("{cidr} is not CIDR")))
-        .collect::<anyhow::Result<_>>()?;
-    Ok(TunnelConfig {
-        private_key: key(&config.private_key)?,
-        peer_public_key: key(&config.peer_public_key)?,
-        preshared_key: config.preshared_key.as_deref().map(key).transpose()?,
-        endpoint: config.endpoint.clone(),
-        addresses,
-        persistent_keepalive: config
-            .persistent_keepalive
-            .filter(|seconds| *seconds > 0)
-            .unwrap_or(KEEPALIVE),
-    })
-}
-
-/// `cidr`, as saved: `ip/prefix`.
-pub(crate) fn parse_cidr(cidr: &str) -> Option<(IpAddr, u8)> {
-    let (ip, prefix) = cidr.split_once('/')?;
-    Some((ip.parse().ok()?, prefix.parse().ok()?))
-}
-
-/// Whether `ip` is inside `cidr`, as saved.
-pub(crate) fn covers(cidr: &str, ip: IpAddr) -> bool {
-    let Some((net, prefix)) = parse_cidr(cidr) else {
-        return false;
-    };
-    let (net, ip, bits) = match (net, ip) {
-        (IpAddr::V4(net), IpAddr::V4(ip)) => (
-            u128::from(u32::from(net)) << 96,
-            u128::from(u32::from(ip)) << 96,
-            32,
-        ),
-        (IpAddr::V6(net), IpAddr::V6(ip)) => (u128::from(net), u128::from(ip), 128),
-        _ => return false,
-    };
-    let prefix = u32::from(prefix.min(bits));
-    let mask = u128::MAX.checked_shl(128 - prefix).unwrap_or(0);
-    net & mask == ip & mask
+    config.tunnel_config().map_err(|err| anyhow!(err))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
@@ -586,7 +508,7 @@ PersistentKeepalive = 25
         assert_eq!(tunnel.preshared_key, None);
         assert_eq!(tunnel.persistent_keepalive, Some(25));
         assert_eq!(
-            tunnel.view(false).kind,
+            view(&tunnel, false).kind,
             WireGuardKind::Imported,
             "the view carries no key"
         );
@@ -687,19 +609,6 @@ Endpoint = 88.135.27.77:51820
             refused("home", &UNIFI.replace("192.168.3.2/32", "192.168.3.2/33")).contains("prefix")
         );
         assert!(refused("home", "PrivateKey = x").contains("before [Interface]"));
-    }
-
-    #[test]
-    fn cidrs_cover_their_addresses() {
-        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
-        assert!(covers("192.168.1.0/24", ip("192.168.1.5")));
-        assert!(!covers("192.168.1.0/24", ip("192.168.2.5")));
-        assert!(covers("0.0.0.0/0", ip("10.0.0.1")));
-        assert!(!covers("0.0.0.0/0", ip("fd00::1")));
-        assert!(covers("::/0", ip("fd00::1")));
-        assert!(covers("10.0.0.7/32", ip("10.0.0.7")));
-        assert!(!covers("10.0.0.7/32", ip("10.0.0.8")));
-        assert!(covers("fd00::/8", ip("fd12::1")));
     }
 
     #[test]
