@@ -263,7 +263,12 @@ jobs:
 
   testflight:
     name: upload the apps to TestFlight
-    if: github.event_name != 'pull_request'
+    # After the release is out: TestFlight takes over an hour on the one free macOS runner,
+    # and the Mac app the direct download and Sparkle ship must not wait behind it.
+    needs: publish
+    if: >-
+      !cancelled() && github.event_name != 'pull_request' &&
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
