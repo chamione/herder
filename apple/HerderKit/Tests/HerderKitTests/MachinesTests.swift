@@ -219,6 +219,19 @@ func sampleFleetMachines(now: Date = .now) -> [Machine] {
         #expect(MachineRow.thisMac(machines, names: ["studio"]) == nil)
     }
 
+    /// The machine this Mac's daemon says it is, in the profile it shares with the app, is This
+    /// Mac at whatever address reaches it: its LAN address, or a route through a tunnel.
+    @Test func thisMacIsTheMachineItsDaemonAnnounces() {
+        var machines = sampleFleetMachines()
+        machines[1].address = "192.168.1.20:7447"
+        let host = machines[1].hostId
+        #expect(MachineRow.thisMac(machines, names: ["studio"]) == nil)
+        #expect(MachineRow.thisMac(machines, names: ["studio"], gateway: .through(hostId: host)) == host)
+        #expect(MachineRow.thisMac(machines, names: ["studio"], gateway: .down(hostId: host, error: "stopped")) == host)
+        // A daemon of no machine here says nothing.
+        #expect(MachineRow.thisMac(machines, names: ["studio"], gateway: .through(hostId: "elsewhere")) == nil)
+    }
+
     /// Add offers This Mac, to run agents here, on a Mac none of your machines runs on.
     @Test func addOffersThisMacUntilItRunsAgents() {
         var machines = sampleFleetMachines()

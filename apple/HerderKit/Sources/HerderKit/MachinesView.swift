@@ -87,12 +87,26 @@ struct MachineRow: Hashable, Identifiable {
         return loopback.union([host, bare, bare + ".local"])
     }
 
-    /// The machine whose daemon runs on this Mac: of those reached at an address that names it,
-    /// the one named after it, else the first paired. Several daemons can listen on loopback (a
-    /// demo fleet, a tunnel), and only one of them is this Mac's.
-    static func thisMac(_ machines: [Machine], names: Set<String>) -> HostId? {
+    /// The machine whose daemon runs on this Mac: the one that daemon says it is in the profile
+    /// it shares with the app (`gateway`, from `client.gateway()`), whatever route reaches it,
+    /// a LAN address or a tunnel included; else, of those reached at an address that names this
+    /// Mac, the one named after it, else the first paired. Several daemons can listen on
+    /// loopback (a demo fleet, a tunnel), and only one of them is this Mac's.
+    static func thisMac(_ machines: [Machine], names: Set<String>, gateway: GatewayState = .direct) -> HostId? {
+        if let announced = announced(gateway), machines.contains(where: { $0.hostId == announced }) {
+            return announced
+        }
         let local = machines.filter { isLocal($0.address, names: names) }
         return (local.first { names.contains($0.name.lowercased()) } ?? local.first)?.hostId
+    }
+
+    /// The machine whose daemon `gateway` says runs on this device, answering or not.
+    static func announced(_ gateway: GatewayState) -> HostId? {
+        switch gateway {
+        case .direct: nil
+        case .through(let hostId): hostId
+        case .down(let hostId, _): hostId
+        }
     }
 
     /// Whether `address`, "host:port" or "[v6]:port", names one of `names`.

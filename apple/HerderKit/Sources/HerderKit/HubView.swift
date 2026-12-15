@@ -160,7 +160,8 @@ extension HubProblem {
     /// where it is.
     @MainActor static func terminalInstall(fleet: Fleet) -> HubProblem? {
         guard ThisMacAgent.bundled, ThisMacAgent.shared.terminalInstall,
-              let host = MachineRow.thisMac(fleet.machines.filter { !$0.isHub }, names: MachineRow.localNames)
+              let host = MachineRow.thisMac(fleet.machines.filter { !$0.isHub }, names: MachineRow.localNames,
+                                            gateway: fleet.client.gateway())
         else { return nil }
         let version = fleet.machines.first { $0.hostId == host }?.herderVersion
         if ThisMacAgent.shared.waiting {
@@ -211,6 +212,10 @@ struct HubPane: View {
         let problems = HubProblem.found(fleet: fleet, directory: directory)
         Pane(fleet: fleet, title: "Hub", status: HubProblem.status(problems), switcher: switcher) {
             HubView(fleet: fleet, people: people, sheet: $sheet)
+                #if os(macOS)
+                // A daemon installed from Terminal since the app started offers Switch.
+                .task { ThisMacAgent.shared.refresh() }
+                #endif
         } actions: {
             // Skills has no row in the sidebar: the library is the workspace's, set up here.
             HeaderButton(symbol: "book.closed") { pages.open(.skills) }

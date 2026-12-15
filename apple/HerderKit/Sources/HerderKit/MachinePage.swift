@@ -150,6 +150,10 @@ struct MachinePage: View {
                 }
                 if runsSessions && machine.role == .owner {
                     herder(machine).detailSection("herder")
+                        #if os(macOS)
+                        // A daemon installed from Terminal since the app started offers Switch.
+                        .task { ThisMacAgent.shared.refresh() }
+                        #endif
                 }
                 AboutSection {
                     DetailRow(label: "Fingerprint", value: grouped(machine.fingerprint), mono: true)
@@ -418,7 +422,8 @@ struct MachinePage: View {
                 HerderUpdateButton(fleet: fleet, hostId: hostId)
             }
             #if os(macOS)
-            let thisMac = MachineRow.thisMac(fleet.machines.filter { !$0.isHub }, names: MachineRow.localNames) == hostId
+            let thisMac = MachineRow.thisMac(fleet.machines.filter { !$0.isHub }, names: MachineRow.localNames,
+                                             gateway: fleet.client.gateway()) == hostId
             // The direct-download app's own daemon: the switch that turns it off.
             if ThisMacAgent.bundled && ThisMacAgent.shared.on && thisMac {
                 RowDivider()
