@@ -13,8 +13,9 @@
 //!
 //! Only an owner of this daemon, connecting from this machine, may use it, and only to an
 //! address of a machine in the machine's profile (as the apps and the TUI saved it, routes
-//! included), the socket under one of its tunnel or relay URLs, or this machine's hub. Every
-//! refusal is logged.
+//! included), the socket under one of its tunnel or relay URLs, this machine's hub, or any
+//! address through a WireGuard config imported in the profile, which must be one tunnel, the
+//! daemon's ([`Tunnels::allows`]). Every refusal is logged.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -75,8 +76,8 @@ pub(super) async fn serve<B: Backend>(
         return;
     };
     let link = shared.link.get().map(Arc::as_ref);
-    // Only the machines the device's profile has, and this machine's hub: no proxy to
-    // anywhere a client names.
+    // Only the machines the device's profile has, routes through its imported configs, and
+    // this machine's hub: no proxy to anywhere a client names.
     let hub = link.and_then(Link::hub).map(|hub| hub.address);
     if !tunnels.allows(&target) && hub.as_deref() != Some(target.as_str()) {
         let refusal = refuse(

@@ -419,7 +419,9 @@ app/TUI ──TLS(This Mac's cert, device cert) + WS GET /gateway/<address>─�
   Linux app, the TUI and `herder vpn import` write. Importing a config in the app stores it
   there once; the daemon carries the app's connections through it, and its own to its hub
   (Hosts through an imported WireGuard, above). One tunnel per config, in the daemon, shared
-  by both: two tunnels under one key would steal the server's session from each other.
+  by both: two tunnels under one key would steal the server's session from each other. So
+  the daemon carries every route through an imported config, to a machine not saved yet too
+  (the hub the app signs in to at setup), never only those to saved machines.
 - **Finding the daemon.** At start the daemon writes `gateway.json` into the profile it
   shares with the apps: its host id and the port it listens on. client-core reads it before
   each connection; when that host is one of the client's machines, it reaches the daemon at
@@ -488,7 +490,7 @@ connection is needed; never a move mid-use.
 | No clash with other VPNs | herder's WireGuard is userspace and herder-only: no system profile, routes or DNS. |
 | Provider login tokens | Untouched by every route. The Cloudflare API token is a hub secret, used by the hub only. |
 | Terminals owner-only | Untouched: roles come from each machine's own auth. |
-| The local gateway forwards ciphertext and grants nothing (#1107) | The daemon opens a gateway stream only for a device paired with it as an owner, connected from loopback; any other (a member, an unpaired or unauthenticated device, a host or the hub) is refused `403`. It is no proxy: it opens only an address of a machine saved in the machine's profile (a route as saved, or the socket under its tunnel or relay URL, so on that machine's herder port) or of the hub it is linked to; anything else is refused `404 unknown_host`, and the client dials that itself (a machine it is signing in to, until saved). Every refusal is logged with the peer and target. It dials only what the client could dial itself with the machine's config: it holds no key of the inner TLS, which pins the far machine's certificate and presents the client's own device key, so the far machine authenticates and authorizes the device exactly as on a direct connection. A stream is cut when the device is revoked on the daemon. The imported WireGuard private key stays on the device, read by the daemon running as the same user from the same 0600 file. |
+| The local gateway forwards ciphertext and grants nothing (#1107) | The daemon opens a gateway stream only for a device paired with it as an owner, connected from loopback; any other (a member, an unpaired or unauthenticated device, a host or the hub) is refused `403`. It is no proxy: it opens only an address of a machine saved in the machine's profile (a route as saved, or the socket under its tunnel or relay URL, so on that machine's herder port) or of the hub it is linked to, and any route through a WireGuard config imported in the profile (`wg://<tunnel>/<ip:port>`, the hub or a machine being signed in to included: the owner holds that config anyway, and a client that opened its own tunnel with it would take the server's one peer under that key from the daemon's tunnel and back, cutting both); anything else is refused `404 unknown_host`, and the client dials that itself (a machine it is signing in to, until saved). Every refusal is logged with the peer and target. It dials only what the client could dial itself with the machine's config: it holds no key of the inner TLS, which pins the far machine's certificate and presents the client's own device key, so the far machine authenticates and authorizes the device exactly as on a direct connection. A stream is cut when the device is revoked on the daemon. The imported WireGuard private key stays on the device, read by the daemon running as the same user from the same 0600 file. |
 
 ## Failure modes
 

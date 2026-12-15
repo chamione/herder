@@ -33,6 +33,13 @@ const BUFFER: usize = 256 * 1024;
 /// The first local port a connection from inside the tunnel uses.
 const FIRST_PORT: u16 = 49152;
 
+/// How many sockets an endpoint keeps listening: a SYN that finds none is answered with a
+/// reset, and a listening socket takes one connection. One poll of the stack takes every SYN
+/// that came in since the last, as a device's race to several addresses through the tunnel,
+/// or several devices at once, sends them, before the endpoint puts a fresh socket in each
+/// taken one's place. The buffers are only touched once used.
+const BACKLOG: usize = 16;
+
 /// The interface's packets in and out.
 #[derive(Default)]
 struct Queue {
@@ -183,18 +190,20 @@ impl Shared {
         Ok(stream)
     }
 
-    /// Listens for connections to `local`, keeping one socket listening at all times.
+    /// Listens for connections to `local`, keeping [`BACKLOG`] sockets listening at all times.
     pub(crate) fn listen(&self, local: SocketAddr) {
         let mut net = self.lock();
-        let mut socket = new_socket();
         let listen = IpListenEndpoint {
             addr: Some(IpAddress::from(local.ip())),
             port: local.port(),
         };
-        // A fresh socket with a port always listens.
-        let _ = socket.listen(listen);
-        let handle = net.sockets.add(socket);
-        net.listening.push(handle);
+        for _ in 0..BACKLOG {
+            let mut socket = new_socket();
+            // A fresh socket with a port always listens.
+            let _ = socket.listen(listen);
+            let handle = net.sockets.add(socket);
+            net.listening.push(handle);
+        }
     }
 
     /// The connections a listening socket took since the last call, as streams, each with

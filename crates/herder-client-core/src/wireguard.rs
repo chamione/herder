@@ -481,9 +481,21 @@ impl Tunnels {
 
     /// Whether `target`, an address a client on this machine asks its daemon to open, is one
     /// the daemon opens: an address of a machine saved in this profile, its routes included,
-    /// or the `host:port` under one of its tunnel or relay URLs. Nothing else, so the daemon
-    /// is no proxy to anywhere its clients name.
+    /// or the `host:port` under one of its tunnel or relay URLs, and any address through a
+    /// WireGuard config imported in this profile, as a machine being signed in to (the hub at
+    /// setup) is reached. Nothing else, so the daemon is no proxy to anywhere its clients name.
+    ///
+    /// A route through an imported config is the daemon's to open whatever it leads to: the
+    /// owner asking holds the config anyway, and a client that opened its own tunnel with it
+    /// would have the server's one peer under that key taken from the daemon's tunnel and back,
+    /// cutting the connections of both.
     pub fn allows(&self, target: &str) -> bool {
+        if let Some((tunnel, _)) = crate::address::wireguard(target)
+            && tunnel != HUB
+        {
+            return load(&self.config_dir)
+                .is_ok_and(|imported| imported.iter().any(|t| t.id == tunnel));
+        }
         let Ok(machines) = profile::load(&self.config_dir) else {
             return false;
         };

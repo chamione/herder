@@ -2986,6 +2986,7 @@ async fn open_in_turn(
         let (connector, hello, turn) = (connector.clone(), hello.clone(), Arc::clone(turn));
         let route = herder_telemetry::variant(&crate::route_kind(address.clone()));
         let span = tracing::info_span!("connect", route, outcome = tracing::field::Empty);
+        let tried = address.clone();
         let attempting = async move {
             let started = Instant::now();
             let mut ws = reach(&address, &connector, via).await?;
@@ -3008,6 +3009,12 @@ async fn open_in_turn(
         async move {
             let attempted = attempting.instrument(span.clone()).await;
             span.record("outcome", if attempted.is_ok() { "ok" } else { "failed" });
+            // Each attempt, in the app's log: which route, and why it failed, so a machine
+            // that is never reached says how each way to it went.
+            match &attempted {
+                Ok(_) => tracing::info!(route, address = tried, "connected"),
+                Err(err) => tracing::info!(route, address = tried, "connecting failed: {err:#}"),
+            }
             attempted
         }
     };

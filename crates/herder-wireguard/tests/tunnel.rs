@@ -92,6 +92,35 @@ async fn a_peer_connects_through_the_endpoint_and_bytes_go_both_ways() {
     assert!(refused.is_err());
 }
 
+/// Connections a peer opens at once, as a race to several of a machine's routes through one
+/// tunnel, or sign-ins to several machines, all reach the endpoint: the SYNs that come in
+/// together find a listening socket each, not a reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connections_opened_at_once_all_get_through() {
+    let endpoint = std::sync::Arc::new(endpoint().await);
+    let key = Key::generate().unwrap();
+    endpoint.set_peers(vec![Peer {
+        public_key: key.public(),
+        address: DEVICE.into(),
+    }]);
+    echo(std::sync::Arc::clone(&endpoint));
+    let tunnel = std::sync::Arc::new(tunnel(&endpoint, key).await);
+    let remote = SocketAddr::new(HUB.into(), 7447);
+    let mut connecting = tokio::task::JoinSet::new();
+    for n in 0..8u8 {
+        let tunnel = std::sync::Arc::clone(&tunnel);
+        connecting.spawn(async move { (n, tunnel.connect(remote).await) });
+    }
+    while let Some(connected) = connecting.join_next().await {
+        let (n, stream) = connected.unwrap();
+        let mut stream = stream.unwrap_or_else(|err| panic!("connection {n}: {err}"));
+        stream.write_all(&[n]).await.unwrap();
+        let mut echoed = [0u8; 1];
+        stream.read_exact(&mut echoed).await.unwrap();
+        assert_eq!(echoed[0], n);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_the_endpoint_does_not_have_gets_no_answer() {
     let endpoint = std::sync::Arc::new(endpoint().await);

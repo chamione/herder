@@ -4660,7 +4660,7 @@ async fn the_gateway_opens_only_an_owners_way_to_its_own_machines() {
     for target in [
         arbitrary.as_str(),
         "example.com:443",
-        "wg://home/10.0.0.1:7447",
+        "wg://elsewhere/10.0.0.1:7447",
     ] {
         let refused = through_gateway(&daemon, &daemon.owner, target).await;
         let Err((404, Some(error))) = refused else {
@@ -4687,4 +4687,57 @@ async fn the_gateway_opens_only_an_owners_way_to_its_own_machines() {
         assert_eq!(error.code, RelayErrorCode::Forbidden);
     }
     drop(elsewhere);
+}
+
+/// A route through a WireGuard config imported in the profile is the daemon's to open, even to
+/// a machine no app saved yet, as the hub being signed in to at setup: an app that opened the
+/// tunnel itself, with the same key, would take the server's one peer from the daemon's tunnel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_gateway_carries_every_route_through_an_imported_config() {
+    use herder_wireguard::{Endpoint, IpCidr, Key, Peer};
+
+    let daemon = Daemon::start().await;
+    let device = Key::generate().unwrap();
+    let inside = std::net::SocketAddr::from(([10, 77, 0, 1], 7447));
+    let endpoint = Endpoint::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        Key::generate().unwrap(),
+        IpCidr::new(std::net::Ipv4Addr::new(10, 77, 0, 1).into(), 24),
+        inside,
+    )
+    .await
+    .unwrap();
+    endpoint.set_peers(vec![Peer {
+        public_key: device.public(),
+        address: std::net::Ipv4Addr::new(10, 77, 0, 2).into(),
+    }]);
+    std::fs::write(
+        daemon.profile.join(herder_wireguard::imported::FILE),
+        serde_json::json!({"tunnels": [{
+            "id": "wireguard",
+            "name": "WireGuard",
+            "private_key": device.to_base64(),
+            "addresses": ["10.77.0.2/32"],
+            "peer_public_key": endpoint.public_key().to_base64(),
+            "endpoint": endpoint.local_addr().to_string(),
+            "allowed_ips": ["0.0.0.0/0", "::/0"],
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        through_gateway(&daemon, &daemon.owner, &format!("wg://wireguard/{inside}")).await,
+        Ok(())
+    );
+    // Only through a config imported here.
+    let refused = through_gateway(&daemon, &daemon.owner, &format!("wg://other/{inside}")).await;
+    let Err((404, Some(error))) = refused else {
+        panic!("not refused: {refused:?}");
+    };
+    assert_eq!(error.code, herder_protocol::RelayErrorCode::UnknownHost);
+    // And still only for an owner.
+    let member = daemon.member("bob");
+    let refused = through_gateway(&daemon, &member, &format!("wg://wireguard/{inside}")).await;
+    assert!(matches!(refused, Err((403, _))), "{refused:?}");
 }
