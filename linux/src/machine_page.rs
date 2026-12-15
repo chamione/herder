@@ -2015,7 +2015,12 @@ impl ConnectionFacts {
                 false,
             );
         }
-        if let ConnectionState::Disconnected { error } = &machine.connection
+        // Behind a hub, only the hub route counts: its own addresses are a shortcut.
+        if let Some(through) = crate::hub::ThroughHub::of(machine, all) {
+            if let Some(why) = through.why() {
+                row("Why", why, false);
+            }
+        } else if let ConnectionState::Disconnected { error } = &machine.connection
             && !error.is_empty()
         {
             row("Why", explain(error), false);
@@ -2338,6 +2343,41 @@ fn link_quality(quality: &ConnectionQuality, trips: &[Trip]) -> gtk::Box {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Behind a hub, the connection card says why by the hub route alone: nothing while the
+    /// machine is on its way through it, whatever its own addresses said.
+    #[test]
+    fn behind_a_hub_the_card_says_why_by_the_hub_route_alone() {
+        let mut hub = crate::lists::tests::machine("hub", "home-hub", Vec::new());
+        hub.hosts = vec![
+            serde_json::from_value(
+                serde_json::json!({ "host_id": "laptop", "host_name": "laptop",
+                "online": true, "last_seen": "2026-12-01T00:00:00Z" }),
+            )
+            .expect("a host"),
+        ];
+        let mut laptop = crate::lists::tests::machine("laptop", "laptop", Vec::new());
+        laptop.addresses = vec!["10.0.4.2:7447".to_owned(), "hub://hub".to_owned()];
+        laptop.connection = ConnectionState::Disconnected {
+            error: "10.0.4.2:7447: timed out".to_owned(),
+        };
+        let now: Timestamp = "2026-12-01T12:00:00Z".parse().expect("a time");
+        let why = |laptop: &Machine| {
+            ConnectionFacts::new(laptop, &[hub.clone(), laptop.clone()], Vec::new(), now)
+                .rows
+                .into_iter()
+                .find(|row| row.0 == "Why")
+                .map(|row| row.1)
+        };
+        assert_eq!(why(&laptop), None);
+        laptop.connection = ConnectionState::Disconnected {
+            error: "10.0.4.2:7447: timed out; hub://hub: the host refused the relay".to_owned(),
+        };
+        assert_eq!(
+            why(&laptop).as_deref(),
+            Some("home-hub can’t reach it: the host refused the relay")
+        );
+    }
 
     /// A machine reached through a hub this device is not signed in to says to sign in to the
     /// hub first, however many other routes failed beside it.

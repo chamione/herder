@@ -95,11 +95,14 @@ enum ConnectionSignal: Hashable {
     /// The average round trip from which a link reads slow: sending and streaming lag by then.
     static let slowMs: UInt32 = 300
 
-    init(_ machine: Machine) {
+    /// A machine on its way through its hub, among `machines`, is connecting whatever its own
+    /// addresses said.
+    init(_ machine: Machine, among machines: [Machine] = []) {
         switch machine.connection {
         case .connected: self = (machine.quality.averageRttMs ?? 0) >= Self.slowMs ? .slow : .good
         case .connecting: self = .connecting
-        case .disconnected: self = .offline
+        case .disconnected:
+            if case .toward = HubRoute.reach(machine, among: machines) { self = .connecting } else { self = .offline }
         }
     }
 
@@ -156,13 +159,17 @@ struct ConnectionFacts: Equatable {
     /// `log` is the machine's connection log since the app opened, oldest first.
     init(machine: Machine, among machines: [Machine], log: [ConnectionChange], now: Date) {
         name = machine.name
+        // Behind a hub, only the hub route counts: its own addresses are a shortcut.
+        let throughHub = HubRoute.reach(machine, among: machines)
         // Offline, the reason is the Why row's, so the title does not say it twice.
-        state = if case .disconnected = machine.connection {
+        state = if let onItsWay = HubRoute.state(throughHub) {
+            onItsWay
+        } else if case .disconnected = machine.connection {
             "Offline"
         } else {
             machine.connection.labelCounting(addresses: machine.addresses.count)
         }
-        signal = ConnectionSignal(machine)
+        signal = ConnectionSignal(machine, among: machines)
         var rows: [Row] = []
         let route = MachineRoute(machine, among: machines)
         if let route {
@@ -189,7 +196,9 @@ struct ConnectionFacts: Equatable {
         if quality.reconnects > 0 {
             rows.append(Row(label: "Reconnects", value: "\(quality.reconnects) since the app opened"))
         }
-        if case .disconnected(let error) = machine.connection, !error.isEmpty {
+        if throughHub != nil {
+            if let why = HubRoute.why(throughHub) { rows.append(Row(label: "Why", value: why)) }
+        } else if case .disconnected(let error) = machine.connection, !error.isEmpty {
             rows.append(Row(label: "Why", value: ConnectionState.explain(error)))
         }
         self.rows = rows
@@ -236,7 +245,8 @@ struct ConnectionCard: View {
                                             log: fleet.connectionLog[hostId] ?? [], now: .now)
                 if titled {
                     HStack(alignment: .firstTextBaseline, spacing: Space.p8) {
-                        ConnectionMark(state: machine.connection)
+                        ConnectionMark(state: HubRoute.state(HubRoute.reach(machine, among: fleet.machines)) == nil
+                                       ? machine.connection : .connecting)
                         Text(facts.name).font(Theme.heading).foregroundStyle(Theme.text).lineLimit(1)
                         Text(facts.state).font(Theme.body).foregroundStyle(Theme.secondary).lineLimit(1)
                     }

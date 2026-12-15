@@ -253,8 +253,15 @@ primary button on the Mac and iPad, and the toolbar's + on iPhone. In order, the
     mark: its route when connected (green dot), **Local network**, **Tailscale**, **Tunnel**,
     **Internet** or **Through <hub>** (through the hub's relay; §5.9), **Connecting…**, **On another network** (the hub hears from it, this device does
     not) or **Offline** (a grey ring, never red: a laptop asleep is
-    expected). A machine with sessions running says "3 running". A row opens the machine's
-    page.
+    expected). With a hub, the route through it is the normal one and a machine's own address
+    only a shortcut when it answers (decided 2026-12-15): a machine linked to the hub
+    (`hub://` among its addresses) whose own addresses fail reads **Through <hub>** with a
+    dashed ring while the hub hears from it or is connecting, never **On another network**,
+    a Tailscale hint or its addresses' errors, and its page says "Connecting through <hub>…"
+    with no Why. It is flagged, an amber ring and the reason, only when the hub route itself
+    fails: "<hub> can’t reach it: <the hub's reason>", "Can’t reach <hub>", "Sign in to
+    <hub> first". One its hub does not hear from is **Offline**, as without a hub. A machine
+    with sessions running says "3 running". A row opens the machine's page.
   - **Other machines** follow, without the rail, with one line under them: they don't sync
     to the hub, and an owner turns it on from the machine's page.
   - With no hub, the section is **Machines**, and one line says what a hub would add, with

@@ -200,6 +200,45 @@ func sampleFleetMachines(now: Date = .now) -> [Machine] {
         #expect(MachineReach(.connecting, heardByHub: true) == .connecting)
     }
 
+    /// With a hub, its route is the normal one: a machine whose own addresses fail reads
+    /// "Through <hub>" on its way, never offline or with its addresses' errors, and is flagged
+    /// only when the hub route itself fails, saying why.
+    @Test func aMachineBehindItsHubIsFlaggedOnlyWhenTheHubRouteFails() {
+        var machines = sampleFleetMachines()
+        machines[1].addresses = ["10.0.4.2:7447", "100.64.0.9:7447", "hub://h-hub"]
+        machines[1].connection = .disconnected(error: "10.0.4.2:7447: timed out; 100.64.0.9:7447: timed out")
+        func reach() -> MachineReach { MachineReach(machines[1], among: machines, heardByHub: true) }
+        #expect(reach() == .toward("herder-hub-0"))
+        #expect(reach().label == "Through herder-hub-0")
+        #expect(ConnectionSignal(machines[1], among: machines) == .connecting)
+        let facts = ConnectionFacts(machine: machines[1], among: machines, log: [], now: .now)
+        #expect(facts.state == "Connecting through herder-hub-0…")
+        #expect(!facts.rows.contains { $0.label == "Why" })
+        #expect(MachinePage.chip(machines[1], among: machines).text == "Connecting through herder-hub-0…")
+        machines[1].connection = .connecting
+        #expect(reach() == .toward("herder-hub-0"))
+
+        // The hub route failing is what flags it, with the hub's reason.
+        machines[1].connection = .disconnected(error: "10.0.4.2:7447: timed out; hub://h-hub: the host refused the relay")
+        #expect(reach() == .hubFailed("herder-hub-0 can’t reach it: the host refused the relay"))
+        #expect(ConnectionFacts(machine: machines[1], among: machines, log: [], now: .now).rows.last
+            == ConnectionFacts.Row(label: "Why", value: "herder-hub-0 can’t reach it: the host refused the relay"))
+        // So does the hub out of reach.
+        machines[3].connection = .disconnected(error: "refused")
+        #expect(reach() == .hubFailed("Can’t reach herder-hub-0"))
+        machines[3].connection = .connecting
+        #expect(reach() == .toward("herder-hub-0"))
+        // A machine its hub does not hear from is off, as without a hub.
+        machines[3].connection = .connected
+        machines[0].addresses = ["10.0.4.3:7447", "hub://h-hub"]
+        machines[0].connection = .disconnected(error: "10.0.4.3:7447: timed out")
+        #expect(MachineReach(machines[0], among: machines, heardByHub: false) == .offline)
+        // Connected, it reads the route it is on.
+        machines[1].connection = .connected
+        machines[1].address = "hub://h-hub"
+        #expect(reach() == .through("herder-hub-0"))
+    }
+
     @Test func aHubNotOnThisDeviceNamesItsMachinesAndOffersSignIn() {
         let machines = Array(sampleFleetMachines().prefix(3))
         let unpaired = UnpairedHub(address: "hub.lan:7447", fingerprint: "aa", hosts: ["trash-can-01"])

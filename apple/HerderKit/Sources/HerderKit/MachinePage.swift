@@ -119,7 +119,7 @@ struct MachinePage: View {
 
     var body: some View {
         let machine = fleet.machines.first { $0.hostId == hostId }
-        DetailPage(title: machine?.name ?? "Machine", chip: machine.map(Self.chip), status: machine.map(status) ?? "") {
+        DetailPage(title: machine?.name ?? "Machine", chip: machine.map { Self.chip($0, among: fleet.machines) }, status: machine.map(status) ?? "") {
             if let machine {
                 let runsSessions = machine.hosts.isEmpty
                 if runsSessions { attention(machine) }
@@ -183,14 +183,17 @@ struct MachinePage: View {
 
     /// The connection in the title's chip, coloured by how it is, with the last round trip
     /// while connected, "Connected · 38 ms", or the addresses tried while connecting.
-    static func chip(_ machine: Machine) -> StatusChip {
+    /// Behind a hub, `machines` among them, only the hub route counts: on its way through it,
+    /// "Connecting through home-hub…".
+    static func chip(_ machine: Machine, among machines: [Machine]) -> StatusChip {
+        let throughHub = HubRoute.state(HubRoute.reach(machine, among: machines))
         let urgency: Urgency = switch machine.connection {
         case .connected: .done
         case .connecting: .running
-        default: .failing
+        default: throughHub == nil ? .failing : .running
         }
         let rtt = machine.connection == .connected ? machine.quality.lastRttMs.map { "\($0) ms" } : nil
-        let label = machine.connection.labelCounting(addresses: machine.addresses.count)
+        let label = throughHub ?? machine.connection.labelCounting(addresses: machine.addresses.count)
         return StatusChip(text: [label, rtt].compactMap(\.self).joined(separator: " · "),
                           urgency: urgency)
     }

@@ -59,6 +59,9 @@ pub struct MachineRow {
     pub host_id: HostId,
     pub name: String,
     pub reach: String,
+    /// Its dot's style class: "connected", "connecting", "away", or "hub-failed" when the
+    /// route through its hub failed.
+    pub dot: &'static str,
     pub member: bool,
     pub running: usize,
 }
@@ -102,6 +105,7 @@ impl Structure {
                 host_id: machine.host_id.clone(),
                 name: machine.name.clone(),
                 reach: reach(machine, heard.contains(&&machine.host_id), machines),
+                dot: dot(machine, machines),
                 member: machine.role == Some(Role::Member),
                 running: machine
                     .sessions
@@ -192,6 +196,9 @@ fn connection_word(state: &ConnectionState) -> &'static str {
 /// How this device reaches `machine`, quietly, as a laptop asleep is expected: the route it
 /// is connected over, else whether its hub hears from it.
 fn reach(machine: &Machine, heard: bool, machines: &[Machine]) -> String {
+    if let Some(through) = ThroughHub::of(machine, machines) {
+        return through.label();
+    }
     match &machine.connection {
         ConnectionState::Connected => machine
             .address
@@ -201,6 +208,108 @@ fn reach(machine: &Machine, heard: bool, machines: &[Machine]) -> String {
         ConnectionState::Connecting => "Connecting…".to_owned(),
         ConnectionState::Disconnected { .. } if heard => "On another network".to_owned(),
         ConnectionState::Disconnected { .. } => "Offline".to_owned(),
+    }
+}
+
+/// The style class of the dot of a machine, by how it is reached: a ring when it is away,
+/// never red, as a laptop asleep is expected; an amber ring when its hub route failed.
+fn dot(machine: &Machine, machines: &[Machine]) -> &'static str {
+    match ThroughHub::of(machine, machines) {
+        Some(ThroughHub::Toward(_)) => "connecting",
+        Some(ThroughHub::Offline) => "away",
+        Some(ThroughHub::Failed(_)) => "hub-failed",
+        None => match machine.connection {
+            ConnectionState::Connected => "connected",
+            ConnectionState::Connecting => "connecting",
+            ConnectionState::Disconnected { .. } => "away",
+        },
+    }
+}
+
+/// How a machine linked to a hub stands while it is not connected. With a hub, the route
+/// through it is the normal one and the machine's own addresses only a shortcut when one
+/// answers: how they failed says nothing, and the machine is flagged only when the hub route
+/// itself fails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThroughHub {
+    /// On its way through the hub of that name, which hears from it or is connecting itself.
+    Toward(String),
+    /// Its hub does not hear from it: it is off or asleep.
+    Offline,
+    /// The route through the hub failed: why, as said to the user.
+    Failed(String),
+}
+
+impl ThroughHub {
+    /// How `machine`, among `machines`, stands through its hub (the `hub://` among its
+    /// addresses); `None` when it is connected or linked to no hub.
+    pub fn of(machine: &Machine, machines: &[Machine]) -> Option<Self> {
+        if machine.connection == ConnectionState::Connected {
+            return None;
+        }
+        let (address, hub) =
+            machine
+                .addresses
+                .iter()
+                .find_map(|address| match route_kind(address.clone()) {
+                    RouteKind::Hub { hub } => Some((address, hub)),
+                    _ => None,
+                })?;
+        let Some(hub) = machines.iter().find(|m| m.host_id == hub) else {
+            return Some(Self::Failed("Sign in to your hub first".to_owned()));
+        };
+        let name = &hub.name;
+        match hub.connection {
+            ConnectionState::Connecting => return Some(Self::Toward(name.clone())),
+            ConnectionState::Disconnected { .. } => {
+                return Some(Self::Failed(format!("Can’t reach {name}")));
+            }
+            ConnectionState::Connected => {}
+        }
+        if !hub
+            .hosts
+            .iter()
+            .any(|host| host.host_id == machine.host_id && host.online)
+        {
+            return Some(Self::Offline);
+        }
+        if let ConnectionState::Disconnected { error } = &machine.connection
+            && let Some(why) = crate::machines::route_reason(address, error)
+        {
+            return Some(Self::Failed(if why.contains("not signed in to the hub") {
+                format!("Sign in to {name} first")
+            } else {
+                format!("{name} can’t reach it: {why}")
+            }));
+        }
+        Some(Self::Toward(name.clone()))
+    }
+
+    /// "Through home-hub", "Offline", or why the hub route failed.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Toward(hub) => format!("Through {hub}"),
+            Self::Offline => "Offline".to_owned(),
+            Self::Failed(why) => why.clone(),
+        }
+    }
+
+    /// The state a machine page says: "Connecting through home-hub…" on its way; `None` when
+    /// it is offline, said as any machine is.
+    pub fn state(&self) -> Option<String> {
+        match self {
+            Self::Toward(hub) => Some(format!("Connecting through {hub}…")),
+            _ => None,
+        }
+    }
+
+    /// Why it is not connected, by the hub route alone; `None` while it is on its way.
+    pub fn why(&self) -> Option<String> {
+        match self {
+            Self::Toward(_) => None,
+            Self::Offline => Some("Your hub doesn’t hear from it: it’s off or asleep".to_owned()),
+            Self::Failed(why) => Some(why.clone()),
+        }
     }
 }
 
@@ -1029,11 +1138,7 @@ impl HubPage {
             .build();
         let dot = gtk::Box::builder().valign(gtk::Align::Center).build();
         dot.add_css_class("dot");
-        dot.add_css_class(match machine.reach.as_str() {
-            "Offline" | "On another network" => "away",
-            "Connecting…" => "connecting",
-            _ => "connected",
-        });
+        dot.add_css_class(machine.dot);
         // In a slot as wide as the hub's mark, so every name in the group lines up.
         let slot = gtk::Box::builder()
             .width_request(32)
@@ -1230,7 +1335,8 @@ impl HubPage {
         while let Some(child) = holder.first_child() {
             holder.remove(&child);
         }
-        holder.append(&self.machines.card(machine));
+        let all = self.state.borrow().all.clone();
+        holder.append(&self.machines.card(machine, &all));
     }
 }
 
@@ -1273,6 +1379,87 @@ mod tests {
         assert_eq!(hub.machines[1].reach, "On another network");
         assert_eq!(structure.others.len(), 1);
         assert_eq!(structure.others[0].name, "Studio");
+    }
+
+    /// With a hub, its route is the normal one: a machine whose own addresses fail reads
+    /// "Through <hub>" on its way, and is flagged only when the hub route itself fails, saying
+    /// why.
+    #[test]
+    fn a_machine_behind_its_hub_is_flagged_only_when_the_hub_route_fails() {
+        let mut hub = machine("hub", "home-hub", Vec::new());
+        hub.hosts = vec![host("laptop", true), host("studio", false)];
+        let mut laptop = machine("laptop", "laptop", Vec::new());
+        laptop.addresses = vec![
+            "10.0.4.2:7447".to_owned(),
+            "100.64.0.9:7447".to_owned(),
+            "hub://hub".to_owned(),
+        ];
+        laptop.connection = ConnectionState::Disconnected {
+            error: "10.0.4.2:7447: timed out; 100.64.0.9:7447: timed out".to_owned(),
+        };
+        let row = |machines: &[Machine]| {
+            let structure = Structure::new(machines);
+            let row = structure.hubs[0]
+                .machines
+                .iter()
+                .find(|row| row.name == "laptop")
+                .cloned()
+                .expect("the laptop");
+            (row.reach, row.dot)
+        };
+        let all = |hub: &Machine, laptop: &Machine| vec![hub.clone(), laptop.clone()];
+        assert_eq!(
+            row(&all(&hub, &laptop)),
+            ("Through home-hub".to_owned(), "connecting")
+        );
+        let through = ThroughHub::of(&laptop, &all(&hub, &laptop)).expect("through the hub");
+        assert_eq!(
+            through.state().as_deref(),
+            Some("Connecting through home-hub…")
+        );
+        assert_eq!(through.why(), None);
+
+        // The hub route failing is what flags it, with the hub's reason.
+        laptop.connection = ConnectionState::Disconnected {
+            error: "10.0.4.2:7447: timed out; hub://hub: the host refused the relay".to_owned(),
+        };
+        assert_eq!(
+            row(&all(&hub, &laptop)),
+            (
+                "home-hub can’t reach it: the host refused the relay".to_owned(),
+                "hub-failed"
+            )
+        );
+        // So does the hub out of reach; while it connects, the machine is on its way.
+        hub.connection = ConnectionState::Connecting;
+        assert_eq!(
+            ThroughHub::of(&laptop, &all(&hub, &laptop)),
+            Some(ThroughHub::Toward("home-hub".to_owned()))
+        );
+        hub.connection = ConnectionState::Disconnected {
+            error: "refused".to_owned(),
+        };
+        assert_eq!(
+            ThroughHub::of(&laptop, &all(&hub, &laptop)),
+            Some(ThroughHub::Failed("Can’t reach home-hub".to_owned()))
+        );
+        // A machine its hub does not hear from is off, as without a hub.
+        hub.connection = ConnectionState::Connected;
+        let mut studio = machine("studio", "studio", Vec::new());
+        studio.addresses = vec!["10.0.4.3:7447".to_owned(), "hub://hub".to_owned()];
+        studio.connection = ConnectionState::Disconnected {
+            error: "10.0.4.3:7447: timed out".to_owned(),
+        };
+        let structure = Structure::new(&[hub.clone(), studio]);
+        assert_eq!(structure.hubs[0].machines[0].reach, "Offline");
+        assert_eq!(structure.hubs[0].machines[0].dot, "away");
+        // Connected, it reads the route it is on.
+        laptop.connection = ConnectionState::Connected;
+        laptop.address = Some("hub://hub".to_owned());
+        assert_eq!(
+            row(&all(&hub, &laptop)),
+            ("Through home-hub".to_owned(), "connected")
+        );
     }
 
     /// A hub saved twice, as under an old host id, is one row: the connected one.

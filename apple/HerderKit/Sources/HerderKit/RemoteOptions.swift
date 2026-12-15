@@ -246,7 +246,7 @@ struct MachineRoutes: Equatable, Identifiable {
         }
         route = MachineRoute(machine, among: machines)?.name
         roundTripMs = connected == nil ? nil : machine.quality.lastRttMs
-        signal = ConnectionSignal(machine)
+        signal = ConnectionSignal(machine, among: machines)
     }
 
     /// The row's line: "Tailscale · 38 ms", "Offline", "Offline · pinned to Home network".

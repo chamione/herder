@@ -3,17 +3,24 @@ import Herder
 import SwiftUI
 
 /// How this device reaches a machine, as Hub says it: quietly, as a laptop asleep is expected.
+/// With a hub, the route through it is the normal one and an address of the machine's own only
+/// a shortcut when it answers: a machine is flagged only when the hub route itself fails.
 enum MachineReach: Hashable {
     /// Connected, at one of the machine's addresses, over the route of that name
     /// (`MachineRoute.name`: "Tailscale", "Local network").
     case direct(String)
     /// Connected through the hub of that name, as no address of its own answered.
     case through(String)
+    /// Not connected yet, through the hub of that name, which hears from it or is still
+    /// connecting itself: its own addresses failing says nothing.
+    case toward(String)
     case connecting
     /// Not connected here, while its hub hears from it: it is up, on a network this device is
     /// not on.
     case elsewhere
     case offline
+    /// The route through its hub failed: why, as said to the user.
+    case hubFailed(String)
 
     /// `route` is the connection's, when it has one.
     init(_ connection: ConnectionState, heardByHub: Bool, route: MachineRoute? = nil) {
@@ -25,13 +32,83 @@ enum MachineReach: Hashable {
         }
     }
 
+    /// How `machine` is reached among `machines`: through its hub, when it is linked to one,
+    /// until that route fails.
+    init(_ machine: Machine, among machines: [Machine], heardByHub: Bool) {
+        if machine.connection != .connected, let hub = HubRoute(machine, among: machines) {
+            self = hub.reach(machine)
+        } else {
+            self = MachineReach(machine.connection, heardByHub: heardByHub, route: MachineRoute(machine, among: machines))
+        }
+    }
+
     var label: String {
         switch self {
         case .direct(let route): route
-        case .through(let hub): "Through \(hub)"
+        case .through(let hub), .toward(let hub): "Through \(hub)"
         case .connecting: "Connecting…"
         case .elsewhere: "On another network"
         case .offline: "Offline"
+        case .hubFailed(let why): why
+        }
+    }
+}
+
+/// The route to a machine through the hub it is linked to: the `hub://<hub id>` among its
+/// addresses, which client-core adds while the hub relays it.
+struct HubRoute {
+    let address: String
+    let name: String
+    /// The hub as this device has it; `nil` while this device is not signed in to it.
+    let hub: Machine?
+
+    init?(_ machine: Machine, among machines: [Machine]) {
+        guard let address = machine.addresses.first(where: { $0.hasPrefix(MachineRow.hubRoute) }) else { return nil }
+        let id = String(address.dropFirst(MachineRow.hubRoute.count))
+        self.address = address
+        hub = machines.first { $0.hostId == id }
+        name = hub?.name ?? "your hub"
+    }
+
+    /// How `machine`, not connected, stands on this route: on its way while the hub hears from
+    /// it or is connecting itself, offline when the hub does not hear from it, and flagged,
+    /// saying why, when the hub or its route to the machine fails. How its own addresses
+    /// failed is left out: they are a shortcut.
+    func reach(_ machine: Machine) -> MachineReach {
+        guard let hub else { return .hubFailed("Sign in to your hub first") }
+        switch hub.connection {
+        case .connecting: return .toward(name)
+        case .disconnected: return .hubFailed("Can’t reach \(name)")
+        case .connected: break
+        }
+        guard hub.hosts.contains(where: { $0.hostId == machine.hostId && $0.online }) else { return .offline }
+        if case .disconnected(let error) = machine.connection, let why = FleetJoin.reason(of: address, in: error) {
+            if why.contains("not signed in to the hub") { return .hubFailed("Sign in to \(name) first") }
+            return .hubFailed("\(name) can’t reach it: \(why)")
+        }
+        return .toward(name)
+    }
+
+    /// How `machine` stands through its hub while it is not connected; `nil` when connected or
+    /// linked to no hub.
+    static func reach(_ machine: Machine, among machines: [Machine]) -> MachineReach? {
+        guard machine.connection != .connected else { return nil }
+        return HubRoute(machine, among: machines)?.reach(machine)
+    }
+
+    /// The state a machine page and its connection card say: "Connecting through home-hub…"
+    /// while on its way through the hub; `nil` when the hub route says nothing more.
+    static func state(_ reach: MachineReach?) -> String? {
+        if case .toward(let hub) = reach { "Connecting through \(hub)…" } else { nil }
+    }
+
+    /// Why a machine linked to a hub is not connected, by the hub route alone; `nil` while it
+    /// is on its way.
+    static func why(_ reach: MachineReach?) -> String? {
+        switch reach {
+        case .hubFailed(let why): why
+        case .offline: "Your hub doesn’t hear from it: it’s off or asleep"
+        default: nil
         }
     }
 }
@@ -58,8 +135,7 @@ struct MachineRow: Hashable, Identifiable {
         return hosts.map { machine in
             MachineRow(hostId: machine.hostId, name: machine.name, member: machine.role == .member,
                        local: machine.hostId == local,
-                       reach: MachineReach(machine.connection, heardByHub: heard.contains(machine.hostId),
-                                           route: MachineRoute(machine, among: machines)),
+                       reach: MachineReach(machine, among: machines, heardByHub: heard.contains(machine.hostId)),
                        running: summaries.first { $0.hostId == machine.hostId }?.running ?? 0)
         }
         .sorted { $0.name.lowercased() < $1.name.lowercased() }
@@ -575,7 +651,8 @@ private struct UnsignedLine: View {
 }
 
 /// How a machine is reached, as a small mark: green when direct, a dashed ring while
-/// connecting, a ring when it is elsewhere or offline. Never red: a machine away is expected.
+/// connecting, a ring when it is elsewhere or offline, an amber ring when its hub route
+/// failed. Never red: a machine away is expected.
 struct ReachMark: View {
     let reach: MachineReach
 
@@ -584,10 +661,12 @@ struct ReachMark: View {
             switch reach {
             case .direct, .through:
                 Circle().fill(Theme.success)
-            case .connecting:
+            case .connecting, .toward:
                 Circle().strokeBorder(Theme.waiting, style: StrokeStyle(lineWidth: 1.5, dash: [2, 2]))
             case .elsewhere, .offline:
                 Circle().strokeBorder(Theme.tertiary, lineWidth: 1.5)
+            case .hubFailed:
+                Circle().strokeBorder(Theme.attention, lineWidth: 1.5)
             }
         }
         .frame(width: 8, height: 8)

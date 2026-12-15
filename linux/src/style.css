@@ -856,6 +856,12 @@ button.request-session {
   box-shadow: inset 0 0 0 1.5px @herder_text_muted;
 }
 
+/* A machine whose route through its hub failed: flagged, amber, still never red. */
+.dot.hub-failed {
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1.5px @herder_attention;
+}
+
 /* A machine's page. */
 .machine-page {
   padding: 16px 24px 24px 24px;

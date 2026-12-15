@@ -267,6 +267,15 @@ home, without Tailscale, could reach no machine of the link. So the link also ca
   machine, each row with its reason and its own Try Again. The Linux app and the TUI approve
   a code per machine, which no batch replaces: they sign in to the hub first, then to each
   machine behind it through the hub, in the same pass.
+- **The hub route is the normal one** (decided 2026-12-15): with a hub, connecting through
+  it is how a device reaches the machines linked to it, and a machine's direct address is
+  only a shortcut when one answers. So no screen (onboarding, the Machines list, a machine's
+  page; Apple and Linux) shows a machine as a problem (unreachable, a Tailscale hint, a red
+  or empty dot) because its direct addresses fail while the hub route works or is about to:
+  it reads "Through <hub>", as another reads "Tailscale" or "Local network". It is flagged
+  only when the hub route itself fails (the hub out of reach, this device not on the hub, or
+  the hub's reason for the machine), and says why. A machine its hub does not hear from is
+  offline, as any machine asleep.
 - **Nothing left out**: every machine a hub this device is on lists, which this device is not
   on, shows on the Machines list (Hub on Linux) with Sign in, reached through that hub, as
   does every machine signing in left.

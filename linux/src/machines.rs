@@ -194,7 +194,9 @@ impl Machines {
     /// The machine's page: its name, connection and what to do with it, what runs on it and
     /// its herder, a hub's hosts and the machine's accounts.
     // screen: machine-page
-    pub fn card(&self, machine: &Machine) -> gtk::Box {
+    /// `all` are every machine, its hub among them: behind a hub, only the hub route counts.
+    pub fn card(&self, machine: &Machine, all: &[Machine]) -> gtk::Box {
+        let through_hub = crate::hub::ThroughHub::of(machine, all);
         let card = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let name = gtk::Label::builder()
             .label(&machine.name)
@@ -205,7 +207,10 @@ impl Machines {
         name.add_css_class("title-4");
         let title = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         title.append(&name);
-        let status = design::status(&status_words(machine), connection_tone(&machine.connection));
+        let status = match through_hub.as_ref().and_then(crate::hub::ThroughHub::state) {
+            Some(state) => design::status(&state, design::Tone::Warning),
+            None => design::status(&status_words(machine), connection_tone(&machine.connection)),
+        };
         status.set_valign(gtk::Align::Center);
         title.append(&status);
 
@@ -231,15 +236,22 @@ impl Machines {
 
         // Under the facts, so a long name never gives way to them. Reconnect is the offline
         // callout's own when it shows.
-        let failed = matches!(&machine.connection,
-            ConnectionState::Disconnected { error } if !error.is_empty());
+        // Why it is offline, said with the way to try again below: behind a hub, by the hub
+        // route alone.
+        let why = match (&through_hub, &machine.connection) {
+            (Some(through), _) => through.why(),
+            (None, ConnectionState::Disconnected { error }) if !error.is_empty() => {
+                Some(crate::machine_page::explain(error))
+            }
+            _ => None,
+        };
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         for (label, kind, act) in [
             ("Reconnect", design::Kind::Secondary, Act::Reconnect),
             ("Rename…", design::Kind::Secondary, Act::Rename),
             ("Forget…", design::Kind::Danger, Act::Forget),
         ] {
-            if failed && act == Act::Reconnect {
+            if why.is_some() && act == Act::Reconnect {
                 continue;
             }
             let button = design::button(label, kind);
@@ -251,10 +263,7 @@ impl Machines {
         }
         card.append(&actions);
 
-        // Why it is offline, with the way to try again.
-        if let ConnectionState::Disconnected { error } = &machine.connection
-            && !error.is_empty()
-        {
+        if let Some(why) = why {
             let retry = design::button("Reconnect", design::Kind::Secondary);
             let ops = self.ops();
             let host_id = machine.host_id.clone();
@@ -266,7 +275,7 @@ impl Machines {
             card.append(&design::callout(
                 design::Tone::Warning,
                 "Not connected",
-                &crate::machine_page::explain(error),
+                &why,
                 &[retry],
             ));
         }
@@ -836,7 +845,7 @@ fn cause(machine: &FleetMachine, reason: &str, hub_down: bool) -> Cause {
 
 /// How the route to `address` failed, in client-core's `reason`, where each route's failure
 /// follows its address and the next one follows "; ".
-fn route_reason(address: &str, reason: &str) -> Option<String> {
+pub(crate) fn route_reason(address: &str, reason: &str) -> Option<String> {
     static NEXT: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"; (\[[0-9a-fA-F:]+\]|[A-Za-z0-9.+-]+://|[A-Za-z0-9.-]+:[0-9]+)").ok()
     });
