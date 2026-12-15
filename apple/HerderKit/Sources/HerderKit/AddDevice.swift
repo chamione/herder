@@ -178,11 +178,13 @@ final class FleetJoin {
     init(_ link: FleetLink, known: @escaping (String) -> String?, here: Set<String> = [],
          check: @escaping Check, signIn: @escaping SignIn) {
         person = link.person
-        rows = FleetJoin.machines(link.machines, known: known, here: here)
+        let rows = FleetJoin.machines(link.machines, known: known, here: here)
             .map { Row(machine: $0, state: known($0.fingerprint).map(State.added) ?? .checking) }
+        self.rows = rows
         reach = check
         signer = signIn
         self.known = known
+        // From the local `rows`: `self` is not whole until `hubFirst` is set.
         hubFirst = rows.contains { row in
             guard row.machine.pass != nil else { return false }
             if case .added = row.state { return false }
