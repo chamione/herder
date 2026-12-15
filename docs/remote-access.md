@@ -254,6 +254,13 @@ home, without Tailscale, could reach no machine of the link. So the link also ca
 - **Expiry**: the hub drops a temporary peer 15 minutes after making it (its connections end
   with it), and keeps peers in memory only, so a restart drops them too. The relay refuses the
   token once it expired.
+- **Nothing left out**: the apps sign in to the hub first. Once on it, they try again, through
+  the hub, each machine behind it that could not be reached before
+  (`a_new_device_signs_in_to_the_hub_first_then_through_it_to_a_machine_it_cannot_reach`, in
+  `herder-client-core/tests/hub_route.rs`). A machine that still can't be signed in to keeps
+  its row, with the reason and its own Try Again. Finishing later keeps it on the Machines list
+  (Hub on Linux) with Sign in, as is every machine a hub this device is on lists that this
+  device is not on, reached through that hub.
 
 ### On Linux and in a terminal (P28.17)
 

@@ -138,7 +138,7 @@ import Testing
         try shoot(flow, join: join, device: device, named: "sign-in")
     }
 
-    /// Signed in to all but those that need you: Done for now ends Welcome.
+    /// Signed in to all but those that need you: Finish later ends Welcome.
     @Test(arguments: devices)
     func drawsSignedInFromYourOtherDevice(device: String) async throws {
         let flow = WelcomeFlow()

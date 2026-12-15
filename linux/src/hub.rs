@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use herder_client_core::{ConnectionState, Machine, RouteKind, route_kind};
+use herder_client_core::{ConnectionState, FleetMachine, Machine, RouteKind, route_kind};
 use herder_protocol::{
     CommandBody, CommandResult, HostId, PersonInfo, RemoteAccess, Role, SessionStatus, UpdateWhen,
     WireGuardSettings,
@@ -48,6 +48,8 @@ pub struct HubEntry {
     /// "Keeps copies of 7 sessions, your secrets and provider logins".
     pub keeps: String,
     pub machines: Vec<MachineRow>,
+    /// The machines it lists that this device is not signed in to, reached through it.
+    pub unsigned: Vec<FleetMachine>,
 }
 
 /// A machine that runs sessions: its name, how this device reaches it, whether you are a
@@ -107,11 +109,57 @@ impl Structure {
                     reach: reachability(hub),
                     keeps: keeps(hub.sessions.len()),
                     machines: taken,
+                    unsigned: unsigned(hub, machines),
                 }
             })
             .collect();
         Self { hubs, others: rows }
     }
+}
+
+/// The machines `hub` lists that this device, with `machines`, is not signed in to: each by
+/// the addresses it says and the route through the hub, to sign in to with its certificate.
+/// One that has not said its certificate yet can't be.
+pub fn unsigned(hub: &Machine, machines: &[Machine]) -> Vec<FleetMachine> {
+    hub.hosts
+        .iter()
+        .filter(|host| {
+            !machines.iter().any(|m| {
+                m.host_id == host.host_id || host.fingerprint.as_ref() == Some(&m.fingerprint)
+            })
+        })
+        .filter_map(|host| {
+            let fingerprint = host.fingerprint.clone()?;
+            let mut hosts = host.addresses.clone();
+            hosts.push(format!("hub://{}", hub.host_id));
+            Some(FleetMachine {
+                name: Some(host.host_name.clone()),
+                host_id: Some(host.host_id.clone()),
+                ..FleetMachine::at(hosts, fingerprint)
+            })
+        })
+        .collect()
+}
+
+/// The machines signing in left (`machines::Left`) that this device is still not on, and no
+/// hub lists.
+pub fn left(
+    left: Vec<FleetMachine>,
+    machines: &[Machine],
+    structure: &Structure,
+) -> Vec<FleetMachine> {
+    left.into_iter()
+        .filter(|machine| {
+            !machines
+                .iter()
+                .any(|m| m.fingerprint == machine.fingerprint)
+                && !structure
+                    .hubs
+                    .iter()
+                    .flat_map(|hub| &hub.unsigned)
+                    .any(|listed| listed.fingerprint == machine.fingerprint)
+        })
+        .collect()
 }
 
 /// A connection in a word or two: "Connected", "Connecting…", "Offline".
@@ -520,11 +568,23 @@ impl HubPage {
         self.status.set_label(&needs_you::status(&problems));
         self.show_remote_page();
         self.show_hub_page(&cards);
-        let drawn = (structure, cards, format!("{problems:?} {directory:?}"));
+        let left = left(crate::machines::Left::here().load(), &machines, &structure);
+        let failures: Vec<Option<String>> = structure
+            .hubs
+            .iter()
+            .flat_map(|hub| &hub.unsigned)
+            .chain(&left)
+            .map(|machine| self.machines.failure(&machine.fingerprint))
+            .collect();
+        let drawn = (
+            structure,
+            cards,
+            format!("{problems:?} {directory:?} {left:?} {failures:?}"),
+        );
         if self.state.borrow().drawn.as_ref() == Some(&drawn) {
             return;
         }
-        self.draw(&drawn.0, &reaches, &problems, directory.as_ref());
+        self.draw(&drawn.0, &left, &reaches, &problems, directory.as_ref());
         self.state.borrow_mut().drawn = Some(drawn);
     }
 
@@ -839,6 +899,7 @@ impl HubPage {
     fn draw(
         &self,
         structure: &Structure,
+        left: &[FleetMachine],
         reaches: &[Reach],
         problems: &[Problem],
         directory: Option<&Directory>,
@@ -863,6 +924,19 @@ impl HubPage {
             group.add(&self.hub_row(hub));
             for row in &hub.machines {
                 group.add(&self.machine_row(row));
+            }
+            for machine in &hub.unsigned {
+                group.add(&self.unsigned_row(machine));
+            }
+            groups.push(group);
+        }
+        if !left.is_empty() {
+            let group = adw::PreferencesGroup::builder()
+                .title("Not signed in")
+                .description("Signing in to these didn’t finish on this computer.")
+                .build();
+            for machine in left {
+                group.add(&self.unsigned_row(machine));
             }
             groups.push(group);
         }
@@ -961,6 +1035,50 @@ impl HubPage {
         let host_id = machine.host_id.clone();
         row.connect_activated(move |_| page.open(&host_id));
         row
+    }
+
+    /// A machine of yours this device is not signed in to: why the last try failed, else that
+    /// it is not, and Sign in, or Try again once a try failed.
+    // screen: machines-unsigned
+    fn unsigned_row(&self, machine: &FleetMachine) -> adw::ActionRow {
+        let name = machine
+            .name
+            .clone()
+            .filter(|name| !name.is_empty())
+            .or_else(|| machine.hosts.first().cloned())
+            .unwrap_or_default();
+        let failure = self.machines.failure(&machine.fingerprint);
+        let subtitle = failure
+            .clone()
+            .unwrap_or_else(|| "Not signed in on this computer".to_owned());
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&name))
+            .subtitle(glib::markup_escape_text(&subtitle))
+            .subtitle_lines(0)
+            .build();
+        row.add_css_class("unsigned-row");
+        row.add_prefix(&crate::design::mark(Some("dialog-password-symbolic"), ""));
+        let label = if failure.is_some() {
+            "Try again"
+        } else {
+            "Sign in"
+        };
+        let button = crate::design::button(label, crate::design::Kind::Primary);
+        button.set_valign(gtk::Align::Center);
+        let (page, machine) = (self.clone(), machine.clone());
+        button.connect_clicked(move |_| {
+            let after = page.clone();
+            page.machines
+                .sign_in_to(&page.page, machine.clone(), Rc::new(move || after.redraw()));
+        });
+        row.add_suffix(&button);
+        row
+    }
+
+    /// Draws Hub again, as a sign-in from it ended.
+    fn redraw(&self) {
+        self.state.borrow_mut().drawn = None;
+        self.refresh();
     }
 
     /// Remote access: a card per hub, each opening its page; one with no hub.
@@ -1137,6 +1255,39 @@ mod tests {
         assert_eq!(hub.machines[1].reach, "On another network");
         assert_eq!(structure.others.len(), 1);
         assert_eq!(structure.others[0].name, "Studio");
+    }
+
+    /// A machine the hub lists that this device is not on gets a row to sign in to it,
+    /// reached through the hub; one that has not said its certificate, and one signing in
+    /// left that the hub lists too, do not.
+    #[test]
+    fn a_machine_the_hub_lists_that_this_device_is_not_on_has_a_row_to_sign_in() {
+        let mut hub = machine("hub", "home · Hub", Vec::new());
+        let mut coingate = host("coingate", true);
+        coingate.fingerprint = Some("0c".repeat(32));
+        coingate.addresses = vec!["10.9.0.2:7447".to_owned()];
+        let mut devbox_host = host("devbox", true);
+        devbox_host.fingerprint = Some("0d".repeat(32));
+        hub.hosts = vec![coingate, devbox_host, host("new", true)];
+        let mut devbox = machine("devbox", "devbox", Vec::new());
+        devbox.fingerprint = "0d".repeat(32);
+        let machines = [hub, devbox];
+        let structure = Structure::new(&machines);
+        let unsigned = &structure.hubs[0].unsigned;
+        assert_eq!(unsigned.len(), 1, "{unsigned:?}");
+        assert_eq!(unsigned[0].name.as_deref(), Some("coingate"));
+        assert_eq!(unsigned[0].hosts, ["10.9.0.2:7447", "hub://hub"]);
+        assert_eq!(unsigned[0].host_id, Some(HostId::new("coingate")));
+        assert_eq!(unsigned[0].fingerprint, "0c".repeat(32));
+
+        let lone = FleetMachine::at(vec!["10.0.4.5:7447".to_owned()], "05".repeat(32));
+        let on = FleetMachine::at(vec!["10.0.4.3:7447".to_owned()], "0d".repeat(32));
+        let kept = left(
+            vec![unsigned[0].clone(), lone.clone(), on],
+            &machines,
+            &structure,
+        );
+        assert_eq!(kept, [lone]);
     }
 
     #[test]

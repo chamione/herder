@@ -245,7 +245,11 @@ struct WelcomeView: View {
         // On appearing too, not only on a change: Welcome drawn again on the nearby step, as
         // after a layout change, would otherwise show "Looking" with nothing searching.
         .task(id: flow.step == .nearby) { search(flow.step == .nearby) }
-        .onDisappear { search(false) }
+        .onDisappear {
+            search(false)
+            // What is left shows on the Machines list, with Sign In.
+            join?.keepUnsigned()
+        }
         .task(id: flow.shared) {
             guard let link = flow.shared else {
                 join = nil
@@ -535,7 +539,8 @@ struct WelcomeScreen: View {
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("join-fleet")
                 } else if join.signedIn > 0 {
-                    WelcomeButton(title: join.pending > 0 ? "Done for now" : "Done") {
+                    WelcomeButton(title: join.pending > 0 ? "Finish later" : "Done") {
+                        join.keepUnsigned()
                         if !flow.signedIn() { finish(nil) }
                     }
                     .keyboardShortcut(.defaultAction)

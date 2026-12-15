@@ -109,6 +109,8 @@ pub struct Machines {
 struct State {
     ops: Option<Rc<dyn MachineOps>>,
     remove_account: Option<RemoveAccount>,
+    /// Why the last sign-in to a machine failed, by its fingerprint, for its row on Hub.
+    failures: HashMap<String, String>,
 }
 
 /// Removes an account from a machine; a refusal shows where commands' refusals do.
@@ -121,6 +123,66 @@ impl Machines {
 
     pub fn ops(&self) -> Option<Rc<dyn MachineOps>> {
         self.state.borrow().ops.clone()
+    }
+
+    /// Why the last sign-in to the machine with `fingerprint` failed; `None` when it did not.
+    pub fn failure(&self, fingerprint: &str) -> Option<String> {
+        self.state.borrow().failures.get(fingerprint).cloned()
+    }
+
+    /// Signs this computer in to `machine`, one of yours it is not on, from its row on Hub:
+    /// the code an app of yours approves, then how it went, with Try Again. `after` runs once
+    /// each try ends, so the row says how it went.
+    pub fn sign_in_to(
+        &self,
+        parent: &impl IsA<gtk::Widget>,
+        machine: FleetMachine,
+        after: Rc<dyn Fn()>,
+    ) {
+        let Some(ops) = self.ops() else {
+            return;
+        };
+        let name = machine
+            .name
+            .clone()
+            .filter(|name| !name.is_empty())
+            .or_else(|| machine.hosts.first().cloned())
+            .unwrap_or_default();
+        let message = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .selectable(true)
+            .visible(false)
+            .build();
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Sign in to {name}"))
+            .body("An app of yours approves this computer with your passkey.")
+            .extra_child(&message)
+            .default_response("sign-in")
+            .close_response("close")
+            .build();
+        dialog.add_responses(&[("close", "Close"), ("sign-in", "Sign in")]);
+        dialog.set_response_appearance("sign-in", adw::ResponseAppearance::Suggested);
+        let page = self.clone();
+        dialog.connect_response(Some("sign-in"), move |dialog, _| {
+            // The dialog stays to show the code: a response closes it unless stopped.
+            dialog.set_can_close(false);
+            dialog.set_response_enabled("sign-in", false);
+            show(&message, "Connecting…", false);
+            let tries = Tries {
+                total: 1,
+                failed: Vec::new(),
+                left: Rc::default(),
+                after: Some(Rc::clone(&after)),
+            };
+            page.sign_in(&ops, dialog, &message, vec![machine.clone()], tries);
+        });
+        let closing = dialog.clone();
+        dialog.connect_response(Some("close"), move |_, _| {
+            closing.set_can_close(true);
+            closing.force_close();
+        });
+        dialog.present(Some(parent));
     }
 
     /// What a confirmed Remove Account does.
@@ -438,6 +500,7 @@ impl Machines {
                 total: machines.len(),
                 failed: Vec::new(),
                 left: Rc::clone(&left),
+                after: None,
             };
             page.sign_in(&ops, dialog, &message, machines, tries);
         });
@@ -481,6 +544,12 @@ impl Machines {
     ) {
         if machines.is_empty() {
             dialog.set_can_close(true);
+            // What is left shows on Hub, with Sign in, once the dialog closes.
+            let failed: Vec<FleetMachine> = tries.failed.iter().map(|(m, _)| m.clone()).collect();
+            Left::here().keep(&failed, &[]);
+            if let Some(after) = &tries.after {
+                after();
+            }
             match left_line(&tries.failed, tries.total, tunnelled(ops.as_ref())) {
                 None => dialog.set_response_label("close", "Done"),
                 Some(line) => {
@@ -527,8 +596,18 @@ impl Machines {
             let tried = machine.clone();
             Box::new(move |result: Result<String, Failed>| {
                 match result {
-                    Ok(name) => show(&message, &format!("Signed in to {name}."), false),
-                    Err(failed) => tries.failed.push((tried, failed)),
+                    Ok(name) => {
+                        page.state.borrow_mut().failures.remove(&tried.fingerprint);
+                        Left::here().keep(&[], std::slice::from_ref(&tried.fingerprint));
+                        show(&message, &format!("Signed in to {name}."), false);
+                    }
+                    Err(failed) => {
+                        page.state
+                            .borrow_mut()
+                            .failures
+                            .insert(tried.fingerprint.clone(), failure_line(&tried, &failed));
+                        tries.failed.push((tried, failed));
+                    }
                 }
                 page.sign_in(&ops, &dialog, &message, machines, tries);
             })
@@ -553,6 +632,110 @@ struct Tries {
     failed: Vec<(FleetMachine, Failed)>,
     /// Where the machines Try Again signs in to go.
     left: Rc<RefCell<Vec<FleetMachine>>>,
+    /// Runs once every machine was tried.
+    after: Option<Rc<dyn Fn()>>,
+}
+
+/// The machines signing in left, kept in a file until this computer is on them, so Hub lists
+/// each with Sign in: a line each, its fingerprint, host id, name and addresses, tab-separated.
+pub struct Left {
+    path: std::path::PathBuf,
+}
+
+impl Left {
+    /// The app's own, beside its other settings; a test's own, in a test.
+    pub fn here() -> Self {
+        let dir = if cfg!(test) {
+            std::env::temp_dir().join(format!("herder-gtk-test-{}", std::process::id()))
+        } else {
+            glib::user_config_dir().join("herder-gtk")
+        };
+        Self::at(dir.join("unsigned"))
+    }
+
+    pub fn at(path: std::path::PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// The machines kept, the first left first.
+    pub fn load(&self) -> Vec<FleetMachine> {
+        let text = std::fs::read_to_string(&self.path).unwrap_or_default();
+        text.lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\t');
+                let fingerprint = fields.next().filter(|f| !f.is_empty())?.to_owned();
+                let host_id = fields.next().filter(|id| !id.is_empty()).map(HostId::new);
+                let name = fields
+                    .next()
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned);
+                let hosts: Vec<String> = fields
+                    .next()
+                    .unwrap_or_default()
+                    .split(' ')
+                    .filter(|host| !host.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                (!hosts.is_empty()).then(|| FleetMachine {
+                    name,
+                    host_id,
+                    ..FleetMachine::at(hosts, fingerprint)
+                })
+            })
+            .collect()
+    }
+
+    /// Keeps `machines` too, and forgets those by the fingerprints `signed_in`, which this
+    /// computer is on now. A sign-in pass is not kept: it is short-lived.
+    pub fn keep(&self, machines: &[FleetMachine], signed_in: &[String]) {
+        let mut kept = self.load();
+        for machine in machines {
+            if !kept.iter().any(|k| k.fingerprint == machine.fingerprint) {
+                kept.push(machine.clone());
+            }
+        }
+        kept.retain(|machine| !signed_in.contains(&machine.fingerprint));
+        let clean = |text: &str| text.replace(['\t', '\n', '\r'], " ");
+        let text: String = kept
+            .iter()
+            .map(|machine| {
+                format!(
+                    "{}\t{}\t{}\t{}\n",
+                    clean(&machine.fingerprint),
+                    machine
+                        .host_id
+                        .as_ref()
+                        .map(|id| clean(id.as_str()))
+                        .unwrap_or_default(),
+                    clean(machine.name.as_deref().unwrap_or_default()),
+                    clean(&machine.hosts.join(" ")),
+                )
+            })
+            .collect();
+        let written = if text.is_empty() {
+            match std::fs::remove_file(&self.path) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        } else {
+            self.path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&self.path, text))
+        };
+        if let Err(err) = written {
+            glib::g_warning!("herder", "keeping the machines left to sign in to: {err}");
+        }
+    }
+}
+
+/// Why signing in to `machine` failed, in one line, as its row on Hub says it.
+pub fn failure_line(machine: &FleetMachine, why: &Failed) -> String {
+    let cause = match why {
+        Failed::Unreachable(reason) => Some(cause(machine, reason, false)),
+        Failed::Other(_) => None,
+    };
+    machine_line(machine, why, cause)
 }
 
 /// Why signing in to a machine failed.
@@ -584,6 +767,8 @@ enum Cause {
     ThroughHub(Option<String>),
     /// It is linked to a hub, and the hub itself could not be reached.
     HubDown,
+    /// It is linked to a hub this computer is not signed in to yet.
+    SignInToHub,
     /// Its only addresses are Tailscale's.
     Tailscale,
     /// It is on a home network this computer is not on.
@@ -596,12 +781,14 @@ enum Cause {
 fn cause(machine: &FleetMachine, reason: &str, hub_down: bool) -> Cause {
     if let Some(hub) = machine.hosts.iter().find(|host| host.starts_with("hub://")) {
         let why = route_reason(hub, reason);
-        if hub_down
-            || why
-                .as_deref()
-                .is_some_and(|why| why.contains("not signed in to the hub"))
-        {
+        if hub_down {
             return Cause::HubDown;
+        }
+        if why
+            .as_deref()
+            .is_some_and(|why| why.contains("not signed in to the hub"))
+        {
+            return Cause::SignInToHub;
         }
         return Cause::ThroughHub(why);
     }
@@ -722,41 +909,47 @@ fn left_line(failed: &[(FleetMachine, Failed)], total: usize, tunnelled: bool) -
     let lines: Vec<String> = failed
         .iter()
         .zip(causes)
-        .map(|((machine, why), cause)| {
-            let name = machine
-                .name
-                .clone()
-                .filter(|name| !name.is_empty())
-                .or_else(|| machine.hosts.first().cloned())
-                .unwrap_or_default();
-            match (why, cause) {
-                (Failed::Other(why), _) | (Failed::Unreachable(why), None) => {
-                    format!("{name}: {why}")
-                }
-                (Failed::Unreachable(_), Some(cause)) => match cause {
-                    Cause::ThroughHub(why) => format!(
-                        "Can’t reach {name} through your hub: {}. Check that it’s on and \
-                         linked to your hub.",
-                        why.as_deref().unwrap_or("the hub couldn’t reach it")
-                    ),
-                    Cause::HubDown => format!(
-                        "Can’t reach {name} through your hub: the hub itself can’t be reached."
-                    ),
-                    Cause::Tailscale => {
-                        format!("Can’t reach {name}: Tailscale may be off on this computer.")
-                    }
-                    Cause::Home => format!(
-                        "Can’t reach {name}: it’s on your home network. Join its Wi-Fi, or \
-                         import your router’s WireGuard config."
-                    ),
-                    Cause::Anywhere => {
-                        format!("Can’t reach {name}: this computer may be on another network.")
-                    }
-                },
-            }
-        })
+        .map(|((machine, why), cause)| machine_line(machine, why, cause))
         .collect();
     Some(lines.join("\n"))
+}
+
+/// What went wrong signing in to `machine`, and what to do, in one line.
+fn machine_line(machine: &FleetMachine, why: &Failed, cause: Option<Cause>) -> String {
+    let name = machine
+        .name
+        .clone()
+        .filter(|name| !name.is_empty())
+        .or_else(|| machine.hosts.first().cloned())
+        .unwrap_or_default();
+    match (why, cause) {
+        (Failed::Other(why), _) | (Failed::Unreachable(why), None) => {
+            format!("{name}: {why}")
+        }
+        (Failed::Unreachable(_), Some(cause)) => match cause {
+            Cause::ThroughHub(why) => format!(
+                "Can’t reach {name} through your hub: {}. Check that it’s on and \
+                         linked to your hub.",
+                why.as_deref().unwrap_or("the hub couldn’t reach it")
+            ),
+            Cause::HubDown => {
+                format!("Can’t reach {name} through your hub: the hub itself can’t be reached.")
+            }
+            Cause::SignInToHub => {
+                format!("Can’t reach {name} through your hub: sign in to your hub first.")
+            }
+            Cause::Tailscale => {
+                format!("Can’t reach {name}: Tailscale may be off on this computer.")
+            }
+            Cause::Home => format!(
+                "Can’t reach {name}: it’s on your home network. Join its Wi-Fi, or \
+                         import your router’s WireGuard config."
+            ),
+            Cause::Anywhere => {
+                format!("Can’t reach {name}: this computer may be on another network.")
+            }
+        },
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -984,6 +1177,48 @@ mod tests {
         }
     }
 
+    /// What signing in left is kept until this computer is on it, with its name, host id
+    /// and every address, and without its pass.
+    #[test]
+    fn the_machines_left_are_kept_until_signed_in() {
+        let dir = tempfile::tempdir().expect("a dir");
+        let left = Left::at(dir.path().join("herder-gtk").join("unsigned"));
+        assert!(left.load().is_empty());
+        let mut coingate = machine("coin\tgate", "10.9.0.2:7447", "c");
+        coingate.hosts.push("hub://hub-1".to_owned());
+        coingate.host_id = Some(HostId::new("coingate"));
+        let devbox = machine("devbox", "10.0.4.3:7447", "d");
+        left.keep(&[coingate.clone(), devbox.clone()], &[]);
+        left.keep(std::slice::from_ref(&devbox), &[]);
+        coingate.name = Some("coin gate".to_owned());
+        assert_eq!(left.load(), [coingate.clone(), devbox.clone()]);
+        left.keep(&[], std::slice::from_ref(&devbox.fingerprint));
+        assert_eq!(left.load(), [coingate.clone()]);
+        left.keep(&[], std::slice::from_ref(&coingate.fingerprint));
+        assert!(left.load().is_empty());
+        assert!(!dir.path().join("herder-gtk").join("unsigned").exists());
+    }
+
+    /// One machine's failure, as its row on Hub says it.
+    #[test]
+    fn a_failure_is_said_in_one_line_for_its_row() {
+        let mut coingate = machine("coingate", "10.9.0.2:7447", "c");
+        coingate.hosts.push("hub://hub-1".to_owned());
+        let failed = Failed::Unreachable(
+            "10.9.0.2:7447: timed out; hub://hub-1: this device is not signed in to the hub \
+             hub-1, which this machine is reached through: sign in to your hub first"
+                .to_owned(),
+        );
+        assert_eq!(
+            failure_line(&coingate, &failed),
+            "Can’t reach coingate through your hub: sign in to your hub first."
+        );
+        assert_eq!(
+            failure_line(&coingate, &Failed::Other("refused".to_owned())),
+            "coingate: refused"
+        );
+    }
+
     /// A fleet link lists each machine once, the hub first, however the sharer listed them.
     #[test]
     fn a_fleet_link_signs_in_to_each_machine_once_the_hub_first() {
@@ -1096,7 +1331,7 @@ mod tests {
                 "hub://h-hub: this device is not signed in to the hub h-hub",
                 false
             ),
-            Cause::HubDown
+            Cause::SignInToHub
         );
         assert_eq!(
             route_reason(

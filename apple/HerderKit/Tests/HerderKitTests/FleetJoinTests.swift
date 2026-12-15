@@ -84,6 +84,88 @@ import Testing
         #expect(join.rows.map(\.state) == [.signedIn("host-10.0.4.1:7447"), .signedIn("host-10.0.4.2:7447"), .unreachable])
     }
 
+    /// A link whose hub gives no pass names no hub: a machine reached only through the hub
+    /// can't be reached at first, and is tried again, through the hub, once this device is on
+    /// it, so signing in leaves no machine behind it out.
+    @Test func aMachineBehindAHubWithNoPassIsTriedAgainOnceOnTheHub() async {
+        var behind = Self.machine(2)
+        behind.hosts = ["10.9.0.2:7447", "hub://hub-1"]
+        var onHub = false
+        let join = FleetJoin(FleetLink(person: Self.person, machines: [Self.machine(1), behind]), known: { _ in nil },
+                             check: { machine in
+                                 if machine.hosts[0] != "10.0.4.1:7447" && !onHub {
+                                     throw HerderError.Unreachable(detail: "10.9.0.2:7447: timed out; hub://hub-1: this device is not signed in to the hub hub-1")
+                                 }
+                             }) { machine in
+            if machine.hosts[0] == "10.0.4.1:7447" { onHub = true }
+            return "host-\(machine.hosts[0])"
+        }
+        await join.check()
+        #expect(join.rows.map(\.state) == [.ready, .unreachable])
+        await join.run()
+        #expect(join.rows.map(\.state) == [.signedIn("host-10.0.4.1:7447"), .signedIn("host-10.9.0.2:7447")])
+        #expect(join.unsigned.isEmpty)
+    }
+
+    /// A machine that can't be signed in to has its own Try Again, which signs in to it alone
+    /// once it answers; one only its owners can fix has none.
+    @Test func eachMachineLeftHasItsOwnTryAgain() async {
+        var down: Set<String> = ["10.0.4.2:7447"]
+        let join = FleetJoin(FleetLink(person: Self.person, machines: [Self.machine(1), Self.machine(2)]), known: { _ in nil },
+                             check: { machine in
+                                 if down.contains(machine.hosts[0]) { throw HerderError.Unreachable(detail: "\(machine.hosts[0]): timed out") }
+                             }) { machine in "host-\(machine.hosts[0])" }
+        await join.check()
+        await join.run()
+        #expect(join.action(for: join.rows[0]) == nil)
+        #expect(join.action(for: join.rows[1]) == "Try Again")
+        #expect(join.unsigned == [Self.machine(2)])
+        down = []
+        await join.signIn(join.rows[1].id)
+        #expect(join.rows[1].state == .signedIn("host-10.0.4.2:7447"))
+        #expect(join.action(for: join.rows[1]) == nil)
+        #expect(join.pending == 0)
+        #expect(join.action(for: FleetJoin.Row(machine: Self.machine(3), state: .unknownPerson(owners: ["bob"]))) == nil)
+    }
+
+    /// What signing in left stays, for the Machines list, until this device is on it.
+    @Test func whatIsLeftIsKeptUntilSignedIn() throws {
+        let defaults = try #require(UserDefaults(suiteName: "FleetJoinTests.kept"))
+        defaults.removePersistentDomain(forName: "FleetJoinTests.kept")
+        UnsignedMachines.keep([Self.machine(2), Self.machine(3)], of: Self.person, signedIn: [Self.machine(1).fingerprint],
+                              defaults)
+        #expect(UnsignedMachines.load(defaults)?.machines == [Self.machine(2), Self.machine(3)])
+        #expect(UnsignedMachines.load(defaults)?.person == Self.person)
+        UnsignedMachines.keep([Self.machine(4)], of: Self.person, signedIn: [Self.machine(2).fingerprint], defaults)
+        #expect(UnsignedMachines.load(defaults)?.machines == [Self.machine(3), Self.machine(4)])
+        UnsignedMachines.signedIn(Self.machine(3).fingerprint, defaults)
+        UnsignedMachines.signedIn(Self.machine(4).fingerprint, defaults)
+        #expect(UnsignedMachines.load(defaults) == nil)
+    }
+
+    /// The Machines list shows each machine a hub lists that this device is not on, reached
+    /// through that hub, and each a link left, once.
+    @Test func theMachinesListShowsEveryMachineThisDeviceIsNotOn() {
+        var hub = machine("hub-1", name: "home · Hub", sessions: [])
+        hub.hosts = [
+            FleetHost(hostId: "coingate", hostName: "coingate", online: true, lastSeen: "",
+                      fingerprint: String(repeating: "0c", count: 32), addresses: ["10.9.0.2:7447"]),
+            FleetHost(hostId: "devbox", hostName: "devbox", online: true, lastSeen: "",
+                      fingerprint: String(repeating: "0d", count: 32), addresses: ["10.0.4.3:7447"]),
+            // A host that has not said its certificate yet can't be signed in to.
+            FleetHost(hostId: "new", hostName: "new", online: true, lastSeen: ""),
+        ]
+        var devbox = machine("devbox", name: "devbox", sessions: [])
+        devbox.fingerprint = String(repeating: "0d", count: 32)
+        let coingate = FleetMachine(hosts: ["10.9.0.2:7447"], fingerprint: String(repeating: "0c", count: 32))
+        let listed = UnsignedMachine.listed([hub, devbox], left: [coingate, Self.machine(5)])
+        #expect(listed.map(\.name) == ["coingate", "10.0.4.5"])
+        #expect(listed[0].hub == "hub-1")
+        #expect(listed[0].machine.hosts == ["10.9.0.2:7447", "hub://hub-1"])
+        #expect(listed[0].machine.hostId == "coingate")
+        #expect(listed[1].hub == nil)
+    }
+
     /// Reachability is known before Face ID: the machine that cannot be reached says so, with
     /// its cause, while the rest wait ready, and signing in asks only for those.
     @Test func reachesEachMachineBeforeFaceID() async {
@@ -105,8 +187,8 @@ import Testing
         await join.run()
         #expect(asked == ["10.0.4.1:7447", "10.0.4.3:7447"])
         #expect(join.title(device: "iPhone") == "Signed in to 2 of 3")
-        #expect(join.subtitle == "One needs you. Fix it here, or come back to it later.")
-        #expect(join.hint(biometry: "Face ID") == "Left to do: mini-k8s. Scan the code again to finish.")
+        #expect(join.subtitle == "One needs you. Fix it here, or later from your Machines list.")
+        #expect(join.hint(biometry: "Face ID") == "Left to do: mini-k8s. Each stays on your Machines list to sign in to.")
         #expect(join.step == 1)
     }
 
@@ -126,8 +208,8 @@ import Testing
             .signedIn("ok"),
         ])
         #expect(join.title(device: "iPhone") == "Signed in to 2 of 5")
-        #expect(join.subtitle == "Three need you. Fix them here, or come back to them later.")
-        #expect(join.hint(biometry: "Face ID") == "Left to do: 10.0.4.2, 10.0.4.3 and 10.0.4.4. Scan the code again to finish.")
+        #expect(join.subtitle == "Three need you. Fix them here, or later from your Machines list.")
+        #expect(join.hint(biometry: "Face ID") == "Left to do: 10.0.4.2, 10.0.4.3 and 10.0.4.4. Each stays on your Machines list to sign in to.")
         #expect(join.rows[1].status(device: "iPhone", biometry: "Face ID") == "Can’t reach it: it’s on your home network")
         #expect(join.rows[1].fix(biometry: "Face ID") == "Join the Wi-Fi it’s on, or import your router’s WireGuard config, then try again.")
         #expect(join.unreachable(device: "iPhone") == nil, "the others answered")
@@ -274,7 +356,7 @@ import Testing
         #expect(away.rows[1].status(device: "Mac", biometry: "Touch ID")
             == "Can’t reach it through your hub: the hub itself can’t be reached")
         #expect(FleetJoin.cause(box, reason: "hub://h-hub: this device is not signed in to the hub h-hub", hubDown: false)
-            == .hubDown)
+            == .signInToHub)
         #expect(FleetJoin.reason(of: "hub://h-hub", in: "10.0.4.1:7447: refused; hub://h-hub: offline: try later; wg://home/10.0.4.1:7447: no handshake")
             == "offline: try later")
     }

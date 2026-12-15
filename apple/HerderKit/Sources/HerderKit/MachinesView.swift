@@ -315,11 +315,17 @@ struct MachinesView: View {
     @State private var unpaired: [UnpairedHub] = []
     /// What each hub's public address's name resolves to here.
     @State private var resolved: [String: [String]] = [:]
+    /// The machines signing in from a link left (`UnsignedMachines`).
+    @State private var left = UnsignedMachines.left
+    /// How signing in to each machine not on this device went, by fingerprint.
+    @State private var signing: [String: FleetJoin.Row] = [:]
     @Environment(\.pages) private var pages
 
     var body: some View {
         let structure = SetupStructure(machines: fleet.liveMachines, summaries: fleet.lists.machines, unpaired: unpaired,
                                        resolved: resolved)
+        let unsigned = UnsignedMachine.listed(fleet.liveMachines, left: left)
+        let unlisted = unsigned.filter { machine in !structure.hubs.contains { $0.hostId != nil && $0.hostId == machine.hub } }
         VStack(alignment: .leading, spacing: Space.p8) {
             if structure.hubs.isEmpty && structure.others.isEmpty {
                 EmptyState(symbol: "desktopcomputer", title: "No machines yet",
@@ -338,6 +344,19 @@ struct MachinesView: View {
                     ForEach(hub.machines) { row in
                         RowDivider()
                         MachineLine(row: row) { pages.open(.machine(row.hostId)) }
+                    }
+                    ForEach(unsigned.filter { $0.hub != nil && $0.hub == hub.hostId }) { machine in
+                        RowDivider()
+                        unsignedLine(machine)
+                    }
+                }
+            }
+            if !unlisted.isEmpty {
+                SectionHeader("Not signed in", count: unlisted.count).padding(.top, Space.p16)
+                SettingsGroup {
+                    ForEach(Array(unlisted.enumerated()), id: \.element.id) { index, machine in
+                        if index > 0 { RowDivider() }
+                        unsignedLine(machine)
                     }
                 }
             }
@@ -363,6 +382,7 @@ struct MachinesView: View {
         }
         // Asked again as machines connect, and as a hub gets signed in to.
         .task(id: fleet.machines.filter { $0.connection == .connected }.map(\.hostId)) {
+            left = UnsignedMachines.left
             unpaired = await fleet.unpairedHubs()
         }
         // Each hub's public name, looked up once it shows, and again when it changes.
@@ -370,6 +390,31 @@ struct MachinesView: View {
             for name in structure.hubs.compactMap(\.lookup) where resolved[name] == nil {
                 resolved[name] = await HostLookup.addresses(of: name)
             }
+        }
+    }
+
+    /// A machine of yours this device is not on, with why the last try failed and Sign In.
+    private func unsignedLine(_ machine: UnsignedMachine) -> some View {
+        let row = signing[machine.id] ?? FleetJoin.Row(machine: machine.machine, state: .ready)
+        return UnsignedLine(machine: machine, row: row) { Task { await signIn(machine) } }
+    }
+
+    /// Signs this device in to `machine` with your passkey, through its hub for one a hub
+    /// lists, and keeps why when it fails.
+    private func signIn(_ machine: UnsignedMachine) async {
+        guard signing[machine.id]?.state != .signingIn else { return }
+        signing[machine.id] = FleetJoin.Row(machine: machine.machine, state: .signingIn)
+        do {
+            let name = try await fleet.join(machine.machine, as: UnsignedMachines.person, with: passkeyAuthenticator())
+            signing[machine.id] = FleetJoin.Row(machine: machine.machine, state: .signedIn(name))
+            UnsignedMachines.signedIn(machine.machine.fingerprint)
+            left = UnsignedMachines.left
+        } catch where isCancelled(error) {
+            signing[machine.id] = nil
+        } catch {
+            var row = FleetJoin.Row(machine: machine.machine, state: FleetJoin.state(of: error))
+            if case .Unreachable(let detail)? = error as? HerderError { row.reason = detail }
+            signing[machine.id] = row
         }
     }
 
@@ -466,6 +511,47 @@ private struct MachineLine: View {
     private var subtitle: String {
         let parts: [String?] = [row.reach.label, row.local ? "This Mac" : nil, row.member ? "Member" : nil]
         return parts.compactMap(\.self).joined(separator: " · ")
+    }
+}
+
+/// A machine of yours this device is not signed in to: its name, that it is not, or why the
+/// last try failed with its fix, and Sign In, or Try Again once a try failed.
+// screen: machines-unsigned
+private struct UnsignedLine: View {
+    let machine: UnsignedMachine
+    let row: FleetJoin.Row
+    let signIn: () -> Void
+    var device = FleetJoin.device
+    var biometry = Biometry.name
+
+    var body: some View {
+        DataRow(title: machine.name, subtitle: subtitle) {
+            Image(systemName: "person.badge.key")
+                .font(Theme.body).foregroundStyle(row.state.needsYou ? Theme.attention : Theme.secondary)
+                .frame(width: HubLine.leadingWidth)
+        } accessories: {
+            if row.state == .signingIn {
+                ProgressView().controlSize(.small)
+            } else if row.state.pending {
+                Button(row.state.needsYou ? "Try Again" : "Sign In", action: signIn)
+                    .buttonStyle(.primary)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("sign-in-machine")
+            }
+        }
+        .help(subtitle)
+        .accessibilityIdentifier("machines.unsigned.\(machine.id)")
+    }
+
+    /// "Not signed in on this Mac", how the last try went, with what to do about it.
+    private var subtitle: String {
+        switch row.state {
+        case .ready: return "Not signed in on this \(device)"
+        default:
+            let fix = row.fix(biometry: biometry)
+            let status = row.status(device: device, biometry: biometry)
+            return fix.isEmpty ? status : "\(status). \(fix)"
+        }
     }
 }
 

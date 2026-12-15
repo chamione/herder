@@ -399,7 +399,12 @@ passkey: Tomas in 1Password" (pick that one; the place comes from the passkey's 
 `passkeyStore`), "Ask Tomas to add you" (it knows nobody by this passkey; it names its owners,
 or says to run `herder claim` when it has none to name), or "Face ID was skipped, try again"
 (the password manager signed without user verification, which machines require). Any other
-refusal shows the machine's error under a red ✗; amber `!` marks only what has a known fix. **Done for Now** closes with what is left named in the hint; once nothing
+refusal shows the machine's error under a red ✗; amber `!` marks only what has a known fix.
+Each such row also has its own **Try Again**, which tries that machine alone. The hub signs in
+first; once it has, each machine behind it that could not be reached is tried again through
+it. **Finish Later** closes with what is left named in the hint, and each machine left stays
+on the Machines list (`UnsignedMachines`) with **Sign In** and why its last try failed, as does
+every machine a hub you are on lists that this device is not on; once nothing
 is left the title reads "This iPhone is on all 5 machines" and the bar reaches Done. Marks:
 ✓ green on it, `!` amber needs you, ✗ red unexplained, a spinner while reached or signing in,
 a green dot ready.

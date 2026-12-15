@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use herder_client_core::{Client, ConnectionState, Machine};
+use herder_client_core::{Client, ConnectionState, FleetMachine, Machine};
 use herder_daemon::auth::authenticator::Join;
 use herder_daemon::auth::control::{self, Request, Response};
 use herder_protocol::{
@@ -327,6 +327,113 @@ async fn a_machine_out_of_reach_is_reached_through_its_hub_until_it_answers_agai
     );
 
     drop(client);
+    host.stop().await;
+    hub.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_device_signs_in_to_the_hub_first_then_through_it_to_a_machine_it_cannot_reach() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = Daemon::start(&tmp.path().join("hub"), true).await;
+    let host = Daemon::start(&tmp.path().join("host"), false).await;
+    let open = |name: &str| {
+        Client::open(
+            tmp.path().join(name).to_str().unwrap().to_owned(),
+            "herder-test".into(),
+        )
+        .unwrap()
+    };
+
+    // The person's first device claims both and links the host to the hub.
+    let mac = open("mac");
+    let (code, addresses, fingerprint) = hub.claim_code().await;
+    let (hub_passkey, on_hub) = Join::claim(code)
+        .join(&mac, addresses, &fingerprint, "alice")
+        .await;
+    let (code, addresses, fingerprint) = host.claim_code().await;
+    let door = Door::to(addresses[0].clone()).await;
+    let at_door = door.addr.to_string();
+    let (host_passkey, on_host) = Join::claim(code)
+        .join(&mac, vec![at_door.clone()], &fingerprint, "alice")
+        .await;
+    let (hub_id, host_id) = (on_hub.host_id.clone(), on_host.host_id.clone());
+    machine_when(&mac, |m| m.host_id == hub_id && m.role.is_some()).await;
+    machine_when(&mac, |m| m.host_id == host_id && m.role.is_some()).await;
+    let pairing = CommandBody::PairHubHost {
+        host_name: "devbox".into(),
+    };
+    let CommandResult::HostPairing { code, .. } = send(&mac, &hub_id, pairing).await else {
+        panic!("no host code");
+    };
+    let linking = CommandBody::LinkHub {
+        addresses: on_hub.addresses.clone(),
+        fingerprint: on_hub.fingerprint.clone(),
+        pairing_code: code,
+        backup: true,
+        secrets: true,
+    };
+    assert_eq!(send(&mac, &host_id, linking).await, CommandResult::Applied);
+    let through = format!("hub://{hub_id}");
+    machine_when(&mac, |m| {
+        m.host_id == host_id && m.addresses.contains(&through)
+    })
+    .await;
+
+    // A fresh device, away from the host's network: the host answers only through the hub.
+    door.shut();
+    let phone = open("phone");
+    let hub_machine = FleetMachine {
+        hosts: on_hub.addresses.clone(),
+        fingerprint: on_hub.fingerprint.clone(),
+        name: Some("home".into()),
+        host_id: None,
+        pass: None,
+    };
+    let host_machine = FleetMachine {
+        hosts: vec![at_door.clone(), through.clone()],
+        fingerprint: on_host.fingerprint.clone(),
+        name: Some("devbox".into()),
+        host_id: Some(host_id.clone()),
+        pass: None,
+    };
+
+    // Before it is signed in to the hub, the host cannot be reached, and says why.
+    let early = phone
+        .sign_in_shared(host_machine.clone(), Vec::new())
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        early.to_string().contains("sign in to your hub first"),
+        "{early}"
+    );
+
+    // The hub first, then the host through it.
+    for (machine, passkey) in [(hub_machine, &hub_passkey), (host_machine, &host_passkey)] {
+        let pending = tokio::time::timeout(TIMEOUT, phone.sign_in_shared(machine, Vec::new()))
+            .await
+            .unwrap()
+            .unwrap();
+        let assertion = passkey.assert(&pending.challenge());
+        pending
+            .finish(herder_protocol::SignIn::Passkey { assertion })
+            .await
+            .unwrap();
+    }
+    let hub_view = machine_when(&phone, |m| {
+        m.host_id == hub_id && m.connection == ConnectionState::Connected
+    })
+    .await;
+    assert!(hub_view.role.is_some());
+    let host_view = machine_when(&phone, |m| {
+        m.host_id == host_id
+            && m.connection == ConnectionState::Connected
+            && m.address.as_ref() == Some(&through)
+    })
+    .await;
+    assert!(host_view.role.is_some());
+
+    drop((mac, phone));
     host.stop().await;
     hub.stop().await;
 }

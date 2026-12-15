@@ -287,6 +287,12 @@ apple = "HubSecretsTab"
 linux = { todo = "P26.46" }
 
 [[screen]]
+id = "machines-unsigned"
+name = "Hub: a machine of yours this device is not signed in to, with Sign In"
+apple = "UnsignedLine"
+linux = "linux/src/hub.rs:unsigned_row"
+
+[[screen]]
 id = "machine-page"
 name = "Machine page"
 apple = "MachinePage"
