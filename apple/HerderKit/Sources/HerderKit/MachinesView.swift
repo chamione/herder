@@ -90,13 +90,17 @@ struct MachineRow: Hashable, Identifiable {
     /// The machine whose daemon runs on this Mac: the one that daemon says it is in the profile
     /// it shares with the app (`gateway`, from `client.gateway()`), whatever route reaches it,
     /// a LAN address or a tunnel included; else, of those reached at an address that names this
-    /// Mac, the one named after it, else the first paired. Several daemons can listen on
-    /// loopback (a demo fleet, a tunnel), and only one of them is this Mac's.
+    /// Mac (one not connected now, by its saved addresses, as when its daemon is stopped), the
+    /// one named after it, else the first paired. Several daemons can listen on loopback (a demo
+    /// fleet, a tunnel), and only one of them is this Mac's.
     static func thisMac(_ machines: [Machine], names: Set<String>, gateway: GatewayState = .direct) -> HostId? {
         if let announced = announced(gateway), machines.contains(where: { $0.hostId == announced }) {
             return announced
         }
-        let local = machines.filter { isLocal($0.address, names: names) }
+        let local = machines.filter { machine in
+            machine.address.map { isLocal($0, names: names) }
+                ?? machine.addresses.contains { isLocal($0, names: names) }
+        }
         return (local.first { names.contains($0.name.lowercased()) } ?? local.first)?.hostId
     }
 

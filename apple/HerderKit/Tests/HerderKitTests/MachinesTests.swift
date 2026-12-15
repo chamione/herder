@@ -232,6 +232,17 @@ func sampleFleetMachines(now: Date = .now) -> [Machine] {
         #expect(MachineRow.thisMac(machines, names: ["studio"], gateway: .through(hostId: "elsewhere")) == nil)
     }
 
+    /// A Mac whose daemon is stopped is still This Mac, by the loopback address it was saved at.
+    @Test func thisMacIsFoundOfflineByItsSavedAddresses() {
+        var machines = sampleFleetMachines()
+        for index in machines.indices { machines[index].address = nil }
+        machines[1].addresses = ["192.168.1.20:7447", "127.0.0.1:7447"]
+        #expect(MachineRow.thisMac(machines, names: MachineRow.loopback) == machines[1].hostId)
+        // Connected elsewhere, it is reached where it is.
+        machines[1].address = "192.168.1.20:7447"
+        #expect(MachineRow.thisMac(machines, names: MachineRow.loopback) == nil)
+    }
+
     /// Add offers This Mac, to run agents here, on a Mac none of your machines runs on.
     @Test func addOffersThisMacUntilItRunsAgents() {
         var machines = sampleFleetMachines()

@@ -424,8 +424,9 @@ struct MachinePage: View {
             #if os(macOS)
             let thisMac = MachineRow.thisMac(fleet.machines.filter { !$0.isHub }, names: MachineRow.localNames,
                                              gateway: fleet.client.gateway()) == hostId
-            // The direct-download app's own daemon: the switch that turns it off.
-            if ThisMacAgent.bundled && ThisMacAgent.shared.on && thisMac {
+            // The direct-download app's own daemon: the switch that turns it on or off, as after
+            // a Terminal install was removed. Switch takes its place while it shows.
+            if ThisMacAgent.bundled && thisMac && !ThisMacAgent.shared.offersSwitch {
                 RowDivider()
                 RunAgentsHereRow()
             }
