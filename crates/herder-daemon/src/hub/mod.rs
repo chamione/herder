@@ -940,6 +940,77 @@ mod tests {
         }
     }
 
+    /// A host-only machine (one that takes no handoffs) may not read the hub's session list;
+    /// its check for sessions other hosts took over stops at the refusal instead of asking
+    /// again on every keepalive, as the hub logged every 20 seconds.
+    #[tokio::test]
+    async fn a_host_only_machine_does_not_retry_a_session_read_the_hub_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("db")).unwrap();
+        std::fs::create_dir(root.join("tls")).unwrap();
+        let tls = Tls::load_or_create(&root.join("tls"), "hub").unwrap();
+        let fingerprint = tls.fingerprint().to_owned();
+        let auth = Arc::new(Auth::open(root).unwrap());
+        let hub = Server::new(
+            tls,
+            Arc::clone(&auth),
+            HubStore::open(root.join("db/hub.db")).unwrap(),
+            Host {
+                id: HostId::new("hub"),
+                name: "hub".into(),
+            },
+            LIVENESS_TIMEOUT,
+            Retention::default(),
+            None,
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hub_addr = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        let _hub = tokio::spawn(hub.run_tunneled(vec![listener], None, stop.clone()));
+
+        let host_dir = root.join("host");
+        std::fs::create_dir(&host_dir).unwrap();
+        let device = Replicator::device_key(&host_dir).unwrap();
+        let code = auth
+            .mint_host("MacBookAir", auth::PAIRING_TTL)
+            .unwrap()
+            .code;
+        auth.authenticate(
+            &device.fingerprint(),
+            Some(&code),
+            "herder/test",
+            auth::DeviceRole::Host,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let config = crate::config::HubConfig::new(hub_addr.to_string(), fingerprint, None);
+        let route = route::HubRoute::new(host_dir, None);
+
+        let err = client::sessions(&config, &device, &route)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("only backs its sessions up to the hub"),
+            "{err:#}"
+        );
+        assert!(!replicator::retries(&err), "a refusal is retried: {err:#}");
+
+        // A hub that is not there may be back on the next keepalive.
+        stop.cancel();
+        let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gone_addr = gone.local_addr().unwrap();
+        drop(gone);
+        let config = crate::config::HubConfig {
+            address: gone_addr.to_string(),
+            ..config
+        };
+        let err = client::sessions(&config, &device, &route)
+            .await
+            .unwrap_err();
+        assert!(replicator::retries(&err), "{err:#}");
+    }
+
     /// A host whose hub's address does not answer, as a laptop away from home, reaches the hub
     /// through a WireGuard config imported into herder on the same machine whose `AllowedIPs`
     /// cover the hub's address, as the apps on it do; without one, it cannot.

@@ -13,7 +13,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
 use herder_client_core::auth::{DeviceKey, client_config};
 use herder_protocol::{
-    ClientHello, ClientMessage, PROTOCOL_VERSION, RelayError, RelayRoute, ServerMessage,
+    ClientHello, ClientMessage, ErrorCode, PROTOCOL_VERSION, RelayError, RelayRoute, ServerMessage,
     SessionHead,
 };
 use rustls::pki_types::ServerName;
@@ -275,6 +275,12 @@ async fn open_relay(
     Ok((Box::new(Frames::new(ws)), peer))
 }
 
+/// The hub's refusal to let this host read its session list, which a retry does not change:
+/// a host-only device (one that does not take handoffs) may only replicate.
+#[derive(Debug, thiserror::Error)]
+#[error("the hub refused: {0}")]
+pub(super) struct Refused(pub(super) String);
+
 /// Every session the hub holds, each on the host that has it now, read as `device`.
 pub(super) async fn sessions(
     hub: &HubConfig,
@@ -310,6 +316,9 @@ async fn read_sessions(
         };
         match serde_json::from_str(&text)? {
             ServerMessage::Sessions { sessions: listed } => sessions = listed,
+            ServerMessage::Error { error, .. } if error.code == ErrorCode::Forbidden => {
+                return Err(Refused(error.message).into());
+            }
             ServerMessage::Error { error, .. } => bail!("the hub refused: {}", error.message),
             ServerMessage::Synced { token: synced } if synced == token => break,
             _ => {}

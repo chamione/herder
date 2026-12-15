@@ -159,11 +159,13 @@ impl Replicator {
             ));
         }
         let mut attempt = 0;
+        // Whether the hub refused this host its session list before, said once per run.
+        let mut refused = false;
         loop {
             let mut connected = false;
             let result = tokio::select! {
                 () = shutdown.cancelled() => return,
-                result = self.connection(&connector, &mut connected, &grants) => result,
+                result = self.connection(&connector, &mut connected, &grants, &mut refused) => result,
             };
             if connected {
                 attempt = 0;
@@ -197,13 +199,15 @@ impl Replicator {
         Ok(())
     }
 
-    /// One connection, until it fails; sets `connected` once the hub said hello, and
-    /// `grants` to each token the hub gives for its Cloudflare relay.
+    /// One connection, until it fails; sets `connected` once the hub said hello, `grants` to
+    /// each token the hub gives for its Cloudflare relay, and `refused` once the hub refuses
+    /// this host its session list.
     async fn connection(
         &self,
         connector: &TlsConnector,
         connected: &mut bool,
         grants: &tokio::sync::watch::Sender<Option<RelayGrant>>,
+        refused: &mut bool,
     ) -> Result<()> {
         let (mut ws, acked, grant, artifact_publication) =
             tokio::time::timeout(CONNECT_TIMEOUT, self.connect(connector))
@@ -219,9 +223,9 @@ impl Replicator {
         );
 
         // Sessions another host took over while this host was gone stop here before they
-        // replicate again, retried on every keepalive until it worked; the hub drops this
-        // connection when one is taken over later.
-        let mut released = !self.hub.backup || self.release_recovered().await;
+        // replicate again, retried on every keepalive until it worked or the hub refused it;
+        // the hub drops this connection when one is taken over later.
+        let mut released = !self.hub.backup || self.release_recovered(refused).await;
         let mut link = Link::new(acked);
         let mut uploads = if artifact_publication && self.hub.backup {
             self.sessions.hub_publications().connect()
@@ -268,7 +272,7 @@ impl Replicator {
                     }
                     ws.send(Message::Ping(Default::default())).await?;
                     if !released {
-                        released = self.release_recovered().await;
+                        released = self.release_recovered(refused).await;
                     }
                 }
                 frame = ws.next() => {
@@ -332,8 +336,9 @@ impl Replicator {
     }
 
     /// Makes this host's sessions that another host took over read-only; returns whether
-    /// that worked.
-    async fn release_recovered(&self) -> bool {
+    /// that is settled: it worked, or the hub refused it, which no retry changes. The first
+    /// refusal of a run is a warning, `refused` from then on.
+    async fn release_recovered(&self, refused: &mut bool) -> bool {
         let released = release_recovered(
             &self.hub,
             &self.device,
@@ -343,9 +348,20 @@ impl Replicator {
         );
         match released.await {
             Ok(()) => true,
-            Err(err) => {
+            Err(err) if retries(&err) => {
                 warn!("cannot check for sessions other hosts took over: {err:#}");
                 false
+            }
+            Err(err) => {
+                if std::mem::replace(refused, true) {
+                    debug!("not checking for sessions other hosts took over: {err:#}");
+                } else {
+                    warn!(
+                        "not checking for sessions other hosts took over until the next \
+                         connection to the hub: {err:#}"
+                    );
+                }
+                true
             }
         }
     }
@@ -747,6 +763,12 @@ fn backoff(attempt: u32) -> Duration {
     BACKOFF_BASE
         .saturating_mul(2u32.saturating_pow(attempt))
         .min(BACKOFF_CAP)
+}
+
+/// Whether reading the hub's session list may work on a retry after failing with `err`: not
+/// once the hub refused this host the read.
+pub(super) fn retries(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<client::Refused>().is_none()
 }
 
 /// Makes every session of this host read-only that the hub now shows on another host,
