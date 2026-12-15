@@ -350,3 +350,112 @@ async fn an_app_signing_in_to_its_first_machine_goes_through_the_daemon_on_its_d
     local.stop().await;
     hub.stop().await;
 }
+
+/// An app on a device whose daemon is its gateway reaches its hub only through the WireGuard
+/// config it imported, as the hub's home address goes unanswered away from home, and a
+/// machine behind the hub only through the hub. The stream to that machine goes through the
+/// gateway the way the hub's own connection does, `wg://`, and does not wait on the home
+/// address first, which would never answer before the stream gives up: the relay opens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_behind_a_hub_reached_through_the_gateways_vpn_is_relayed_to() {
+    let tmp = tempfile::tempdir().unwrap();
+    let profile = tmp.path().join("profile");
+    let none = tmp.path().join("none");
+    let hub = Daemon::start(&tmp.path().join("hub"), true, &none).await;
+    let local = Daemon::start(&tmp.path().join("local"), false, &profile).await;
+    let host = Daemon::start(&tmp.path().join("host"), false, &tmp.path().join("none2")).await;
+    let client = Client::open(profile.to_str().unwrap().to_owned(), "herder-test".into()).unwrap();
+
+    let mut ids = Vec::new();
+    let mut hub_at = None;
+    let mut hub_fingerprint = String::new();
+    for daemon in [&local, &hub, &host] {
+        let (code, addresses, fingerprint) = daemon.claim_code().await;
+        if std::ptr::eq(daemon, &hub) {
+            hub_at = Some(addresses[0].parse::<SocketAddr>().unwrap());
+            hub_fingerprint.clone_from(&fingerprint);
+        }
+        let (_, machine) = Join::claim(code)
+            .join(&client, addresses, &fingerprint, "alice")
+            .await;
+        let host_id = machine.host_id.clone();
+        machine_when(&client, |m| m.host_id == host_id && m.role.is_some()).await;
+        ids.push(machine);
+    }
+    let (local_id, hub_id, host_id) = (
+        ids[0].host_id.clone(),
+        ids[1].host_id.clone(),
+        ids[2].host_id.clone(),
+    );
+
+    // The host is linked to the hub at its real address, and the hub relays to it.
+    let pairing = CommandBody::PairHubHost {
+        host_name: "devbox".into(),
+    };
+    let CommandResult::HostPairing { code, .. } = send(&client, &hub_id, pairing).await else {
+        panic!("no host code");
+    };
+    let linking = CommandBody::LinkHub {
+        addresses: ids[1].addresses.clone(),
+        fingerprint: hub_fingerprint.clone(),
+        pairing_code: code,
+        backup: true,
+        secrets: false,
+    };
+    assert_eq!(
+        send(&client, &host_id, linking).await,
+        CommandResult::Applied
+    );
+    let relayed = format!("hub://{hub_id}");
+    machine_when(&client, |m| {
+        m.host_id == host_id && m.addresses.contains(&relayed)
+    })
+    .await;
+
+    // Away from home: the hub answers only inside the user's WireGuard, imported once, which
+    // the daemon on the device opens.
+    let device = Key::generate().unwrap();
+    let endpoint = server(&device, hub_at.unwrap()).await;
+    let config = format!(
+        "[Interface]\nPrivateKey = {}\nAddress = {DEVICE}/32\n\n\
+         [Peer]\nPublicKey = {}\nAllowedIPs = 10.77.0.0/24\nEndpoint = {}\n",
+        device.to_base64(),
+        endpoint.public_key().to_base64(),
+        endpoint.local_addr()
+    );
+    client.import_wireguard("Home".into(), config).unwrap();
+    let home = SocketAddr::new(HOME.into(), 7447).to_string();
+    let tunnelled = format!("wg://home/{home}");
+    client
+        .set_addresses(hub_id.clone(), vec![home.clone()])
+        .unwrap();
+    machine_when(&client, |m| {
+        m.host_id == hub_id
+            && m.connection == ConnectionState::Connected
+            && m.address.as_ref() == Some(&tunnelled)
+    })
+    .await;
+    assert_eq!(
+        client.gateway(),
+        GatewayState::Through {
+            host_id: local_id.clone()
+        }
+    );
+
+    // The host is away too: only the hub reaches it, and the relay opens.
+    client
+        .set_addresses(host_id.clone(), vec![relayed.clone()])
+        .unwrap();
+    machine_when(&client, |m| {
+        m.host_id == host_id
+            && m.connection == ConnectionState::Connected
+            && m.address.as_ref() == Some(&relayed)
+    })
+    .await;
+    client.synced(host_id.clone()).await.unwrap();
+
+    drop(client);
+    host.stop().await;
+    local.stop().await;
+    hub.stop().await;
+}
