@@ -41,7 +41,7 @@ pub struct HubEntry {
     pub name: String,
     pub owner: bool,
     pub connected: bool,
-    /// "Hub · Connected".
+    /// "Connected": the name says it is a hub.
     pub state: String,
     /// "Reachable on its network only".
     pub reach: String,
@@ -70,7 +70,25 @@ pub fn is_hub(machine: &Machine) -> bool {
 
 impl Structure {
     pub fn new(machines: &[Machine]) -> Self {
-        let hubs: Vec<&Machine> = machines.iter().filter(|m| is_hub(m)).collect();
+        let all: Vec<&Machine> = machines.iter().filter(|m| is_hub(m)).collect();
+        // One row per hub: a hub saved twice, as under an old host id, shows once, the
+        // connected one first.
+        let hubs: Vec<&Machine> = all
+            .iter()
+            .copied()
+            .filter(|hub| {
+                let key = hub.fingerprint.to_lowercase();
+                let same: Vec<&&Machine> = all
+                    .iter()
+                    .filter(|m| !key.is_empty() && m.fingerprint.to_lowercase() == key)
+                    .collect();
+                let kept = same
+                    .iter()
+                    .find(|m| m.connection == ConnectionState::Connected)
+                    .or(same.first());
+                kept.is_none_or(|kept| kept.host_id == hub.host_id)
+            })
+            .collect();
         // Only a hub connected here says who it hears from now.
         let heard: Vec<&HostId> = hubs
             .iter()
@@ -105,7 +123,7 @@ impl Structure {
                     name: hub.name.clone(),
                     owner: hub.role == Some(Role::Owner),
                     connected: hub.connection == ConnectionState::Connected,
-                    state: format!("Hub · {}", connection_word(&hub.connection)),
+                    state: connection_word(&hub.connection).to_owned(),
                     reach: reachability(hub),
                     keeps: keeps(hub.sessions.len()),
                     machines: taken,
@@ -1243,7 +1261,7 @@ mod tests {
         let structure = Structure::new(&[studio, hub, laptop, devbox]);
         assert_eq!(structure.hubs.len(), 1);
         let hub = &structure.hubs[0];
-        assert_eq!(hub.state, "Hub · Connected");
+        assert_eq!(hub.state, "Connected");
         assert_eq!(hub.reach, "Reachable over your VPN, at 100.80.1.2");
         assert_eq!(
             hub.keeps,
@@ -1255,6 +1273,24 @@ mod tests {
         assert_eq!(hub.machines[1].reach, "On another network");
         assert_eq!(structure.others.len(), 1);
         assert_eq!(structure.others[0].name, "Studio");
+    }
+
+    /// A hub saved twice, as under an old host id, is one row: the connected one.
+    #[test]
+    fn a_hub_saved_twice_is_one_row() {
+        let mut hub = machine("hub", "hub · Hub", Vec::new());
+        hub.hosts = vec![host("devbox", true)];
+        hub.fingerprint = "AB12".to_owned();
+        let mut old = hub.clone();
+        old.host_id = HostId::new("hub-old");
+        old.fingerprint = "ab12".to_owned();
+        old.connection = ConnectionState::Disconnected {
+            error: "gone".to_owned(),
+        };
+        let structure = Structure::new(&[old, hub, machine("devbox", "devbox", Vec::new())]);
+        let ids: Vec<_> = structure.hubs.iter().map(|h| h.host_id.as_str()).collect();
+        assert_eq!(ids, ["hub"]);
+        assert_eq!(structure.hubs[0].machines.len(), 1);
     }
 
     /// A machine the hub lists that this device is not on gets a row to sign in to it,

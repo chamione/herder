@@ -272,12 +272,25 @@ struct SetupStructure: Equatable {
 
     var machines: Int { hubs.reduce(others.count) { $0 + $1.machines.count } }
 
+    /// The rows under the first header: each hub's and its machines', or, with no hub, the
+    /// machines'. The other machines count under their own.
+    var rows: Int { hubs.isEmpty ? others.count : hubs.reduce(hubs.count) { $0 + $1.machines.count } }
+
     /// `unpaired` are the hubs the machines sync to that this device has not signed in to,
     /// which name their machines.
     /// `resolved` is what each public address's name resolved to here (`HostLookup`).
     init(machines: [Machine], summaries: [MachineSummary], unpaired: [UnpairedHub] = [],
          localNames: Set<String> = MachineRow.localNames, resolved: [String: [String]] = [:]) {
-        let paired = machines.filter(\.isHub)
+        // One row per hub: a hub saved twice, as under an old host id, shows once, the
+        // connected one first.
+        let allHubs = machines.filter(\.isHub)
+        let paired = allHubs.filter { hub in
+            let key = hub.fingerprint.lowercased()
+            let same = allHubs.filter { !key.isEmpty && $0.fingerprint.lowercased() == key }
+            guard let first = same.first else { return true }
+            return hub.hostId == (same.first { $0.connection == .connected } ?? first).hostId
+        }
+        let fingerprints = Set(paired.map { $0.fingerprint.lowercased() })
         // Only a hub connected here says who it hears from now.
         let heard = Set(paired.filter { $0.connection == .connected }.flatMap { $0.hosts.filter(\.online).map(\.hostId) })
         var rows = MachineRow.rows(machines, summaries: summaries, heard: heard, localNames: localNames)
@@ -293,11 +306,12 @@ struct SetupStructure: Equatable {
             let scope = hub.addresses.map(AddressScope.init).max() ?? .network
             let furthest = hub.addresses.first { AddressScope($0) == scope }
             let check = furthest.map { PublicCheck(address: $0, of: hub, resolved: resolved) } ?? .unchecked
-            return Hub(id: "paired.\(hub.hostId)", name: hub.name, hostId: hub.hostId, connection: hub.connection,
+            return Hub(id: "paired.\(hub.hostId)", name: UnpairedHub.name(machine: hub.name), hostId: hub.hostId,
+                       connection: hub.connection,
                        scope: scope, address: furthest.map(AddressScope.host(of:)), check: check,
                        machines: take { hosts.contains($0.hostId) })
         }
-        let notSignedIn: [Hub] = unpaired.map { hub in
+        let notSignedIn: [Hub] = unpaired.filter { !fingerprints.contains($0.fingerprint.lowercased()) }.map { hub in
             Hub(id: "unpaired.\(hub.fingerprint)", name: hub.name, unpaired: hub,
                 machines: take { hub.hosts.contains($0.name) })
         }
@@ -335,7 +349,8 @@ struct MachinesView: View {
                         .accessibilityIdentifier("add-first-machine")
                 }
             } else {
-                SectionHeader(structure.hubs.isEmpty ? "Machines" : "Hub and machines", count: structure.machines)
+                SectionHeader(structure.hubs.isEmpty ? "Machines" : "Hub and machines",
+                              count: structure.rows + unsigned.count - unlisted.count)
             }
             ForEach(structure.hubs) { hub in
                 SettingsGroup {
@@ -478,12 +493,12 @@ private struct HubLine: View {
         .accessibilityIdentifier("machines.\(hub.id)")
     }
 
-    /// "Hub · Connected · Reachable on its network only"; for a hub not on this device, who
-    /// syncs to it.
+    /// "Connected · Reachable on its network only", the name saying it is a hub; for a hub not
+    /// on this device, who syncs to it.
     private var subtitle: String {
-        if let invitation = hub.invitation { return "Hub · \(invitation)" }
-        guard let connection = hub.connection else { return "Hub · \(hub.reachability)" }
-        return "Hub · \(MachinesView.status(connection)) · \(hub.reachability)"
+        if let invitation = hub.invitation { return invitation }
+        guard let connection = hub.connection else { return hub.reachability }
+        return "\(MachinesView.status(connection)) · \(hub.reachability)"
     }
 
     /// The leading column's width, which a machine's mark shares so names line up.

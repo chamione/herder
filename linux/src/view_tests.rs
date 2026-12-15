@@ -733,6 +733,8 @@ pub(crate) fn two_hubs() -> Vec<herder_client_core::Machine> {
     home.hosts = vec![host("devbox"), host("laptop")];
     let mut office = machine("office-hub", "office-hub", Vec::new());
     office.hosts = vec![host("studio")];
+    // Every hub has a certificate of its own.
+    office.fingerprint = "cd".repeat(32);
     office.role = Some(herder_protocol::Role::Member);
     let mut laptop = machine("laptop", "laptop", Vec::new());
     laptop.connection = herder_client_core::ConnectionState::Disconnected {
@@ -1055,7 +1057,7 @@ fn hub_hangs_each_hubs_machines_under_it_with_its_remote_access() {
     let places: Vec<usize> = order.iter().map(|wanted| at(wanted)).collect();
     assert!(places.is_sorted(), "{order:?} in order in {texts:?}");
     for wanted in [
-        "Hub · Connected\nReachable on its network only\nKeeps session copies, secrets and provider logins",
+        "Connected\nReachable on its network only\nKeeps session copies, secrets and provider logins",
         "On another network",
         "These don’t sync to the hub. An owner turns it on from the machine’s page.",
     ] {

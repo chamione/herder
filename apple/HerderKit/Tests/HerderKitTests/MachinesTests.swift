@@ -98,15 +98,29 @@ func sampleFleetMachines(now: Date = .now) -> [Machine] {
     @Test func machinesHangUnderTheHubTheySyncTo() {
         var machines = sampleFleetMachines()
         let structure = SetupStructure(machines: machines, summaries: [], localNames: [])
-        #expect(structure.hubs.map(\.name) == ["herder-hub-0"])
+        #expect(structure.hubs.map(\.name) == ["herder-hub-0 · Hub"])
         let hub = structure.hubs[0]
         #expect(hub.id == "paired.h-hub" && hub.hostId == "h-hub" && hub.connection == .connected)
         #expect(hub.machines.map(\.name) == ["trash-can-01", "work-mbp"])
         // draugelis syncs to no hub.
         #expect(structure.others.map(\.name) == ["draugelis"])
         #expect(structure.machines == 3)
+        // The header counts the rows under it: the hub's and its machines'.
+        #expect(structure.rows == 3)
         #expect(hub.invitation == nil)
 
+        // A hub saved twice, as under an old host id, is one row: the connected one. A hub
+        // its machines name that this device has, by any case of its fingerprint, is not
+        // offered to sign in to.
+        machines[3].fingerprint = "AB12"
+        var old = machines[3]
+        old.hostId = "h-hub-old"
+        old.fingerprint = "ab12"
+        old.connection = .disconnected(error: "gone")
+        let unpaired = UnpairedHub(address: "hub.lan:7447", fingerprint: "ab12", hosts: ["trash-can-01"])
+        let once = SetupStructure(machines: [old] + machines, summaries: [], unpaired: [unpaired], localNames: [])
+        #expect(once.hubs.map(\.id) == ["paired.h-hub"])
+        #expect(once.rows == 3)
     }
 
     /// However the hub is exposed (a port forward, a reverse proxy, a tunnel, a VPN), Hub says

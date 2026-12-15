@@ -424,6 +424,8 @@ async fn connect(
     peer: SocketAddr,
     cancel: CancellationToken,
 ) -> Result<()> {
+    // Who asked for what, for the log of a refusal.
+    let (who, what) = (device.to_owned(), format!("a stream to the host {host}"));
     // From the client's request until both ends are answered: what relaying adds to a
     // connection's start.
     let opening = tracing::info_span!("hub.relay", outcome = tracing::field::Empty);
@@ -435,7 +437,7 @@ async fn connect(
             Ok(identity) => identity,
             Err(error) => {
                 let error = refusal(RelayErrorCode::Forbidden, error.message);
-                refuse(upgrade, peer, error).await;
+                refuse(upgrade, peer, &who, &what, error).await;
                 return Ok(());
             }
         };
@@ -455,7 +457,7 @@ async fn connect(
         None
     };
     if let Some(error) = error {
-        refuse(upgrade, peer, error).await;
+        refuse(upgrade, peer, &who, &what, error).await;
         return Ok(());
     }
     let Some(_slot) = relays.reserve(&device, host) else {
@@ -463,7 +465,14 @@ async fn connect(
             "too many relay streams are open: at most {} per device and {} per host",
             relays.per_device, relays.per_host
         );
-        refuse(upgrade, peer, refusal(RelayErrorCode::Busy, message)).await;
+        refuse(
+            upgrade,
+            peer,
+            &who,
+            &what,
+            refusal(RelayErrorCode::Busy, message),
+        )
+        .await;
         return Ok(());
     };
     let opened = tokio::select! {
@@ -479,7 +488,7 @@ async fn connect(
                 format!("the host {host} is not connected to this hub, or did not answer"),
             )
         };
-        refuse(upgrade, peer, error).await;
+        refuse(upgrade, peer, &who, &what, error).await;
         return Ok(());
     };
     let host_ws = host_end.accept(ws::ws_config()).await?;
@@ -514,6 +523,10 @@ async fn accept(
     peer: SocketAddr,
     cancel: CancellationToken,
 ) -> Result<()> {
+    let (who, what) = (
+        device.to_owned(),
+        format!("the host's end of the stream {stream_id}"),
+    );
     let identity = match shared
         .auth
         .authenticate(device, None, "relay", DeviceRole::Host, &cancel)
@@ -521,7 +534,7 @@ async fn accept(
         Ok(identity) => identity,
         Err(error) => {
             let error = refusal(RelayErrorCode::Forbidden, error.message);
-            refuse(upgrade, peer, error).await;
+            refuse(upgrade, peer, &who, &what, error).await;
             return Ok(());
         }
     };
@@ -530,7 +543,14 @@ async fn accept(
     let host = blocking(&shared.store, move |store| store.host_of_device(&device)).await?;
     let Some(host) = host else {
         let message = "this device replicates to this hub as no host".to_owned();
-        refuse(upgrade, peer, refusal(RelayErrorCode::Forbidden, message)).await;
+        refuse(
+            upgrade,
+            peer,
+            &who,
+            &what,
+            refusal(RelayErrorCode::Forbidden, message),
+        )
+        .await;
         return Ok(());
     };
     let gone = || {
@@ -546,12 +566,12 @@ async fn accept(
         debug!(%peer, "cannot limit the socket's receive buffer: {err}");
     }
     let Some(waiting) = shared.relays.accept(stream_id, &host) else {
-        refuse(upgrade, peer, gone()).await;
+        refuse(upgrade, peer, &who, &what, gone()).await;
         return Ok(());
     };
     // The client's task answers and forwards from here; it gave up if it is gone.
     if let Err((upgrade, _)) = waiting.send((upgrade, cancel)) {
-        refuse(upgrade, peer, gone()).await;
+        refuse(upgrade, peer, &who, &what, gone()).await;
     }
     Ok(())
 }
@@ -566,6 +586,7 @@ async fn proxy(
     peer: SocketAddr,
     cancel: CancellationToken,
 ) -> Result<()> {
+    let (who, what) = (device.to_owned(), "a stream to the CLIProxyAPI".to_owned());
     let identity = match shared
         .auth
         .authenticate(device, None, "relay", DeviceRole::Host, &cancel)
@@ -573,7 +594,7 @@ async fn proxy(
         Ok(identity) => identity,
         Err(error) => {
             let error = refusal(RelayErrorCode::Forbidden, error.message);
-            refuse(upgrade, peer, error).await;
+            refuse(upgrade, peer, &who, &what, error).await;
             return Ok(());
         }
     };
@@ -589,7 +610,14 @@ async fn proxy(
     });
     let (Some(host), Some(upstream)) = (host, forwarder) else {
         let message = "this hub forwards this device to no CLIProxyAPI".to_owned();
-        refuse(upgrade, peer, refusal(RelayErrorCode::Forbidden, message)).await;
+        refuse(
+            upgrade,
+            peer,
+            &who,
+            &what,
+            refusal(RelayErrorCode::Forbidden, message),
+        )
+        .await;
         return Ok(());
     };
     let Some(_slot) = shared.relays.reserve_proxy(&host) else {
@@ -597,14 +625,28 @@ async fn proxy(
             "too many streams to the CLIProxyAPI are open: at most {PROXY_STREAMS_PER_HOST} \
              per host"
         );
-        refuse(upgrade, peer, refusal(RelayErrorCode::Busy, message)).await;
+        refuse(
+            upgrade,
+            peer,
+            &who,
+            &what,
+            refusal(RelayErrorCode::Busy, message),
+        )
+        .await;
         return Ok(());
     };
     let client = match shared.relays.proxy_client() {
         Ok(client) => client,
         Err(err) => {
             let message = format!("the hub cannot reach its CLIProxyAPI: {err:#}");
-            refuse(upgrade, peer, refusal(RelayErrorCode::Internal, message)).await;
+            refuse(
+                upgrade,
+                peer,
+                &who,
+                &what,
+                refusal(RelayErrorCode::Internal, message),
+            )
+            .await;
             return Ok(());
         }
     };
@@ -681,8 +723,10 @@ fn no_relay(host: &HostId) -> RelayError {
 }
 
 /// Tells the peer why it gets no stream, answering its upgrade, and closes the connection.
-async fn refuse(upgrade: Upgrade, peer: SocketAddr, error: RelayError) {
-    debug!(%peer, code = ?error.code, "relay refused: {}", error.message);
+/// Logged at info, with the device that asked and what for: a relay that never opens is
+/// otherwise invisible on the hub.
+async fn refuse(upgrade: Upgrade, peer: SocketAddr, device: &str, what: &str, error: RelayError) {
+    info!(%peer, device, code = ?error.code, "relay refused {what}: {}", error.message);
     let refused = upgrade.refuse(error.code.status(), Some(&error));
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, refused).await;
 }
