@@ -38,11 +38,11 @@ struct HubSetupTests {
         let answer = answer
         await setup(recorder, answer: { answer }).run(machine: "devbox") { recorder.steps.append($0) }
         #expect(recorder.sent == [.installHub])
-        #expect(recorder.steps == [.setting, .claiming, .ready("devbox’s hub")])
+        #expect(recorder.steps == [.setting, .claiming, .ready("devbox · Hub")])
         // The hub's claim is approved here, with no code typed.
-        #expect(recorder.claims == [HerderKit.ApprovalRequest(kind: .machine, name: "devbox’s hub", code: "K7Q-4PD",
+        #expect(recorder.claims == [HerderKit.ApprovalRequest(kind: .machine, name: "devbox · Hub", code: "K7Q-4PD",
                                                     fingerprint: fingerprint, hosts: ["10.0.0.5:7448"])])
-        #expect(recorder.renamed.map(\.0) == ["hub-1"] && recorder.renamed.map(\.1) == ["devbox’s hub"])
+        #expect(recorder.renamed.map(\.0) == ["hub-1"] && recorder.renamed.map(\.1) == ["devbox · Hub"])
     }
 
     @Test func aRefusalOrAFailedClaimEndsTheJobWithWhy() async {
@@ -87,10 +87,10 @@ struct HubSetupTests {
         #expect(JobProgress(hub: nil) == .starting)
         #expect(JobProgress(hub: .setting).group == .running)
         #expect(JobProgress(hub: .claiming).group == .running)
-        let ready = JobProgress(hub: .ready("devbox’s hub"))
+        let ready = JobProgress(hub: .ready("devbox · Hub"))
         #expect(ready.finished && !ready.failed)
         let key = JobKey(hostId: "devbox", kind: .hub)
-        #expect(key.title(machine: "devbox", provider: "", progress: ready, updating: false) == "Ran devbox’s hub")
+        #expect(key.title(machine: "devbox", provider: "", progress: ready, updating: false) == "Ran devbox · Hub")
         #expect(key.title(machine: "devbox", provider: "", progress: .settingUpHub, updating: false)
             == "Run a hub on devbox")
         #expect(JobProgress(hub: .failed("nope")) == .failed("nope"))
@@ -98,7 +98,7 @@ struct HubSetupTests {
 
     @Test func aClaimWaitsForItsApproval() async throws {
         let fleet = try #require(Self.fleet())
-        let request = HerderKit.ApprovalRequest(kind: .machine, name: "devbox’s hub", code: "K7Q-4PD", fingerprint: fingerprint,
+        let request = HerderKit.ApprovalRequest(kind: .machine, name: "devbox · Hub", code: "K7Q-4PD", fingerprint: fingerprint,
                                       hosts: ["10.0.0.5:7448"])
         let approved = Task { try await fleet.claim(request) }
         #expect(await eventually { fleet.claiming == request })

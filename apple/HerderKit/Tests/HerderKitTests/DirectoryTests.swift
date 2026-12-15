@@ -173,7 +173,7 @@ struct FleetPeopleTests {
         let people = FleetPeople { _, _ in .people(people: [person("p-tomas", "Tomas", .owner)]) }
         await people.reload(fleet)
         let names = try #require(people.directory(fleet, localNames: ["127.0.0.1"])).columns.map(\.name)
-        #expect(names == ["this Mac", "trash-can-01", "draugelis", "herder-hub-0", "draugelis’s hub"])
+        #expect(names == ["this Mac", "trash-can-01", "draugelis", "herder-hub-0 · Hub", "draugelis · Hub"])
         #expect(Set(names).count == 5, "no two columns share a name")
     }
 

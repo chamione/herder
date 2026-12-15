@@ -1152,7 +1152,8 @@ impl DemoHub {
         authenticator::enroll_known(&auth, USER, Role::Owner, "demo-hub-owner");
         let host = Host {
             id: HostId::new(HUB),
-            name: HUB.into(),
+            // As a hub names itself, and every client names a hub: "<name> · Hub".
+            name: "home · Hub".into(),
         };
         let server = hub::Server::new(
             tls,

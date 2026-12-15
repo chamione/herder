@@ -191,7 +191,7 @@ func sampleFleetMachines(now: Date = .now) -> [Machine] {
         let unpaired = UnpairedHub(address: "hub.lan:7447", fingerprint: "aa", hosts: ["trash-can-01"])
         let structure = SetupStructure(machines: machines, summaries: [], unpaired: [unpaired], localNames: [])
         let hub = structure.hubs[0]
-        #expect(hub.id == "unpaired.aa" && hub.name == "hub.lan")
+        #expect(hub.id == "unpaired.aa" && hub.name == "hub.lan · Hub")
         // It has no page and no connection until this device signs in to it.
         #expect(hub.hostId == nil && hub.connection == nil && hub.unpaired == unpaired)
         #expect(hub.invitation == "trash-can-01 syncs to it. Sign in to see it here.")

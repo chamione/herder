@@ -24,6 +24,8 @@ const MAX_HEADERS: usize = 32;
 pub(crate) struct Upgrade<S> {
     stream: S,
     path: String,
+    /// The request's `Authorization` header.
+    authorization: Option<String>,
     accept: String,
     /// What came after the request in the same reads: the start of the stream.
     tail: Vec<u8>,
@@ -67,10 +69,12 @@ pub(crate) async fn read<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S) -> Re
                 let key = header("sec-websocket-key").context("the request has no key")?;
                 let accept = derive_accept_key(key.trim().as_bytes());
                 let path = request.path.unwrap_or("/").to_owned();
+                let authorization = header("authorization").map(str::to_owned);
                 let tail = buf.split_off(head);
                 return Ok(Upgrade {
                     stream,
                     path,
+                    authorization,
                     accept,
                     tail,
                 });
@@ -83,6 +87,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Upgrade<S> {
     /// The request's path, with any query.
     pub(crate) fn path(&self) -> &str {
         &self.path
+    }
+
+    /// The request's `Authorization` header.
+    pub(crate) fn authorization(&self) -> Option<&str> {
+        self.authorization.as_deref()
     }
 
     /// The stream the request came on.

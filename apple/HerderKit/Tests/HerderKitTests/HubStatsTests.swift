@@ -135,7 +135,7 @@ struct UnpairedHubTests {
         let hubs = UnpairedHub.from(
             [(host: "laptop", hub: home), (host: "Builder", hub: home), (host: "devbox", hub: work)],
             paired: [])
-        #expect(hubs.map(\.name) == ["backup.example.com", "hub.lan"])
+        #expect(hubs.map(\.name) == ["backup.example.com · Hub", "hub.lan · Hub"])
         #expect(hubs.map(\.hosts) == [["devbox"], ["Builder", "laptop"]])
         #expect(hubs[0].backsUp == "devbox backs up here")
         #expect(hubs[1].backsUp == "Builder and laptop back up here")
@@ -149,7 +149,7 @@ struct UnpairedHubTests {
         let local = LinkedHub(address: "127.0.0.1:7448", fingerprint: "aa", backup: true, secrets: true)
         let remote = LinkedHub(address: "draugelis.lan:7448", fingerprint: "aa", backup: true, secrets: true)
         let hubs = UnpairedHub.from([(host: "laptop", hub: remote), (host: "draugelis", hub: local)], paired: [])
-        #expect(hubs.map(\.name) == ["draugelis’s hub"])
+        #expect(hubs.map(\.name) == ["draugelis · Hub"])
         #expect(hubs.map(\.machine) == ["draugelis"])
     }
 }

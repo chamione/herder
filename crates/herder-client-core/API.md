@@ -1,6 +1,6 @@
 # herder-client-core public API
 
-`CLIENT_API_VERSION = 33`
+`CLIENT_API_VERSION = 34`
 
 This is the reviewed reference for the API the TUI, the `herder` CLI and the native apps
 (SwiftUI, GTK4, Compose) build on. The rustdoc of each item is the detailed contract; this file
@@ -298,8 +298,10 @@ everything stops once the last clone is dropped.
 - `Tunnels` — the WireGuard configs imported in a profile, as tunnels opened by the first
   connection through each: `new(config_dir)`, `async connect(id, address)`, `async
   connect_covering(address)` (through the first config whose `AllowedIPs` cover it),
-  `close_idle()`, `is_up(id)`, `announce(host_id, port)` (writes `gateway.json`, by which the
-  apps sharing the profile find the daemon), `allows(target)` (whether `target` is an address
+  `close_idle()`, `is_up(id)`, `announce(host_id, port, fingerprint)` (writes `gateway.json`,
+  0600, by which the apps sharing the profile find the daemon: its port, its certificate and a
+  new key), `admits(authorization)` (whether a client's `Authorization: Bearer` header holds
+  that key), `allows(target)` (whether `target` is an address
   of a machine saved in the profile, or the socket under one's tunnel or relay URL). The
   daemon carries its own and its clients' connections through the machine's profile's configs
   with it.
@@ -607,6 +609,12 @@ certificate fingerprint. An app passes it to the platform authenticator as it is
 (one Face ID over several machines) is the bound challenges one after the other. A machine
 refuses an assertion handed in by any other device, or bound to another certificate, so a fake
 machine that relays a real one's challenge signs nobody in there.
+
+## Changes in version 34
+
+| Before | Now | Why |
+| ------ | --- | --- |
+| `Tunnels::announce(host_id, port)`; a client went through the daemon on its device only once signed in to it as an owner | `Tunnels::announce(host_id, port, fingerprint)` and `Tunnels::admits(authorization)`: the note carries the daemon's certificate and a key, and any client sharing the profile goes through the daemon by that key, read again before each connection | A new Mac's app signs in to its hub before it is signed in to its own daemon; it opened its own tunnel under the daemon's WireGuard key, and the router's one peer for that key went back and forth, cutting both. |
 
 ## Changes in version 33
 

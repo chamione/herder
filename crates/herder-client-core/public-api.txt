@@ -1,4 +1,4 @@
-pub const CLIENT_API_VERSION: u32 = 33;
+pub const CLIENT_API_VERSION: u32 = 34;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewAccount {
@@ -456,7 +456,13 @@ impl Tunnels {
         &self,
         host_id: &herder_protocol::HostId,
         port: u16,
+        fingerprint: &str,
     ) -> anyhow::Result<()> {}
+}
+
+// mod wireguard
+impl Tunnels {
+    pub fn admits(&self, authorization: Option<&str>) -> bool {}
 }
 
 // mod wireguard

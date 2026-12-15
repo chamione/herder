@@ -174,18 +174,24 @@ struct UnpairedHub: Hashable, Identifiable {
     /// The machine it runs on, when a machine backing up to it reaches it on loopback.
     var machine: String?
 
-    /// What it is called: after its machine, "draugelis’s hub", else its address without the
-    /// port; never the raw address.
-    var name: String { machine.map(Self.name(machine:)) ?? MachineRow.host(of: address) }
+    /// What it is called, as every hub is: after its machine, "draugelis · Hub", else its
+    /// address without the port, "10.0.4.1 · Hub"; never the raw address.
+    var name: String { Self.name(machine: machine ?? MachineRow.host(of: address)) }
 
-    /// A hub's name after the machine it runs on: "draugelis’s hub".
-    nonisolated static func name(machine: String) -> String { "\(machine)’s hub" }
+    /// A hub's name after the machine it runs on, as client-core names every hub and a hub
+    /// names itself: "draugelis · Hub".
+    nonisolated static func name(machine: String) -> String {
+        machine.hasSuffix(suffix) ? machine : machine + suffix
+    }
+
+    /// What every hub's name ends with.
+    nonisolated static let suffix = " · Hub"
 
     /// What `machine` is called among the others: a hub apart from the machine it runs on,
-    /// "draugelis’s hub", unless its name says hub already.
+    /// "draugelis · Hub".
     nonisolated static func name(of machine: Herder.Machine) -> String {
         let hub = !machine.hosts.isEmpty || machine.hub != nil
-        return hub && !machine.name.lowercased().contains("hub") ? name(machine: machine.name) : machine.name
+        return hub ? name(machine: machine.name) : machine.name
     }
 
     /// The hubs `links` name, each machine's by its name, without those whose fingerprint

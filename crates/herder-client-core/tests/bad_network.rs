@@ -2579,9 +2579,10 @@ fn a_long_outage_of_the_hub_route_shows_once_and_recovers() {
 }
 
 /// Through a hub, the daemon's link to the hub dies without a word: no FIN, as when the
-/// daemon's machine changes networks. The app finds its stream dead within 15 s, but the
-/// hub can only reach the daemon again once the daemon has found its own connection dead,
-/// which its keepalive does within 80 s. The machine shows that once, and is back.
+/// daemon's machine changes networks. The app finds its stream dead within 15 s, and the
+/// hub can reach the daemon again once the daemon has found its own connection dead, which
+/// its keepalive does within 20 s, whatever it waits on (#1121). The machine shows that at
+/// most once, and is back within a minute.
 #[test]
 fn a_daemons_link_to_the_hub_that_dies_silently_shows_once_and_recovers() {
     run(async {
@@ -2592,12 +2593,10 @@ fn a_daemons_link_to_the_hub_that_dies_silently_shows_once_and_recovers() {
         world.kill_host_leg(Kill::Silent);
         // Every attempt meanwhile is a race of the hub's two addresses.
         world.allowed += 30;
-        tokio::time::sleep(secs(25)).await;
-        let machine = world.machine();
-        assert!(!connected(&machine), "{machine:?}");
-        assert_eq!(machine.sessions.len(), 3);
-        world.shows(secs(110), "a connection", connected).await;
-        assert_eq!(world.seen.shows(), 1);
+        tokio::time::sleep(secs(2)).await;
+        assert_eq!(world.machine().sessions.len(), 3);
+        world.shows(secs(60), "a connection", connected).await;
+        assert!(world.seen.shows() <= 1);
 
         // And works as before.
         let sent = world

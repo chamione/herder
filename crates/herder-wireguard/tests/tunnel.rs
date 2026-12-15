@@ -191,6 +191,102 @@ async fn a_peer_taken_off_is_cut_off_at_once() {
     );
 }
 
+/// Forwards datagrams between a tunnel and `server` until `cut`, then drops every one, as a
+/// path does whose server gave the key's peer to another device; the address to give the
+/// tunnel as its server.
+async fn lossy_path(
+    server: SocketAddr,
+    cut: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> SocketAddr {
+    use std::sync::atomic::Ordering;
+    let near = std::sync::Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let far = std::sync::Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    far.connect(server).await.unwrap();
+    let address = near.local_addr().unwrap();
+    let client = std::sync::Arc::new(std::sync::Mutex::new(None::<SocketAddr>));
+    {
+        let (near, far, cut, client) = (near.clone(), far.clone(), cut.clone(), client.clone());
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 65536];
+            while let Ok((read, from)) = near.recv_from(&mut buf).await {
+                *client.lock().unwrap() = Some(from);
+                if !cut.load(Ordering::SeqCst) {
+                    let _ = far.send(&buf[..read]).await;
+                }
+            }
+        });
+    }
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 65536];
+        while let Ok(read) = far.recv(&mut buf).await {
+            let to = *client.lock().unwrap();
+            if let Some(to) = to.filter(|_| !cut.load(Ordering::SeqCst)) {
+                let _ = near.send_to(&buf[..read], to).await;
+            }
+        }
+    });
+    address
+}
+
+/// A connection whose tunnel goes silent, its datagrams dropped on the way, fails within
+/// seconds, idle or writing: whatever reads or writes it notices and dials again, rather than
+/// waiting on it for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_whose_tunnel_goes_silent_fails_within_seconds() {
+    let endpoint = std::sync::Arc::new(endpoint().await);
+    let key = Key::generate().unwrap();
+    endpoint.set_peers(vec![Peer {
+        public_key: key.public(),
+        address: DEVICE.into(),
+    }]);
+    echo(std::sync::Arc::clone(&endpoint));
+    let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let path = lossy_path(endpoint.local_addr(), cut.clone()).await;
+    let tunnel = Tunnel::open(TunnelConfig {
+        private_key: key,
+        peer_public_key: endpoint.public_key(),
+        preshared_key: None,
+        endpoint: path.to_string(),
+        addresses: vec![(IpAddr::V4(DEVICE), 32)],
+        persistent_keepalive: herder_wireguard::KEEPALIVE,
+    })
+    .await
+    .unwrap();
+    let mut idle = tunnel
+        .connect(SocketAddr::new(HUB.into(), 7447))
+        .await
+        .unwrap();
+    let mut writing = tunnel
+        .connect(SocketAddr::new(HUB.into(), 7447))
+        .await
+        .unwrap();
+    for stream in [&mut idle, &mut writing] {
+        stream.write_all(b"ping").await.unwrap();
+        let mut pong = [0u8; 4];
+        stream.read_exact(&mut pong).await.unwrap();
+    }
+
+    cut.store(true, std::sync::atomic::Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    let mut buf = [0u8; 16];
+    let read = tokio::time::timeout(Duration::from_secs(30), idle.read(&mut buf))
+        .await
+        .expect("an idle connection in a silent tunnel stayed open");
+    assert!(read.is_err(), "{read:?}");
+    // Writes fill the socket's buffer and then fail, rather than wait for room for good.
+    let chunk = vec![7u8; 64 * 1024];
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while writing.write_all(&chunk).await.is_ok() {}
+    })
+    .await
+    .expect("a write to a silent tunnel waited for good");
+    assert!(
+        started.elapsed() < Duration::from_secs(25),
+        "noticed after {:?}",
+        started.elapsed()
+    );
+}
+
 #[test]
 fn keys_read_and_write_as_wireguard_does() {
     let key: Key = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk="

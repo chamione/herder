@@ -277,11 +277,11 @@ impl Daemon {
         server.sign_in_browsers(Arc::clone(&browsers)).unwrap();
         let profile = tmp.path().join("profile");
         std::fs::create_dir(&profile).unwrap();
-        server
-            .serve_gateway(Arc::new(herder_client_core::wireguard::Tunnels::new(
-                profile.clone(),
-            )))
+        let tunnels = herder_client_core::wireguard::Tunnels::new(profile.clone());
+        tunnels
+            .announce(&HostId::new("host"), addr.port(), &fingerprint)
             .unwrap();
+        server.serve_gateway(Arc::new(tunnels)).unwrap();
         let control = server.control();
         tokio::spawn(server.run_tunneled(
             vec![listener, other_listener],
@@ -4595,11 +4595,20 @@ async fn people_approve_browsers_and_see_and_revoke_their_sessions() {
     assert!(left.is_empty(), "{left:?}");
 }
 
-/// Asks `daemon`, as `device`, for a gateway stream to `target`: `Ok` once it opened one, else
-/// the refusal's status and body.
+/// The key the daemon gave the clients sharing its profile, in its `gateway.json`.
+fn gateway_key(daemon: &Daemon) -> String {
+    let note: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(daemon.profile.join("gateway.json")).unwrap())
+            .unwrap();
+    note["key"].as_str().unwrap().to_owned()
+}
+
+/// Asks `daemon`, as `device` showing `key`, for a gateway stream to `target`: `Ok` once it
+/// opened one, else the refusal's status and body.
 async fn through_gateway(
     daemon: &Daemon,
     device: &DeviceKey,
+    key: Option<&str>,
     target: &str,
 ) -> Result<(), (u16, Option<herder_protocol::RelayError>)> {
     let config = client_config(&daemon.fingerprint, device).unwrap();
@@ -4613,7 +4622,15 @@ async fn through_gateway(
         "wss://herder{}",
         herder_protocol::RelayRoute::Gateway(target.to_owned()).path()
     );
-    match tokio_tungstenite::client_async(url, tls).await {
+    let mut request =
+        tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(url)
+            .unwrap();
+    if let Some(key) = key {
+        request
+            .headers_mut()
+            .insert("authorization", format!("Bearer {key}").parse().unwrap());
+    }
+    match tokio_tungstenite::client_async(request, tls).await {
         Ok(_) => Ok(()),
         Err(tokio_tungstenite::tungstenite::Error::Http(response)) => Err((
             response.status().as_u16(),
@@ -4627,7 +4644,7 @@ async fn through_gateway(
 }
 
 #[tokio::test]
-async fn the_gateway_opens_only_an_owners_way_to_its_own_machines() {
+async fn the_gateway_opens_only_its_profiles_way_to_its_own_machines() {
     use herder_protocol::RelayErrorCode;
 
     let daemon = Daemon::start().await;
@@ -4650,11 +4667,16 @@ async fn the_gateway_opens_only_an_owners_way_to_its_own_machines() {
     )
     .unwrap();
 
-    // The owner reaches its machine through the daemon.
-    assert_eq!(
-        through_gateway(&daemon, &daemon.owner, &saved).await,
-        Ok(())
-    );
+    // A client sharing the profile reaches its machine through the daemon, by the key in it,
+    // signed in here or not: an app signing in to its first machine goes through it too.
+    let key = gateway_key(&daemon);
+    let stranger = DeviceKey::generate().unwrap();
+    for device in [&daemon.owner, &stranger] {
+        assert_eq!(
+            through_gateway(&daemon, device, Some(&key), &saved).await,
+            Ok(())
+        );
+    }
 
     // Not anywhere else, even what answers: the daemon is no proxy.
     for target in [
@@ -4662,7 +4684,7 @@ async fn the_gateway_opens_only_an_owners_way_to_its_own_machines() {
         "example.com:443",
         "wg://elsewhere/10.0.0.1:7447",
     ] {
-        let refused = through_gateway(&daemon, &daemon.owner, target).await;
+        let refused = through_gateway(&daemon, &daemon.owner, Some(&key), target).await;
         let Err((404, Some(error))) = refused else {
             panic!("{target} was not refused: {refused:?}");
         };
@@ -4671,16 +4693,14 @@ async fn the_gateway_opens_only_an_owners_way_to_its_own_machines() {
     // Nor at another port of the machine's host.
     let other_port = saved.replace(':', ":1");
     assert!(
-        through_gateway(&daemon, &daemon.owner, &other_port)
+        through_gateway(&daemon, &daemon.owner, Some(&key), &other_port)
             .await
             .is_err()
     );
 
-    // A member, and a device not signed in here, get nothing.
-    let member = daemon.member("bob");
-    let stranger = DeviceKey::generate().unwrap();
-    for device in [&member, &stranger] {
-        let refused = through_gateway(&daemon, device, &saved).await;
+    // Without the key, or with another, nothing: not even the owner's device.
+    for key in [None, Some("not-the-key")] {
+        let refused = through_gateway(&daemon, &daemon.owner, key, &saved).await;
         let Err((403, Some(error))) = refused else {
             panic!("not refused: {refused:?}");
         };
@@ -4726,18 +4746,20 @@ async fn the_gateway_carries_every_route_through_an_imported_config() {
     )
     .unwrap();
 
+    let key = gateway_key(&daemon);
+    let through = format!("wg://wireguard/{inside}");
     assert_eq!(
-        through_gateway(&daemon, &daemon.owner, &format!("wg://wireguard/{inside}")).await,
+        through_gateway(&daemon, &daemon.owner, Some(&key), &through).await,
         Ok(())
     );
     // Only through a config imported here.
-    let refused = through_gateway(&daemon, &daemon.owner, &format!("wg://other/{inside}")).await;
+    let other = format!("wg://other/{inside}");
+    let refused = through_gateway(&daemon, &daemon.owner, Some(&key), &other).await;
     let Err((404, Some(error))) = refused else {
         panic!("not refused: {refused:?}");
     };
     assert_eq!(error.code, herder_protocol::RelayErrorCode::UnknownHost);
-    // And still only for an owner.
-    let member = daemon.member("bob");
-    let refused = through_gateway(&daemon, &member, &format!("wg://wireguard/{inside}")).await;
+    // And still only by the profile's key.
+    let refused = through_gateway(&daemon, &daemon.owner, None, &through).await;
     assert!(matches!(refused, Err((403, _))), "{refused:?}");
 }

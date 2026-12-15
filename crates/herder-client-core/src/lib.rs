@@ -65,9 +65,10 @@
 //! the profile and herder's WireGuard on the hub among them. The client's TLS to the machine
 //! runs inside, end to end, so the daemon carries ciphertext only. The races, the route kinds
 //! and [`Machine::address`] are as before. The client finds the daemon by the note it writes in
-//! the profile they share, `gateway.json`: which of the client's machines it is, and its port
-//! at loopback. While it does not answer,
-//! the client connects directly, as where none runs (an iPhone, a Mac with only the app), and
+//! the profile they share, `gateway.json`: which machine it is, its port at loopback, its
+//! certificate and a key for the clients sharing the profile, read again before every
+//! connection; the client needs no sign-in to it. While it does not answer, the client
+//! connects directly, as where none runs (an iPhone, a Mac with only the app), and
 //! [`Client::gateway`] says so.
 //!
 //! # Flaky networks
@@ -243,7 +244,7 @@ pub use wireguard::{WireGuardKind, WireGuardTunnel};
 /// The version of this crate's public API, `API.md`. It goes up by one with every change
 /// that can break a client: anything removed, renamed or changed in what is listed there.
 /// Additions keep it.
-pub const CLIENT_API_VERSION: u32 = 33;
+pub const CLIENT_API_VERSION: u32 = 34;
 
 /// An account to add with [`Client::add_account`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -660,9 +661,7 @@ impl Client {
             })
             .collect::<Result<_, _>>()?;
         *machines.lock().unwrap_or_else(PoisonError::into_inner) = started;
-        tunnels
-            .gateway
-            .serve(Arc::downgrade(&machines), Arc::clone(&changed));
+        tunnels.gateway.serve(Arc::clone(&changed));
         let library = Arc::default();
         tokio::spawn(skills::run(
             Arc::clone(&library),
@@ -1781,19 +1780,17 @@ fn shared_order(mut candidates: Vec<Shared>, hub_lists: bool) -> Vec<FleetMachin
             kept.push(candidate);
         }
     }
-    // A hub installed next to a daemon (`herder hub install`) goes by the machine's name, an
-    // older one by that name alone: it is named as a hub, and listed under its machine. The
-    // hub with the pass stays first, as the machines behind it are reached through it.
+    // Every hub is named as one, "<name> · Hub", and a hub installed next to a daemon
+    // (`herder hub install`), which goes by the machine's name, is listed under its machine.
+    // The hub with the pass stays first, as the machines behind it are reached through it.
     let machine_names: Vec<String> = kept
         .iter()
         .filter(|kept| !kept.hub)
         .filter_map(|kept| kept.machine.name.clone())
         .collect();
     for kept in kept.iter_mut().filter(|kept| kept.hub) {
-        if let Some(name) = &mut kept.machine.name
-            && machine_names.contains(name)
-        {
-            *name = hub_name(name);
+        if let Some(name) = &mut kept.machine.name {
+            *name = as_hub(name);
         }
     }
     let mut ordered: Vec<FleetMachine> = Vec::new();
@@ -1828,21 +1825,26 @@ fn shared_order(mut candidates: Vec<Shared>, hub_lists: bool) -> Vec<FleetMachin
     ordered
 }
 
-/// Names a hub that goes by the name of a machine of `machines` as that machine's hub, as an
-/// older hub installed next to its daemon (`herder hub install`) does: two rows of one name
-/// leave a person guessing which is the hub.
+/// Names every hub of `machines` as one, "<name> · Hub", as a hub names itself: whether it
+/// runs next to a machine's daemon and goes by its name, or on a box of its own, or was saved
+/// under an older name, every hub's row reads the same.
 fn name_hubs(machines: &mut [Machine]) {
-    let names: Vec<String> = machines
-        .iter()
-        .filter(|machine| !is_hub(machine))
-        .map(|machine| machine.name.clone())
-        .collect();
     for machine in machines.iter_mut().filter(|machine| is_hub(machine)) {
-        if names.contains(&machine.name) {
-            machine.name = hub_name(&machine.name);
-        }
+        machine.name = as_hub(&machine.name);
     }
 }
+
+/// `name`, a hub's, as it reads: "<name> · Hub", once.
+fn as_hub(name: &str) -> String {
+    if name.ends_with(HUB_SUFFIX) {
+        name.to_owned()
+    } else {
+        hub_name(name)
+    }
+}
+
+/// What a hub's name ends with.
+const HUB_SUFFIX: &str = " · Hub";
 
 /// Whether `machine` is a hub, as far as this device knows.
 fn is_hub(machine: &Machine) -> bool {
@@ -1852,7 +1854,7 @@ fn is_hub(machine: &Machine) -> bool {
 /// The name a hub on the machine `machine` goes by, as the hub names itself
 /// (`herder_daemon::hub::hub_name`).
 fn hub_name(machine: &str) -> String {
-    format!("{machine} · Hub")
+    format!("{machine}{HUB_SUFFIX}")
 }
 
 /// Time a connected machine gets to list its people for [`Client::share`].
@@ -2508,7 +2510,7 @@ mod tests {
             ],
             true,
         );
-        assert_eq!(names(&order), ["hub", "draugelis", "recent", "old"]);
+        assert_eq!(names(&order), ["hub · Hub", "draugelis", "recent", "old"]);
     }
 
     /// A hub installed next to a daemon is named as a hub, an older one by its machine's name
@@ -2533,7 +2535,7 @@ mod tests {
         assert_eq!(
             names(&order),
             [
-                "home",
+                "home · Hub",
                 "devbox",
                 "devbox · Hub",
                 "draugelis",
@@ -2542,10 +2544,10 @@ mod tests {
         );
     }
 
-    /// A hub by the name of a machine, as an older one installed next to its daemon, is
-    /// named as that machine's hub; a hub of a name of its own keeps it.
+    /// Every hub reads the same: one by the name of a machine, as an older one installed next
+    /// to its daemon, one on a box of its own, and one that names itself a hub already.
     #[test]
-    fn a_hub_by_its_machines_name_is_named_as_a_hub() {
+    fn every_hub_is_named_as_a_hub() {
         let hub = |id: &str, name: &str| {
             let mut hub = crate::catalog::tests::machine(id, name, &[], &[]);
             hub.hosts = vec![FleetHost {
@@ -2564,10 +2566,19 @@ mod tests {
             crate::catalog::tests::machine("draugelis", "draugelis", &[], &[]),
             hub("draugelis-hub", "draugelis"),
             hub("vault", "herder-vault-0"),
+            hub("studio", "studio · Hub"),
         ];
         name_hubs(&mut machines);
         let names: Vec<&str> = machines.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, ["draugelis", "draugelis · Hub", "herder-vault-0"]);
+        assert_eq!(
+            names,
+            [
+                "draugelis",
+                "draugelis · Hub",
+                "herder-vault-0 · Hub",
+                "studio · Hub"
+            ]
+        );
     }
 
     /// Without a hub listing hosts, nothing is left out for being unlisted.

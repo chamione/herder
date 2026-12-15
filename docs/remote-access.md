@@ -403,7 +403,8 @@ app/TUI ──TLS(This Mac's cert, device cert) + WS GET /gateway/<address>─�
 - **One set of connections.** Each socket a client's race would open (a machine's address,
   its own-VPN route, `wg://hub/…`, the TCP under a tunnel URL or the Cloudflare relay, the hub
   under a `hub://` route) it asks the daemon for instead: a connection to the daemon over
-  loopback, as an owner, whose upgrade asks for `/gateway/<address>`
+  loopback, with the key the daemon gave the profile, whose upgrade asks for
+  `/gateway/<address>`
   (`RelayRoute::Gateway`, the hub relay's stream shape, docs/hub-relay.md). The daemon dials
   the address by its own routes: a socket for `host:port`; the WireGuard config imported on
   the machine for `wg://<tunnel>/<host:port>`; its own enrollment in herder's WireGuard on the
@@ -422,12 +423,15 @@ app/TUI ──TLS(This Mac's cert, device cert) + WS GET /gateway/<address>─�
   by both: two tunnels under one key would steal the server's session from each other. So
   the daemon carries every route through an imported config, to a machine not saved yet too
   (the hub the app signs in to at setup), never only those to saved machines.
-- **Finding the daemon.** At start the daemon writes `gateway.json` into the profile it
-  shares with the apps: its host id and the port it listens on. client-core reads it before
-  each connection; when that host is one of the client's machines, it reaches the daemon at
-  `127.0.0.1:<port>`, pinned to that machine's certificate. Nothing is probed. A daemon that
-  refuses to be a gateway (a herder from before, a daemon this device is no owner of) is not
-  used until the note changes. iOS never looks. The daemon's own connection is never through
+- **Finding the daemon.** At start the daemon writes `gateway.json` (0600) into the profile
+  it shares with the apps: its host id, the port it listens on, its certificate's fingerprint
+  and a new random key. client-core reads it again before every connection, so a daemon that
+  started after the app, or restarted, is used from the next connection on, and reaches the
+  daemon at `127.0.0.1:<port>`, pinned to that certificate, sending the key as `Authorization:
+  Bearer`. The client need not be signed in to its own daemon: a new Mac's app signs in to its
+  hub before anything else, and goes through the daemon then too (#1122). Nothing is probed.
+  A daemon that refuses to be a gateway (a herder from before, a key gone stale) is not used
+  until the note changes. iOS never looks. The daemon's own connection is never through
   itself.
 - **Fallback.** A daemon that was found and stops answering (its service stopped, updating,
   crashed) leaves the app connecting directly, with the same routes and its own copy of the
@@ -490,7 +494,7 @@ connection is needed; never a move mid-use.
 | No clash with other VPNs | herder's WireGuard is userspace and herder-only: no system profile, routes or DNS. |
 | Provider login tokens | Untouched by every route. The Cloudflare API token is a hub secret, used by the hub only. |
 | Terminals owner-only | Untouched: roles come from each machine's own auth. |
-| The local gateway forwards ciphertext and grants nothing (#1107) | The daemon opens a gateway stream only for a device paired with it as an owner, connected from loopback; any other (a member, an unpaired or unauthenticated device, a host or the hub) is refused `403`. It is no proxy: it opens only an address of a machine saved in the machine's profile (a route as saved, or the socket under its tunnel or relay URL, so on that machine's herder port) or of the hub it is linked to, and any route through a WireGuard config imported in the profile (`wg://<tunnel>/<ip:port>`, the hub or a machine being signed in to included: the owner holds that config anyway, and a client that opened its own tunnel with it would take the server's one peer under that key from the daemon's tunnel and back, cutting both); anything else is refused `404 unknown_host`, and the client dials that itself (a machine it is signing in to, until saved). Every refusal is logged with the peer and target. It dials only what the client could dial itself with the machine's config: it holds no key of the inner TLS, which pins the far machine's certificate and presents the client's own device key, so the far machine authenticates and authorizes the device exactly as on a direct connection. A stream is cut when the device is revoked on the daemon. The imported WireGuard private key stays on the device, read by the daemon running as the same user from the same 0600 file. |
+| The local gateway forwards ciphertext and grants nothing (#1107) | The daemon opens a gateway stream only for a client connected from loopback that shows the key it wrote into the profile's `gateway.json` (0600, new at every start); any other is refused `403`. Whoever can read that file can read the profile's WireGuard private keys and device keys beside it, so the key grants nothing they do not hold: a member's or another OS user's app cannot read it. It is no proxy: it opens only an address of a machine saved in the machine's profile (a route as saved, or the socket under its tunnel or relay URL, so on that machine's herder port) or of the hub it is linked to, and any route through a WireGuard config imported in the profile (`wg://<tunnel>/<ip:port>`, the hub or a machine being signed in to included: the owner holds that config anyway, and a client that opened its own tunnel with it would take the server's one peer under that key from the daemon's tunnel and back, cutting both); anything else is refused `404 unknown_host`, and the client dials that itself (a machine it is signing in to, until saved). Every refusal is logged with the peer and target. It dials only what the client could dial itself with the machine's config: it holds no key of the inner TLS, which pins the far machine's certificate and presents the client's own device key, so the far machine authenticates and authorizes the device exactly as on a direct connection. A stream ends as soon as either side ends, and a far socket gone silent is noticed by TCP keepalive or, inside a WireGuard tunnel, within 15 s. The imported WireGuard private key stays on the device, read by the daemon running as the same user from the same 0600 file. |
 
 ## Failure modes
 
@@ -504,10 +508,11 @@ connection is needed; never a move mid-use.
 | Cloudflare API token wrong or lacking scope | `RemoteAccess::relay`/`tunnel` state `failed` with Cloudflare's message. |
 | The Worker is down, or the token expired while away | The `relay+wss://` route fails with the Worker's status (401 names an expired token); it renews on the next connection to the hub. |
 | A route drops mid-use | The supervisor's grace and race, as for any drop; one connection, no duplicate. |
+| A WireGuard tunnel goes silent (the server gave the key's peer to another device, its path is gone) | Every connection inside it hears nothing, neither data, acknowledgement nor an answer to a probe every 5 s, and is reset within 15 s (herder-wireguard). A host's replication to its hub, which pings every 5 s, also gives up after 15 s of silence whatever it waits on, logs "replication paused", and dials again. |
 | The daemon on the device stops (service stopped, update, crash) | Every connection it carried ends; the supervisors race again, now directly, through the app's own sockets and the same imported config. Remote access says "This Mac's herder isn't answering". The next connection after it is back goes through it again. |
 | The daemon on the device is older, a hub, or not owned by this device | It refuses `/gateway/` (404, 403); the client connects directly, as without one. |
 | The daemon is not linked to the hub whose `wg://hub/` route a machine has | That route is refused `unreachable` ("this machine is linked to no hub"); the other routes answer. Link the machine to the hub. |
-| The daemon's service sees another config dir than the app (`XDG_CONFIG_HOME` set only in a shell) | The app finds no `gateway.json` and connects directly; the daemon does not find the imported config, and its `wg://` routes fail. Set `profile_dir` in `daemon.toml`. |
+| The daemon's service sees another config dir than the app (`XDG_CONFIG_HOME` set only in a shell) | The app finds no `gateway.json` and connects directly (on a Mac, `~/Library/Logs/herder/app.log` says each route it tried and never "found this device's herder"); the daemon does not find the imported config, and its `wg://` routes fail. Set `profile_dir` in `daemon.toml`. |
 | herder's daemon is uninstalled, its `gateway.json` left behind | The app says the daemon isn't answering and connects directly; delete the file. |
 
 ## Contract

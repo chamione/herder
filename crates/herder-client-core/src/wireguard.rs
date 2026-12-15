@@ -290,6 +290,13 @@ pub struct Tunnels {
     up: Mutex<HashMap<String, Up>>,
     /// The daemon on this device, for a client's.
     pub(crate) gateway: crate::gateway::Gateway,
+    /// The digest of the key a daemon's clients show to go through it, once it announced it.
+    admitted: Mutex<Option<[u8; 32]>>,
+}
+
+/// The SHA-256 of `key`.
+fn digest(key: &str) -> [u8; 32] {
+    <sha2::Sha256 as sha2::Digest>::digest(key.as_bytes()).into()
 }
 
 struct Up {
@@ -308,24 +315,50 @@ impl Tunnels {
         Self {
             up: Mutex::new(HashMap::new()),
             gateway: crate::gateway::Gateway::new(&config_dir),
+            admitted: Mutex::new(None),
             config_dir,
         }
     }
 
     /// Tells the clients sharing the profile that the daemon of `host_id` runs on this device,
-    /// listening on `port` at loopback, so that they connect through it.
-    pub fn announce(&self, host_id: &herder_protocol::HostId, port: u16) -> anyhow::Result<()> {
+    /// listening on `port` at loopback with the certificate of `fingerprint`, so that they
+    /// connect through it, with a new key that [`Tunnels::admits`] then takes.
+    pub fn announce(
+        &self,
+        host_id: &herder_protocol::HostId,
+        port: u16,
+        fingerprint: &str,
+    ) -> anyhow::Result<()> {
+        let mut key = [0u8; 32];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut key)
+            .map_err(|_| anyhow!("no randomness for the gateway's key"))?;
+        let key = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, key);
         let note = crate::gateway::Announced {
             host_id: host_id.clone(),
             port,
+            fingerprint: fingerprint.to_owned(),
+            key: key.clone(),
         };
-        std::fs::create_dir_all(&self.config_dir)?;
-        let path = self.config_dir.join(crate::gateway::ANNOUNCED);
-        let written = path.with_extension("json.tmp");
-        std::fs::write(&written, serde_json::to_vec(&note)?)?;
-        std::fs::rename(&written, &path)
-            .with_context(|| format!("cannot write {}", path.display()))?;
-        Ok(())
+        *self.admitted.lock().unwrap_or_else(PoisonError::into_inner) = Some(digest(&key));
+        crate::profile::write_private(
+            &self.config_dir,
+            crate::gateway::ANNOUNCED,
+            &serde_json::to_vec(&note)?,
+        )
+        .map_err(|err| anyhow!("cannot write {}: {err}", crate::gateway::ANNOUNCED))
+    }
+
+    /// Whether `authorization`, a client's `Authorization` header, holds the key the last
+    /// [`Tunnels::announce`] gave the clients sharing the profile.
+    pub fn admits(&self, authorization: Option<&str>) -> bool {
+        let Some(key) = authorization.and_then(|value| value.strip_prefix("Bearer ")) else {
+            return false;
+        };
+        // Digests compared, so the comparison's time tells nothing of the key.
+        self.admitted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|admitted| admitted == digest(key))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Up>> {

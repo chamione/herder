@@ -278,3 +278,75 @@ async fn the_daemon_on_the_device_carries_every_connection_through_the_vpn_impor
     drop(client);
     hub.stop().await;
 }
+
+/// A new Mac: its daemon runs and the user imported their WireGuard config, but the app has
+/// signed in to nothing yet, its daemon included. Signing in to the hub, reachable only inside
+/// the tunnel, goes through the daemon all the same: an app that opened the tunnel itself,
+/// under the same key, would take the server's one peer from the daemon's tunnel, cutting both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_signing_in_to_its_first_machine_goes_through_the_daemon_on_its_device() {
+    let tmp = tempfile::tempdir().unwrap();
+    let profile = tmp.path().join("profile");
+    let hub = Daemon::start(&tmp.path().join("hub"), true, &tmp.path().join("none")).await;
+    let local = Daemon::start(&tmp.path().join("local"), false, &profile).await;
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    while !profile.join("gateway.json").exists() {
+        assert!(tokio::time::Instant::now() < deadline, "no gateway.json");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let note: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(profile.join("gateway.json")).unwrap()).unwrap();
+    let local_id = HostId::new(note["host_id"].as_str().unwrap());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(profile.join("gateway.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "the gateway's key is the user's alone");
+    }
+
+    let client = Client::open(profile.to_str().unwrap().to_owned(), "herder-test".into()).unwrap();
+    let (code, addresses, fingerprint) = hub.claim_code().await;
+    let hub_addr: SocketAddr = addresses[0].parse().unwrap();
+    let device = Key::generate().unwrap();
+    let endpoint = server(&device, hub_addr).await;
+    let config = format!(
+        "[Interface]\nPrivateKey = {}\nAddress = {DEVICE}/32\n\n\
+         [Peer]\nPublicKey = {}\nAllowedIPs = 10.77.0.0/24\nEndpoint = {}\n",
+        device.to_base64(),
+        endpoint.public_key().to_base64(),
+        endpoint.local_addr()
+    );
+    client.import_wireguard("Home".into(), config).unwrap();
+    let home = SocketAddr::new(HOME.into(), 7447).to_string();
+
+    // Only its home address, inside the tunnel, as a hub away from home is.
+    let (_, on_hub) = Join::claim(code)
+        .join(&client, vec![home], &fingerprint, "alice")
+        .await;
+    assert_eq!(
+        client.gateway(),
+        GatewayState::Through {
+            host_id: local_id.clone()
+        }
+    );
+    let hub_id = on_hub.host_id.clone();
+    machine_when(&client, |m| {
+        m.host_id == hub_id
+            && m.connection == ConnectionState::Connected
+            && m.address
+                .as_deref()
+                .is_some_and(|address| address.starts_with("wg://home/"))
+    })
+    .await;
+    assert!(
+        !client.machines().iter().any(|m| m.host_id == local_id),
+        "the app signed in to its own daemon"
+    );
+
+    drop(client);
+    local.stop().await;
+    hub.stop().await;
+}

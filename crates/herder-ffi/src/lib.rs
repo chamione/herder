@@ -183,10 +183,50 @@ pub fn set_diagnostics(diagnostics: Option<client_core::Diagnostics>) {
     static SUBSCRIBER: std::sync::Once = std::sync::Once::new();
     SUBSCRIBER.call_once(|| {
         use tracing_subscriber::layer::SubscriberExt;
-        let subscriber = tracing_subscriber::registry().with(herder_telemetry::layer());
+        let subscriber = tracing_subscriber::registry()
+            .with(herder_telemetry::layer())
+            .with(app_log());
         let _ = tracing::subscriber::set_global_default(subscriber);
     });
     client_core::set_diagnostics(diagnostics);
+}
+
+/// The app's own log on a Mac, `~/Library/Logs/herder/app.log` beside the daemon's, for the
+/// owner to `tail`: how each connection went, route by route, and whether it went through
+/// this Mac's herder. Whatever the diagnostics switch says, it stays on the Mac. A log grown
+/// over 10 MB starts afresh at launch, the one before kept as `app.log.1`.
+#[cfg(target_os = "macos")]
+fn app_log<S>() -> Option<impl tracing_subscriber::Layer<S> + Send + Sync>
+where
+    S: tracing::Subscriber + for<'span> tracing_subscriber::registry::LookupSpan<'span>,
+{
+    use tracing_subscriber::Layer as _;
+    const MAX: u64 = 10 * 1024 * 1024;
+    let dir = std::path::PathBuf::from(std::env::var_os("HOME")?).join("Library/Logs/herder");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("app.log");
+    if std::fs::metadata(&path).is_ok_and(|log| log.len() > MAX) {
+        let _ = std::fs::rename(&path, dir.join("app.log.1"));
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok()?;
+    Some(
+        tracing_subscriber::fmt::layer()
+            .with_writer(std::sync::Mutex::new(file))
+            .with_ansi(false)
+            .with_filter(tracing_subscriber::EnvFilter::new(
+                "warn,herder_client_core=info,herder_ffi=info,herder_wireguard=info",
+            )),
+    )
+}
+
+/// Elsewhere the app keeps no log file of its own.
+#[cfg(not(target_os = "macos"))]
+fn app_log() -> Option<tracing_subscriber::layer::Identity> {
+    None
 }
 
 /// Most turns a host may be set to run at once, `herder_protocol::MAX_TURNS_LIMIT`.

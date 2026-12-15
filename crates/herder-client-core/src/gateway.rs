@@ -10,18 +10,22 @@
 //! daemon carries ciphertext only and grants nothing.
 //!
 //! The client finds the daemon by the note it leaves in the profile they share
-//! ([`ANNOUNCED`], written by [`crate::wireguard::Tunnels::announce`]): which of the client's
-//! machines it is and the port it listens on at loopback. A daemon that does not take the
-//! client as a gateway (one from before, or one the device is no owner of) is not used. One
-//! that does not answer, as when its service is stopped, leaves the client connecting
-//! directly, as it does where no daemon runs, and saying so ([`GatewayState::Down`]) until it
-//! answers again. iOS runs no daemon, so it never looks.
+//! ([`ANNOUNCED`], written by [`crate::wireguard::Tunnels::announce`]): which machine it is,
+//! the port it listens on at loopback, its certificate, and a key for the clients that share
+//! the profile. The note is read again before every connection, so a daemon that started
+//! after the client, or started again, is used from the next one on. The client need not be
+//! signed in to the daemon: an app signing in to its first machine, its hub, goes through it
+//! too, and never opens a WireGuard tunnel of its own beside the daemon's. A daemon that does
+//! not take the client as a gateway (one from before, or a key gone stale) is not used until
+//! its note changes. One that does not answer, as when its service is stopped, leaves the
+//! client connecting directly, as it does where no daemon runs, and saying so
+//! ([`GatewayState::Down`]) until it answers again. iOS runs no daemon, so it never looks.
 
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -38,7 +42,6 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use crate::address;
 use crate::auth::{DeviceKey, client_config};
-use crate::supervisor::Supervisor;
 use crate::tunnel::{self, Frames, Io};
 
 /// How long the daemon on this device gets to take a connection: it is on loopback.
@@ -47,13 +50,18 @@ const LOCAL_TIMEOUT: Duration = Duration::from_secs(2);
 /// The file in the profile where the daemon on the device says which machine it is.
 pub(crate) const ANNOUNCED: &str = "gateway.json";
 
-/// What the daemon on the device says in [`ANNOUNCED`].
+/// What the daemon on the device says in [`ANNOUNCED`], private to the user (0600).
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Announced {
     /// The machine the daemon is.
     pub(crate) host_id: HostId,
     /// The port it listens on at loopback.
     pub(crate) port: u16,
+    /// Its certificate's fingerprint, which the client pins.
+    pub(crate) fingerprint: String,
+    /// What a client sharing the profile shows to be let through: who can read the profile
+    /// holds its WireGuard and device keys anyway. New at every start of the daemon.
+    pub(crate) key: String,
 }
 
 /// How this client's connections to other machines leave the device.
@@ -82,8 +90,9 @@ pub enum GatewayState {
 pub(crate) struct Gateway {
     /// Where the daemon on this device says which machine it is.
     announced: PathBuf,
-    /// The client's machines, among which the daemon on this device is.
-    machines: OnceLock<Weak<Mutex<Vec<Arc<Supervisor>>>>>,
+    /// The key the client's TLS to the daemon presents: the daemon lets the client through
+    /// by the note's key, not by a device it knows, so it is any.
+    device: OnceLock<Result<DeviceKey, String>>,
     /// Told when the state changes, for the apps to show it.
     changed: OnceLock<Arc<watch::Sender<u64>>>,
     state: Mutex<State>,
@@ -99,26 +108,23 @@ struct State {
     found: Option<Local>,
     /// Why it last did not answer, while it has not since.
     down: Option<String>,
-    /// What a daemon that takes this client as no gateway announced: not tried again until it
+    /// What a daemon that refused this client as a gateway announced: not tried again until it
     /// announces something else.
     not_a_gateway: Option<Announced>,
 }
 
-/// A daemon on this device: one of the client's machines, at a loopback address.
+/// A daemon on this device, at a loopback address.
 #[derive(Clone, PartialEq, Eq)]
 struct Local {
     announced: Announced,
-    host_id: HostId,
     address: String,
-    fingerprint: String,
-    device_key: String,
 }
 
 /// Why a stream through a daemon on this device was not opened.
 enum Failure {
     /// The daemon did not answer: the client connects directly meanwhile.
     Down(anyhow::Error),
-    /// The daemon takes no client as a gateway, or not this one.
+    /// The daemon takes no client as a gateway, or not with this key.
     NotAGateway,
     /// The daemon could not reach the address: the route failed.
     Refused(anyhow::Error),
@@ -132,20 +138,15 @@ impl Gateway {
     pub(crate) fn new(profile: &std::path::Path) -> Self {
         Self {
             announced: profile.join(ANNOUNCED),
-            machines: OnceLock::new(),
+            device: OnceLock::new(),
             changed: OnceLock::new(),
             state: Mutex::default(),
             carried: Carried::default(),
         }
     }
 
-    /// Looks for the daemon on this device among `machines`, telling `changed` what it finds.
-    pub(crate) fn serve(
-        &self,
-        machines: Weak<Mutex<Vec<Arc<Supervisor>>>>,
-        changed: Arc<watch::Sender<u64>>,
-    ) {
-        let _ = self.machines.set(machines);
+    /// Tells `changed` what it finds of the daemon on this device.
+    pub(crate) fn serve(&self, changed: Arc<watch::Sender<u64>>) {
         let _ = self.changed.set(changed);
     }
 
@@ -160,10 +161,10 @@ impl Gateway {
         match (&state.found, &state.down) {
             (None, _) => GatewayState::Direct,
             (Some(local), None) => GatewayState::Through {
-                host_id: local.host_id.clone(),
+                host_id: local.announced.host_id.clone(),
             },
             (Some(local), Some(error)) => GatewayState::Down {
-                host_id: local.host_id.clone(),
+                host_id: local.announced.host_id.clone(),
                 error: error.clone(),
             },
         }
@@ -191,10 +192,20 @@ impl Gateway {
         }
         let local = self.found()?;
         // The daemon itself is reached at its own addresses.
-        if Some(&local.host_id) == machine {
+        if Some(&local.announced.host_id) == machine {
             return None;
         }
-        match stream(&local, target).await {
+        let device = match self
+            .device
+            .get_or_init(|| DeviceKey::generate().map_err(|err| format!("{err:#}")))
+        {
+            Ok(device) => device,
+            Err(err) => {
+                tracing::warn!("cannot make a key to reach this device's herder: {err}");
+                return None;
+            }
+        };
+        match stream(&local, device, target).await {
             Ok(stream) => {
                 self.answered();
                 Some(Ok(self.carry(stream, target)))
@@ -209,8 +220,9 @@ impl Gateway {
             }
             Err(Failure::NotAGateway) => {
                 tracing::info!(
-                    host = %local.host_id,
-                    "this device's herder takes this client as no gateway; connecting directly"
+                    host = %local.announced.host_id,
+                    "this device's herder refused this client as a gateway; connecting \
+                     directly until it starts again"
                 );
                 let mut state = self.lock();
                 state.not_a_gateway = Some(local.announced);
@@ -228,7 +240,7 @@ impl Gateway {
                 drop(state);
                 if changed {
                     tracing::info!(
-                        host = %local.host_id,
+                        host = %local.announced.host_id,
                         "this device's herder does not answer; connecting directly: {err:#}"
                     );
                     self.tell();
@@ -272,28 +284,16 @@ impl Gateway {
         })
     }
 
-    /// The daemon on this device, as its note in the profile says, if it is one of the client's
-    /// machines and has not refused this client as a gateway.
+    /// The daemon on this device, as its note in the profile says, read afresh, unless it
+    /// refused this client as a gateway since it wrote the note.
     fn found(&self) -> Option<Local> {
-        let announced = std::fs::read(&self.announced)
+        let local = std::fs::read(&self.announced)
             .ok()
-            .and_then(|note| serde_json::from_slice::<Announced>(&note).ok());
-        let local = announced.and_then(|announced| {
-            let machines = self.machines.get().and_then(Weak::upgrade)?;
-            // Every update leaves the list whole, so a poisoned list is consistent.
-            let machines = machines.lock().unwrap_or_else(PoisonError::into_inner);
-            let machine = machines
-                .iter()
-                .map(|machine| machine.saved())
-                .find(|machine| machine.host_id == announced.host_id)?;
-            Some(Local {
+            .and_then(|note| serde_json::from_slice::<Announced>(&note).ok())
+            .map(|announced| Local {
                 address: format!("127.0.0.1:{}", announced.port),
                 announced,
-                host_id: machine.host_id,
-                fingerprint: machine.fingerprint,
-                device_key: machine.device_key,
-            })
-        });
+            });
         let mut state = self.lock();
         let local = local.filter(|local| state.not_a_gateway.as_ref() != Some(&local.announced));
         if state.found == local {
@@ -303,17 +303,23 @@ impl Gateway {
         state.down = None;
         drop(state);
         if let Some(local) = &local {
-            tracing::info!(host = %local.host_id, address = local.address, "found this device's herder");
+            tracing::info!(
+                host = %local.announced.host_id,
+                address = local.address,
+                "found this device's herder: connecting through it"
+            );
         }
         self.tell();
         local
     }
 }
 
-/// The TLS to `local`, pinned to its certificate.
-async fn secure(local: &Local) -> anyhow::Result<TlsStream<TcpStream>> {
-    let device = DeviceKey::from_pem(&local.device_key)?;
-    let connector = TlsConnector::from(Arc::new(client_config(&local.fingerprint, &device)?));
+/// The TLS to `local`, pinned to its certificate, presenting `device`.
+async fn secure(local: &Local, device: &DeviceKey) -> anyhow::Result<TlsStream<TcpStream>> {
+    let connector = TlsConnector::from(Arc::new(client_config(
+        &local.announced.fingerprint,
+        device,
+    )?));
     let reaching = async {
         let tcp = TcpStream::connect(&local.address)
             .await
@@ -329,17 +335,23 @@ async fn secure(local: &Local) -> anyhow::Result<TlsStream<TcpStream>> {
 }
 
 /// A stream to `target` through `local`, once the daemon reached it.
-async fn stream(local: &Local, target: &str) -> Result<Box<dyn Io>, Failure> {
-    let tls = secure(local).await.map_err(|err| {
+async fn stream(local: &Local, device: &DeviceKey, target: &str) -> Result<Box<dyn Io>, Failure> {
+    let tls = secure(local, device).await.map_err(|err| {
         Failure::Down(err.context(format!("this device's herder at {}", local.address)))
     })?;
     let url = format!(
         "wss://herder{}",
         RelayRoute::Gateway(target.to_owned()).path()
     );
-    let request = url
+    let mut request = url
         .into_client_request()
         .map_err(|err| Failure::Refused(err.into()))?;
+    let key = format!("Bearer {}", local.announced.key).parse().map_err(
+        |err: tungstenite::http::header::InvalidHeaderValue| Failure::Refused(err.into()),
+    )?;
+    request
+        .headers_mut()
+        .insert(tungstenite::http::header::AUTHORIZATION, key);
     match tokio_tungstenite::client_async_with_config(request, tls, Some(tunnel::config())).await {
         Ok((ws, _)) => Ok(Box::new(Frames::new(ws))),
         Err(tungstenite::Error::Http(response)) => {

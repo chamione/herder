@@ -113,7 +113,7 @@ pub(super) async fn run<B: Backend>(
     match opened {
         Opened::Client(ws) => serve(ws, device, None, pass, peer, shared, cancel).await,
         Opened::Gateway(upgrade, target) => {
-            super::gateway::serve(upgrade, target, device, pass, peer, shared, cancel).await;
+            super::gateway::serve(upgrade, target, pass, peer, shared, cancel).await;
         }
     }
 }

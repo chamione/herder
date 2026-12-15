@@ -62,10 +62,14 @@ const BACKOFF_BASE: Duration = Duration::from_secs(1);
 pub const BACKOFF_CAP: Duration = Duration::from_secs(60);
 
 /// How often an idle connection is pinged.
-const KEEPALIVE: Duration = Duration::from_secs(20);
+const KEEPALIVE: Duration = Duration::from_secs(5);
 
-/// Silence after which the hub is taken for gone and the connection dropped.
-const SILENCE: Duration = Duration::from_secs(60);
+/// How often sessions other hosts took over are checked for again, until that is settled.
+const RELEASE_RETRY: Duration = Duration::from_secs(20);
+
+/// Silence after which the hub is taken for gone and the connection dropped, whatever the
+/// replicator waits on then: a write into a tunnel that went silent waits for good.
+const SILENCE: Duration = Duration::from_secs(15);
 
 /// Events of one session sent but not yet acknowledged, at most.
 const WINDOW: Seq = 4 * MAX_BATCH_EVENTS as Seq;
@@ -249,57 +253,70 @@ impl Replicator {
             editing.send_editors(&mut ws).await?;
         }
         let mut keepalive = tokio::time::interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
+        let mut retry = tokio::time::interval_at(Instant::now() + RELEASE_RETRY, RELEASE_RETRY);
         let mut heard = Instant::now();
         loop {
-            if self.hub.backup {
-                self.pump(&mut ws, &mut link).await?;
-            }
-            tokio::select! {
-                () = self.changed.notified() => {}
-                Some(ask) = asks.recv() => send(&mut ws, link.ask(ask)).await?,
-                Some(upload) = uploads.recv() => send(&mut ws, link.upload(upload)).await?,
-                () = Editing::changed(&mut editing) => {
-                    if let Some(editing) = &mut editing {
-                        editing.send_statuses(&mut ws).await?;
-                    }
+            // Every turn on the connection ends by the time the hub has been silent for
+            // `SILENCE`, so a link that died without a word, a write waiting on it included, is
+            // noticed and dialled again.
+            let deadline = heard + SILENCE;
+            let mut release = false;
+            let turn = async {
+                if self.hub.backup {
+                    self.pump(&mut ws, &mut link).await?;
                 }
-                _ = keepalive.tick() => {
-                    if heard.elapsed() > SILENCE {
-                        bail!("the hub stopped answering");
+                tokio::select! {
+                    () = self.changed.notified() => {}
+                    Some(ask) = asks.recv() => send(&mut ws, link.ask(ask)).await?,
+                    Some(upload) = uploads.recv() => send(&mut ws, link.upload(upload)).await?,
+                    () = Editing::changed(&mut editing) => {
+                        if let Some(editing) = &mut editing {
+                            editing.send_statuses(&mut ws).await?;
+                        }
                     }
-                    if let Some(editing) = &mut editing {
-                        editing.send_editors(&mut ws).await?;
+                    _ = keepalive.tick() => {
+                        if let Some(editing) = &mut editing {
+                            editing.send_editors(&mut ws).await?;
+                        }
+                        ws.send(Message::Ping(Default::default())).await?;
                     }
-                    ws.send(Message::Ping(Default::default())).await?;
-                    if !released {
-                        released = self.release_recovered(refused).await;
-                    }
-                }
-                frame = ws.next() => {
-                    heard = Instant::now();
-                    match frame.context("the hub closed the connection")?? {
-                        Message::Text(text) => match serde_json::from_str(&text)? {
-                            HubMessage::ProviderLogins { logins } => {
-                                self.secrets.set_provider_logins(logins);
-                            }
-                            HubMessage::RelayOpen { stream_id, device_id } => {
-                                self.open_relay(connector, stream_id, device_id);
-                            }
-                            HubMessage::RelayGrant { grant } => {
-                                grants.send_replace(grant);
-                            }
-                            HubMessage::EditArtifact(edit) => {
-                                if let Some(editing) = &mut editing {
-                                    editing.sent.remove(&edit.edit_id);
-                                    self.sessions.take_artifact_edit(edit);
+                    _ = retry.tick(), if !released => release = true,
+                    frame = ws.next() => {
+                        heard = Instant::now();
+                        match frame.context("the hub closed the connection")?? {
+                            Message::Text(text) => match serde_json::from_str(&text)? {
+                                HubMessage::ProviderLogins { logins } => {
+                                    self.secrets.set_provider_logins(logins);
                                 }
-                            }
-                            message => link.receive(message)?,
-                        },
-                        Message::Close(_) => bail!("the hub closed the connection"),
-                        _ => {}
+                                HubMessage::RelayOpen { stream_id, device_id } => {
+                                    self.open_relay(connector, stream_id, device_id);
+                                }
+                                HubMessage::RelayGrant { grant } => {
+                                    grants.send_replace(grant);
+                                }
+                                HubMessage::EditArtifact(edit) => {
+                                    if let Some(editing) = &mut editing {
+                                        editing.sent.remove(&edit.edit_id);
+                                        self.sessions.take_artifact_edit(edit);
+                                    }
+                                }
+                                message => link.receive(message)?,
+                            },
+                            Message::Close(_) => bail!("the hub closed the connection"),
+                            _ => {}
+                        }
                     }
                 }
+                anyhow::Ok(())
+            };
+            tokio::time::timeout_at(deadline, turn)
+                .await
+                .map_err(|_| anyhow!("the hub stopped answering for {SILENCE:?}"))??;
+            // On a connection of its own, with a timeout of its own: what the hub sent
+            // meanwhile waits to be read.
+            if release {
+                released = self.release_recovered(refused).await;
+                heard = Instant::now();
             }
         }
     }

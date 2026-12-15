@@ -110,7 +110,7 @@ struct Directory: Equatable {
         }
         let owned = columns.filter { person.roles[$0.id] == .owner }
         let member = hosts.filter { person.roles[$0.id] == .member }
-        // A hub named after its machine says so already ("draugelis’s hub").
+        // A hub named after its machine says so already ("draugelis · Hub").
         let named = owned.filter { hub in !hub.hub || !owned.contains { !$0.hub && hub.name.hasPrefix($0.name) } }
         if owned.isEmpty && member.isEmpty { return "No machines yet" }
         if owned.isEmpty { return "Member on \(Self.list(member.map(\.name)))" }
@@ -241,8 +241,8 @@ extension Directory {
         let mac = Column(id: "mac", name: "this Mac")
         let trash = Column(id: "trash", name: "trash-can-01")
         let draugelis = Column(id: "draugelis", name: "draugelis")
-        let hub = Column(id: "hub-0", name: "herder-hub-0", hub: true)
-        let draugelisHub = Column(id: "draugelis-hub", name: "draugelis’s hub", hub: true)
+        let hub = Column(id: "hub-0", name: "herder-hub-0 · Hub", hub: true)
+        let draugelisHub = Column(id: "draugelis-hub", name: "draugelis · Hub", hub: true)
         let columns = [mac, trash, draugelis, hub, draugelisHub]
         return Directory(
             columns: columns,

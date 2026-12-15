@@ -823,7 +823,8 @@ fn facts(machine: &Machine) -> String {
         .filter(|head| head.status == SessionStatus::Running)
         .count();
     let mut facts = Vec::new();
-    if !machine.hosts.is_empty() {
+    // Every hub says so, the same way, whether it lists machines yet or not.
+    if crate::hub::is_hub(machine) {
         facts.push("Hub".to_owned());
     }
     if let Some(role) = machine.role {

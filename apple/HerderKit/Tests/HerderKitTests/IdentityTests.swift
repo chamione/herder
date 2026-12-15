@@ -235,7 +235,7 @@ struct ClaimTests {
         let fleet = [owned("draugelis", "draugelis"), owned("draugelis-hub", "draugelis", hub: true),
                      owned("hub-0", "herder-hub-0", hub: true)]
         let names = ClaimPlan.unclaimed(fleet).map(\.name)
-        #expect(names == ["draugelis", "draugelis’s hub", "herder-hub-0"])
+        #expect(names == ["draugelis", "draugelis · Hub", "herder-hub-0 · Hub"])
         #expect(Set(names).count == names.count, "no two rows share a name")
     }
 

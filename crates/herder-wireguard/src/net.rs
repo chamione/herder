@@ -40,6 +40,16 @@ const FIRST_PORT: u16 = 49152;
 /// taken one's place. The buffers are only touched once used.
 const BACKLOG: usize = 16;
 
+/// How long a connection inside a tunnel goes idle before it asks its peer whether it is
+/// still there.
+const PROBE: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(5);
+
+/// How long a connection inside a tunnel hears nothing from its peer, neither data, an
+/// acknowledgement nor an answer to a probe, before it is taken for dead and reset: a tunnel
+/// that went silent (its server gave the key's one peer to another device, its route is gone)
+/// fails every connection in it within seconds, instead of leaving them open and empty.
+const SILENCE: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(15);
+
 /// The interface's packets in and out.
 #[derive(Default)]
 struct Queue {
@@ -308,6 +318,8 @@ fn new_socket() -> tcp::Socket<'static> {
     // Without it a loss makes the socket send its whole window again at once, which on a
     // path that just lost a datagram loses more, and each loss doubles the wait.
     socket.set_congestion_control(tcp::CongestionControl::Cubic);
+    socket.set_keep_alive(Some(PROBE));
+    socket.set_timeout(Some(SILENCE));
     socket
 }
 

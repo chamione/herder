@@ -378,6 +378,7 @@ pub async fn serve(
         let shutdown = shutdown.clone();
         async move { providers.run(shutdown).await }
     });
+    let fingerprint = tls.fingerprint().to_owned();
     let server = ws::Server::new(
         tls,
         auth,
@@ -395,7 +396,7 @@ pub async fn serve(
         // they reach it at loopback.
         if let Some(port) = listen.first().map(std::net::SocketAddr::port) {
             let host_id = HostId::new(data_dir.host_id().to_string());
-            if let Err(err) = own_vpn.announce(&host_id, port) {
+            if let Err(err) = own_vpn.announce(&host_id, port, &fingerprint) {
                 warn!("the apps on this machine connect directly: {err:#}");
             }
         }
