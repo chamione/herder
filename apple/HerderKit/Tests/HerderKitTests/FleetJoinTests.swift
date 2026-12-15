@@ -84,7 +84,10 @@ import Testing
         #expect(join.hubFirst)
         #expect(join.shown.map(\.machine.fingerprint) == [hub.fingerprint])
         #expect(join.title(device: "Mac") == "Sign in to your hub")
-        #expect(join.signInTitle(biometry: "Touch ID") == "Sign in to your hub with Touch ID")
+        // It says how many Touch ID prompts are coming: the hub's, then one for the rest.
+        #expect(join.prompts == 2)
+        #expect(join.signInTitle(biometry: "Touch ID")
+            == "Sign in to your hub (Touch ID twice: your hub, then 2 machines through it)")
         await join.check()
         // Only the hub is reached first: the rest are reached through it.
         #expect(checked == ["10.0.4.1:7447"])
