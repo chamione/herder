@@ -578,3 +578,140 @@ async fn on_the_hub_one_assertion_signs_a_new_device_in_to_every_machine_behind_
     first.stop().await;
     hub.stop().await;
 }
+
+/// Away from home, a device reaches its hub only through a WireGuard config it imported, as
+/// the hub's home address goes unanswered: a machine behind the hub is reached through it all
+/// the same. The relay stream goes the way the hub's own connection does, and does not wait on
+/// the home address first, which would never answer in time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_is_reached_through_a_hub_the_device_reaches_only_through_its_own_vpn() {
+    use herder_wireguard::{Endpoint, IpCidr, Key, Peer};
+    use std::net::Ipv4Addr;
+
+    /// The hub's address at home, which only the tunnel reaches.
+    const HOME: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 1);
+    /// The device's address inside the tunnel.
+    const DEVICE: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 2);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = Daemon::start(&tmp.path().join("hub"), true).await;
+    let host_dir = tmp.path().join("host");
+    seed(&host_dir.join("data"), "s1");
+    let host = Daemon::start(&host_dir, false).await;
+    let client = Client::open(
+        tmp.path().join("client").to_str().unwrap().to_owned(),
+        "herder-test".into(),
+    )
+    .unwrap();
+
+    // Signed in to both, and the host linked to the hub, which relays to it.
+    let (code, hub_addresses, fingerprint) = hub.claim_code().await;
+    let (_, on_hub) = Join::claim(code)
+        .join(&client, hub_addresses.clone(), &fingerprint, "alice")
+        .await;
+    let (code, addresses, fingerprint) = host.claim_code().await;
+    let (_, on_host) = Join::claim(code)
+        .join(&client, addresses, &fingerprint, "alice")
+        .await;
+    let (hub_id, host_id) = (on_hub.host_id.clone(), on_host.host_id.clone());
+    machine_when(&client, |m| m.host_id == hub_id && m.role.is_some()).await;
+    machine_when(&client, |m| m.host_id == host_id && m.role.is_some()).await;
+    let pairing = CommandBody::PairHubHost {
+        host_name: "devbox".into(),
+    };
+    let CommandResult::HostPairing { code, .. } = send(&client, &hub_id, pairing).await else {
+        panic!("no host code");
+    };
+    let linking = CommandBody::LinkHub {
+        addresses: on_hub.addresses.clone(),
+        fingerprint: on_hub.fingerprint.clone(),
+        pairing_code: code,
+        backup: true,
+        secrets: true,
+    };
+    assert_eq!(
+        send(&client, &host_id, linking).await,
+        CommandResult::Applied
+    );
+    let through = format!("hub://{hub_id}");
+    machine_when(&client, |m| {
+        m.host_id == host_id && m.addresses.contains(&through)
+    })
+    .await;
+
+    // The device is away: the hub's home address goes unanswered, and the user's own
+    // WireGuard server, whose config they imported, routes to it.
+    let device = Key::generate().unwrap();
+    let endpoint = Endpoint::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        Key::generate().unwrap(),
+        IpCidr::new(HOME.into(), 24),
+        SocketAddr::new(HOME.into(), 7447),
+    )
+    .await
+    .unwrap();
+    endpoint.set_peers(vec![Peer {
+        public_key: device.public(),
+        address: DEVICE.into(),
+    }]);
+    let hub_at: SocketAddr = hub_addresses[0].parse().unwrap();
+    let endpoint = Arc::new(endpoint);
+    tokio::spawn({
+        let endpoint = Arc::clone(&endpoint);
+        async move {
+            while let Some(accepted) = endpoint.accept().await {
+                tokio::spawn(async move {
+                    let Ok(mut far) = TcpStream::connect(hub_at).await else {
+                        return;
+                    };
+                    let mut near = accepted.stream;
+                    let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+                });
+            }
+        }
+    });
+    let config = format!(
+        "[Interface]\nPrivateKey = {}\nAddress = {DEVICE}/32\n\n\
+         [Peer]\nPublicKey = {}\nAllowedIPs = 10.77.0.0/24\nEndpoint = {}\n",
+        device.to_base64(),
+        endpoint.public_key().to_base64(),
+        endpoint.local_addr()
+    );
+    client.import_wireguard("Home".into(), config).unwrap();
+    let home = SocketAddr::new(HOME.into(), 7447).to_string();
+    let tunnelled = format!("wg://home/{home}");
+    client
+        .set_addresses(hub_id.clone(), vec![home.clone()])
+        .unwrap();
+    machine_when(&client, |m| {
+        m.host_id == hub_id
+            && m.connection == ConnectionState::Connected
+            && m.address.as_ref() == Some(&tunnelled)
+    })
+    .await;
+
+    // The host is away too: only the hub reaches it.
+    client
+        .set_addresses(host_id.clone(), vec![through.clone()])
+        .unwrap();
+    let relayed = tokio::time::timeout(
+        TIMEOUT,
+        machine_when(&client, |m| {
+            m.host_id == host_id
+                && m.connection == ConnectionState::Connected
+                && m.address.as_ref() == Some(&through)
+        }),
+    )
+    .await
+    .expect("the machine was never reached through the hub");
+    assert!(
+        relayed
+            .sessions
+            .iter()
+            .any(|s| s.session_id.as_str() == "s1")
+    );
+
+    drop(client);
+    host.stop().await;
+    hub.stop().await;
+}

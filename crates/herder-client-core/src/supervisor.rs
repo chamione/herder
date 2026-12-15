@@ -877,6 +877,17 @@ impl Supervisor {
         self.lock().relay_grant = grant;
     }
 
+    /// The route this machine's connection is on, else the one that answered last; a route
+    /// through a hub aside. What a relay stream through this machine, a hub, dials first.
+    pub(crate) fn route_in_use(&self) -> Option<String> {
+        let state = self.lock();
+        state
+            .address
+            .clone()
+            .or_else(|| state.answered.clone())
+            .filter(|address| address::hub(address).is_none())
+    }
+
     /// Connects to `addresses`, in this order of preference, from now on.
     pub(crate) fn set_addresses(&self, addresses: Vec<String>) {
         let mut state = self.lock();

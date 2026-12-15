@@ -200,6 +200,7 @@ impl Via {
             // The machine has a route of its own through the hub's Cloudflare relay.
             .filter(|address| address::hub(address).is_none() && address::relay(address).is_none())
             .collect();
+        let addresses = in_use_first(addresses, hub_machine.route_in_use());
         let device = DeviceKey::from_pem(&saved.device_key)?;
         let connector = TlsConnector::from(Arc::new(client_config(&saved.fingerprint, &device)?));
         // The hub's own routes: its tunnels' headers, and this client's WireGuard tunnels.
@@ -243,6 +244,25 @@ impl Via {
             WebSocketStream::from_raw_socket(upgrading, Role::Client, Some(tunnel::config())).await;
         Ok(Frames::new(ws))
     }
+}
+
+/// The hub's `addresses` in the order a relay stream through it dials them: `in_use` first,
+/// the route its own connection is on or last answered on, so the stream goes the way that
+/// works now. Where that is a WireGuard tunnel imported here, the plain address it wraps is
+/// left out: the race would hold the tunnel back until that address failed, and away from
+/// home it does not fail, it goes unanswered for longer than the stream may wait.
+fn in_use_first(addresses: Vec<String>, in_use: Option<String>) -> Vec<String> {
+    let Some(in_use) = in_use.filter(|in_use| addresses.contains(in_use)) else {
+        return addresses;
+    };
+    let wrapped = address::wireguard(&in_use)
+        .filter(|(tunnel, _)| *tunnel != crate::wireguard::HUB)
+        .map(|(_, inner)| inner.to_owned());
+    let rest: Vec<String> = addresses
+        .into_iter()
+        .filter(|address| *address != in_use && Some(address) != wrapped.as_ref())
+        .collect();
+    std::iter::once(in_use).chain(rest).collect()
 }
 
 impl Via {
@@ -510,5 +530,36 @@ mod tests {
             .unwrap();
         let err = upgrading.read(&mut [0; 16]).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    /// A relay stream dials the hub's route in use first, and, where that is a tunnel imported
+    /// here, not the plain address it wraps, which the race would wait on first.
+    #[test]
+    fn a_relay_stream_dials_the_hubs_route_in_use_first() {
+        let addresses = || {
+            vec![
+                "172.20.40.200:7447".to_owned(),
+                "wg://office/172.20.40.200:7447".to_owned(),
+                "hub.example.com:7447".to_owned(),
+            ]
+        };
+        assert_eq!(
+            in_use_first(addresses(), Some("wg://office/172.20.40.200:7447".into())),
+            ["wg://office/172.20.40.200:7447", "hub.example.com:7447"]
+        );
+        assert_eq!(
+            in_use_first(addresses(), Some("hub.example.com:7447".into())),
+            [
+                "hub.example.com:7447",
+                "172.20.40.200:7447",
+                "wg://office/172.20.40.200:7447"
+            ]
+        );
+        // Nothing in use, or a route no longer listed: the hub's own order.
+        assert_eq!(in_use_first(addresses(), None), addresses());
+        assert_eq!(
+            in_use_first(addresses(), Some("gone:7447".into())),
+            addresses()
+        );
     }
 }
