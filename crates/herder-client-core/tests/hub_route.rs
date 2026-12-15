@@ -437,3 +437,144 @@ async fn a_new_device_signs_in_to_the_hub_first_then_through_it_to_a_machine_it_
     host.stop().await;
     hub.stop().await;
 }
+
+/// With a hub, a new device signs in to the hub alone, then to every machine behind it, which
+/// it reaches only through the hub, with one more assertion: one Face ID over a batch of their
+/// challenges, each bound to its own connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn on_the_hub_one_assertion_signs_a_new_device_in_to_every_machine_behind_it() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = Daemon::start(&tmp.path().join("hub"), true).await;
+    let first = Daemon::start(&tmp.path().join("first"), false).await;
+    let second = Daemon::start(&tmp.path().join("second"), false).await;
+    let open = |name: &str| {
+        Client::open(
+            tmp.path().join(name).to_str().unwrap().to_owned(),
+            "herder-test".into(),
+        )
+        .unwrap()
+    };
+
+    // The person's first device claims all three, as one person with one passkey: the hosts
+    // are linked to the hub as they are claimed.
+    let mac = open("mac");
+    let (code, addresses, fingerprint) = hub.claim_code().await;
+    let (passkey, on_hub) = Join::claim(code)
+        .join(&mac, addresses, &fingerprint, "alice")
+        .await;
+    let on_hub = machine_when(&mac, |m| {
+        m.host_id == on_hub.host_id && m.person_id.is_some()
+    })
+    .await;
+    let mut behind = Vec::new();
+    let mut doors = Vec::new();
+    for (daemon, name) in [(&first, "first"), (&second, "second")] {
+        let (code, addresses, fingerprint) = daemon.claim_code().await;
+        let door = Door::to(addresses[0].clone()).await;
+        // Claimed as the person the hub knows, with the same passkey, as an app claims a
+        // machine once it has one.
+        let pending = mac
+            .sign_in(vec![door.addr.to_string()], fingerprint.clone(), Vec::new())
+            .await
+            .unwrap();
+        let existing = herder_protocol::PersonPasskey::Existing {
+            person_id: on_hub.person_id.clone().unwrap(),
+            key: passkey.key(),
+            assertion: passkey.assert(&pending.challenge()),
+        };
+        let claim = herder_protocol::SignIn::ClaimOwnership {
+            devices: Vec::new(),
+            code,
+            person: herder_protocol::NewPerson {
+                name: "alice".into(),
+                passkey: existing,
+            },
+        };
+        let on_host = pending.finish(claim).await.unwrap();
+        machine_when(&mac, |m| m.host_id == on_host.host_id && m.role.is_some()).await;
+        // Claimed by a device on the hub, it is linked to the hub, which relays to it.
+        let through = format!("hub://{}", on_hub.host_id);
+        machine_when(&mac, |m| {
+            m.host_id == on_host.host_id && m.addresses.contains(&through)
+        })
+        .await;
+        let machine = FleetMachine {
+            hosts: vec![door.addr.to_string(), format!("hub://{}", on_hub.host_id)],
+            fingerprint: on_host.fingerprint.clone(),
+            name: Some(name.into()),
+            host_id: Some(on_host.host_id.clone()),
+            pass: None,
+        };
+        behind.push(machine);
+        doors.push(door);
+    }
+
+    // A fresh device, away: the hosts answer only through the hub.
+    for door in &doors {
+        door.shut();
+    }
+    let phone = open("phone");
+    let hub_machine = FleetMachine {
+        hosts: on_hub.addresses.clone(),
+        fingerprint: on_hub.fingerprint.clone(),
+        name: Some("home".into()),
+        host_id: None,
+        pass: None,
+    };
+    let pending = phone.sign_in_shared(hub_machine, Vec::new()).await.unwrap();
+    let assertion = passkey.assert(&pending.challenge());
+    pending
+        .finish(herder_protocol::SignIn::Passkey { assertion })
+        .await
+        .unwrap();
+
+    // On the hub, each machine behind it asks its challenge through the hub; one assertion
+    // signs them all.
+    let mut pendings = Vec::new();
+    for machine in &behind {
+        let pending =
+            tokio::time::timeout(TIMEOUT, phone.sign_in_shared(machine.clone(), Vec::new()))
+                .await
+                .unwrap()
+                .unwrap();
+        pendings.push(pending);
+    }
+    let mut batch = Vec::new();
+    for pending in &pendings {
+        batch.extend(
+            URL_SAFE_NO_PAD
+                .decode(pending.challenge().challenge)
+                .unwrap(),
+        );
+    }
+    let mut challenge = pendings[0].challenge();
+    challenge.challenge = URL_SAFE_NO_PAD.encode(batch);
+    let assertion = passkey.assert(&challenge);
+    for pending in pendings {
+        pending
+            .finish(herder_protocol::SignIn::Passkey {
+                assertion: assertion.clone(),
+            })
+            .await
+            .unwrap();
+    }
+    for machine in &behind {
+        let host_id = machine.host_id.clone().unwrap();
+        let through = format!("hub://{}", on_hub.host_id);
+        let view = machine_when(&phone, |m| {
+            m.host_id == host_id
+                && m.connection == ConnectionState::Connected
+                && m.address.as_ref() == Some(&through)
+        })
+        .await;
+        assert!(view.role.is_some());
+    }
+
+    drop((mac, phone));
+    second.stop().await;
+    first.stop().await;
+    hub.stop().await;
+}

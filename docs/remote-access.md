@@ -254,13 +254,22 @@ home, without Tailscale, could reach no machine of the link. So the link also ca
 - **Expiry**: the hub drops a temporary peer 15 minutes after making it (its connections end
   with it), and keeps peers in memory only, so a restart drops them too. The relay refuses the
   token once it expired.
-- **Nothing left out**: the apps sign in to the hub first. Once on it, they try again, through
-  the hub, each machine behind it that could not be reached before
-  (`a_new_device_signs_in_to_the_hub_first_then_through_it_to_a_machine_it_cannot_reach`, in
-  `herder-client-core/tests/hub_route.rs`). A machine that still can't be signed in to keeps
-  its row, with the reason and its own Try Again. Finishing later keeps it on the Machines list
-  (Hub on Linux) with Sign in, as is every machine a hub this device is on lists that this
-  device is not on, reached through that hub.
+- **With a hub, the hub alone** (decided 2026-12-15): when the link brings a hub (the machine
+  with a pass), the Mac and iPhone sign-in shows only the hub, as one row with one button, "Sign
+  in to your hub with Touch ID". Once on the hub, the app signs in to every other machine of the
+  link through it, in the background, with one more Face ID. Each machine asks its own
+  challenge, bound to its own connection. One assertion signs them as a batch, which each
+  machine takes for its own, as a claim's does (`SignIn::Passkey` takes a batch). A machine
+  that fails is kept, with why, for the Machines list, which offers Sign In or Try Again. It
+  never shows during onboarding
+  (`on_the_hub_one_assertion_signs_a_new_device_in_to_every_machine_behind_it`, in
+  `herder-client-core/tests/hub_route.rs`). A link without a hub keeps the list of every
+  machine, each row with its reason and its own Try Again. The Linux app and the TUI approve
+  a code per machine, which no batch replaces: they sign in to the hub first, then to each
+  machine behind it through the hub, in the same pass.
+- **Nothing left out**: every machine a hub this device is on lists, which this device is not
+  on, shows on the Machines list (Hub on Linux) with Sign in, reached through that hub, as
+  does every machine signing in left.
 
 ### On Linux and in a terminal (P28.17)
 

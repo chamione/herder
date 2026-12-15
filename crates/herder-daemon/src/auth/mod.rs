@@ -1241,9 +1241,11 @@ impl Auth {
         };
         let person_id = match method {
             SignIn::Passkey { assertion } => {
+                // It may sign a batch of machines' bound challenges, this one's among them: a
+                // new device signs in to every machine behind its hub with one Face ID.
                 let asserted = self
                     .passkeys
-                    .verify(&assertion, binding, |id| users.keys(id))
+                    .verify_batch(&assertion, binding, |id| users.keys(id))
                     .map_err(|refused| SignInRefused {
                         refusal: refused.reason.map(|reason| users.refusal(reason)),
                         error: refused.error,

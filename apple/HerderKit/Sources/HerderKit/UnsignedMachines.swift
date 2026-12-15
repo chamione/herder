@@ -69,8 +69,24 @@ enum UnsignedMachines {
         }
     }
 
+    static let reasonsKey = "fleet.unsigned.reasons"
+
+    /// Why signing in to each machine left failed, in words, by fingerprint.
+    static func reasons(_ defaults: UserDefaults = .standard) -> [String: String] {
+        defaults.dictionary(forKey: reasonsKey) as? [String: String] ?? [:]
+    }
+
+    /// Notes why signing in to the machines `reasons` names failed; a fingerprint mapped to
+    /// nil is forgotten.
+    static func note(_ reasons: [String: String?], _ defaults: UserDefaults = .standard) {
+        var kept = Self.reasons(defaults)
+        for (fingerprint, reason) in reasons { kept[fingerprint] = reason }
+        defaults.set(kept, forKey: reasonsKey)
+    }
+
     /// Forgets the machine with `fingerprint`, once this device is on it.
     static func signedIn(_ fingerprint: String, _ defaults: UserDefaults = .standard) {
+        note([fingerprint: String?.none], defaults)
         guard let link = load(defaults) else { return }
         keep([], of: link.person, signedIn: [fingerprint], defaults)
     }

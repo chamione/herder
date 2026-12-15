@@ -56,39 +56,49 @@ import Testing
         #expect(FleetJoin.name(Self.machine(2)) == "10.0.4.2")
     }
 
-    /// A machine reached only through the hub waits ready while the hub's sign-in pass takes
-    /// this device to the hub first; it says it can't be reached only once that was tried.
-    @Test func aMachineBehindTheHubIsTriedOnceOnTheHub() async {
+    /// With a hub, the sheet shows the hub alone, with one button that says so. Once on it,
+    /// every other machine is signed in to through it, in the background, at once, with one
+    /// Face ID; one that fails is kept for the Machines list, never shown here.
+    @Test func withAHubOnlyTheHubSignsInAndTheRestFollowThroughIt() async throws {
         var hub = Self.machine(1)
         hub.pass = SignInPass(wireguard: nil, relay: RelayGrant(url: "https://relay.example.workers.dev", token: "t",
                                                                 expiresAt: "2096-10-02T07:06:40Z"))
         var behind = Self.machine(2)
         behind.hosts.append("hub://hub-1")
-        let alone = Self.machine(3)
-        var onHub = false
-        let join = FleetJoin(FleetLink(person: Self.person, machines: [hub, behind, alone]), known: { _ in nil },
-                             check: { machine in
-                                 if machine.hosts[0] != "10.0.4.1:7447" && !onHub {
-                                     throw HerderError.Unreachable(detail: "timed out")
+        let down = Self.machine(3)
+        var checked: [String] = []
+        var batches: [[String]] = []
+        let join = FleetJoin(FleetLink(person: Self.person, machines: [hub, behind, down]), known: { _ in nil },
+                             check: { checked.append($0.hosts[0]) },
+                             signAll: { machines in
+                                 batches.append(machines.map { $0.hosts[0] })
+                                 return machines.map { machine in
+                                     machine.hosts[0] == "10.0.4.3:7447"
+                                         ? .failure(HerderError.Unreachable(detail: "10.0.4.3:7447: timed out"))
+                                         : .success("host-\(machine.hosts[0])")
                                  }
-                             }) { machine in
-            if machine.hosts[0] == "10.0.4.1:7447" { onHub = true }
-            if machine.hosts.contains(where: { $0.hasPrefix("hub://") }) && !onHub {
-                throw HerderError.Unreachable(detail: "the hub first")
-            }
-            return "host-\(machine.hosts[0])"
-        }
+                             }) { machine in "host-\(machine.hosts[0])" }
+        let defaults = try #require(UserDefaults(suiteName: "FleetJoinTests.hubFirst"))
+        defaults.removePersistentDomain(forName: "FleetJoinTests.hubFirst")
+        join.defaults = defaults
+        #expect(join.hubFirst)
+        #expect(join.shown.map(\.machine.fingerprint) == [hub.fingerprint])
+        #expect(join.title(device: "Mac") == "Sign in to your hub")
+        #expect(join.signInTitle(biometry: "Touch ID") == "Sign in to your hub with Touch ID")
         await join.check()
-        // It does not look broken: it connects through the hub once on it.
-        #expect(join.rows.map(\.state) == [.ready, .throughHub, .unreachable])
-        #expect(join.rows[1].status(device: "Mac", biometry: "Touch ID")
-            == "Connects through your hub once you’re signed in to it")
-        #expect(!join.rows[1].state.needsYou && join.action(for: join.rows[1]) == nil)
-        #expect(join.toSign == 2 && join.signInTitle(biometry: "Touch ID") == "Sign in to 2 machines with Touch ID")
+        // Only the hub is reached first: the rest are reached through it.
+        #expect(checked == ["10.0.4.1:7447"])
         await join.run()
-        // The hub first, then the machine behind it, through it, in the same pass.
+        while join.addingBehindHub { await Task.yield() }
+        #expect(batches == [["10.0.4.2:7447", "10.0.4.3:7447"]])
         #expect(join.rows.map(\.state) == [.signedIn("host-10.0.4.1:7447"), .signedIn("host-10.0.4.2:7447"), .unreachable])
+        #expect(join.title(device: "Mac") == "This Mac is on your hub")
+        #expect(join.pending == 0 && join.step == 3)
+        #expect(join.unsigned == [down])
+        // It shows on the Machines list, with why.
+        #expect(UnsignedMachines.load(defaults)?.machines == [down])
     }
+
 
     /// A link whose hub gives no pass names no hub: a machine reached only through the hub
     /// can't be reached at first, and is tried again, through the hub, once this device is on
@@ -295,21 +305,26 @@ import Testing
     /// When no machine answers, one line over the list says why for all of them, the hub
     /// first, and each row says only that it can't be reached.
     @Test func oneLineSaysWhyWhenNoMachineAnswers() async {
-        var hub = Self.machine(2)
-        hub.pass = SignInPass(wireguard: nil, relay: RelayGrant(url: "https://relay.example.workers.dev", token: "t",
-                                                                expiresAt: "2096-10-02T07:06:40Z"))
         let tailnet = FleetMachine(hosts: ["100.124.135.114:7447"], fingerprint: String(repeating: "aa", count: 32), name: "box")
-        let join = FleetJoin(FleetLink(person: Self.person, machines: [Self.machine(1), hub, tailnet]), known: { _ in nil },
+        let join = FleetJoin(FleetLink(person: Self.person, machines: [Self.machine(1), Self.machine(2), tailnet]),
+                             known: { _ in nil },
                              check: { _ in throw HerderError.Unreachable(detail: "down") }) { _ in "ok" }
-        #expect(join.rows.map(\.machine.fingerprint) == [hub.fingerprint, Self.machine(1).fingerprint, tailnet.fingerprint])
         await join.check()
         #expect(join.noneAnswered)
-        #expect(join.unreachable(device: "Mac") == "This Mac can’t reach your hub or machines. Join the Wi-Fi they’re on, or import your router’s WireGuard config.")
+        #expect(join.unreachable(device: "Mac") == "This Mac can’t reach your machines. Join the Wi-Fi they’re on, or import your router’s WireGuard config.")
         #expect(join.rows[2].status(device: "Mac", biometry: "Touch ID", briefly: true) == "Can’t reach it")
         #expect(join.rows[2].fix(biometry: "Touch ID", briefly: true).isEmpty)
         // Alone, each says why by the address it shows.
         #expect(join.rows[2].status(device: "Mac", biometry: "Touch ID") == "Can’t reach it: down")
         #expect(join.rows[1].status(device: "Mac", biometry: "Touch ID") == "Can’t reach it: down")
+
+        // With a hub, only the hub is shown, and the line says it is the hub.
+        var hub = Self.machine(2)
+        hub.pass = SignInPass(wireguard: nil, relay: nil)
+        let onHub = FleetJoin(FleetLink(person: Self.person, machines: [Self.machine(1), hub]), known: { _ in nil },
+                              check: { _ in throw HerderError.Unreachable(detail: "down") }) { _ in "ok" }
+        await onHub.check()
+        #expect(onHub.unreachable(device: "Mac") == "This Mac can’t reach your hub. Join the Wi-Fi it’s on, or import your router’s WireGuard config.")
     }
 
     /// Tailscale is named only where it is the only way to every machine.
@@ -327,20 +342,18 @@ import Testing
     /// fails it says so, with the hub's reason, and never blames Tailscale for an address of
     /// its own it shows first.
     @Test func aMachineBehindTheHubSaysWhyTheHubCouldNotReachIt() async {
-        var hub = Self.machine(2)
-        hub.pass = SignInPass(wireguard: nil, relay: nil)
+        // A hub that gave no pass: the link names no hub, so each machine shows.
+        let hub = Self.machine(2)
         let box = FleetMachine(hosts: ["100.124.135.114:7447", "hub://h-hub"], fingerprint: String(repeating: "aa", count: 32),
                                name: "box")
-        var hubAnswers = true
         let join = FleetJoin(FleetLink(person: Self.person, machines: [hub, box]), known: { _ in nil },
                              check: { machine in
-                                 if machine.pass == nil {
+                                 if machine.fingerprint == box.fingerprint {
                                      throw HerderError.Unreachable(
                                          detail: "100.124.135.114:7447: no answer in 5s; hub://h-hub: box is not connected to the hub")
                                  }
-                                 if !hubAnswers { throw HerderError.Unreachable(detail: "\(machine.hosts[0]): timed out") }
                              }) { machine in
-            guard machine.pass == nil else { return "hub" }
+            guard machine.fingerprint == box.fingerprint else { return "hub" }
             throw HerderError.Unreachable(
                 detail: "100.124.135.114:7447: no answer in 5s; hub://h-hub: box is not connected to the hub")
         }
@@ -352,19 +365,9 @@ import Testing
         #expect(join.rows[1].fix(biometry: "Touch ID") == "Check that it’s on and linked to your hub, then try again.")
 
         // The hub itself not answering is said as such.
-        hubAnswers = false
-        let away = FleetJoin(FleetLink(person: Self.person, machines: [hub, box]), known: { _ in nil },
-                             check: { machine in
-                                 if machine.pass == nil || !hubAnswers {
-                                     throw HerderError.Unreachable(detail: "\(machine.hosts[0]): timed out")
-                                 }
-                             }) { machine in
-            throw HerderError.Unreachable(detail: "\(machine.hosts[0]): timed out; hub://h-hub: no answer")
-        }
-        await away.check()
-        await away.run()
-        #expect(away.rows[1].status(device: "Mac", biometry: "Touch ID")
-            == "Can’t reach it through your hub: the hub itself can’t be reached")
+        let away = FleetJoin.Row(machine: box, state: .unreachable, reason: "100.124.135.114:7447: timed out; hub://h-hub: no answer",
+                                 hubDown: true)
+        #expect(away.status(device: "Mac", biometry: "Touch ID") == "Can’t reach it through your hub: the hub itself can’t be reached")
         #expect(FleetJoin.cause(box, reason: "hub://h-hub: this device is not signed in to the hub h-hub", hubDown: false)
             == .signInToHub)
         #expect(FleetJoin.reason(of: "hub://h-hub", in: "10.0.4.1:7447: refused; hub://h-hub: offline: try later; wg://home/10.0.4.1:7447: no handshake")

@@ -411,7 +411,9 @@ struct MachinesView: View {
     /// A machine of yours this device is not on, with why the last try failed and Sign In.
     private func unsignedLine(_ machine: UnsignedMachine) -> some View {
         let row = signing[machine.id] ?? FleetJoin.Row(machine: machine.machine, state: .ready)
-        return UnsignedLine(machine: machine, row: row) { Task { await signIn(machine) } }
+        // Until it is tried here, why it failed when this device was set up.
+        let earlier = signing[machine.id] == nil ? UnsignedMachines.reasons()[machine.id] : nil
+        return UnsignedLine(machine: machine, row: row, earlier: earlier) { Task { await signIn(machine) } }
     }
 
     /// Signs this device in to `machine` with your passkey, through its hub for one a hub
@@ -535,6 +537,8 @@ private struct MachineLine: View {
 private struct UnsignedLine: View {
     let machine: UnsignedMachine
     let row: FleetJoin.Row
+    /// Why signing in to it failed when this device was set up, until it is tried again.
+    let earlier: String?
     let signIn: () -> Void
     var device = FleetJoin.device
     var biometry = Biometry.name
@@ -548,7 +552,7 @@ private struct UnsignedLine: View {
             if row.state == .signingIn {
                 ProgressView().controlSize(.small)
             } else if row.state.pending {
-                Button(row.state.needsYou ? "Try Again" : "Sign In", action: signIn)
+                Button(row.state.needsYou || earlier != nil ? "Try Again" : "Sign In", action: signIn)
                     .buttonStyle(.primary)
                     .controlSize(.small)
                     .accessibilityIdentifier("sign-in-machine")
@@ -561,7 +565,7 @@ private struct UnsignedLine: View {
     /// "Not signed in on this Mac", how the last try went, with what to do about it.
     private var subtitle: String {
         switch row.state {
-        case .ready: return "Not signed in on this \(device)"
+        case .ready: return earlier ?? "Not signed in on this \(device)"
         default:
             let fix = row.fix(biometry: biometry)
             let status = row.status(device: device, biometry: biometry)
