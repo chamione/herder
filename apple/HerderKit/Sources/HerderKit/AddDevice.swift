@@ -571,27 +571,11 @@ final class FleetJoin {
     /// hub once on it.
     var toSign: Int { shown.filter { $0.state == .ready || $0.state == .throughHub }.count }
 
-    /// How many Touch ID prompts the one button brings: with a hub, one for the hub and one
-    /// for the batch of the machines behind it, when any is left; else one per machine, as
-    /// each daemon asks its own challenge, bound to its own connection.
-    var prompts: Int {
-        guard hubFirst else { return toSign }
-        let behind = rows.indices.contains { !shows($0) && rows[$0].state.pending }
-        return behind ? 2 : 1
-    }
-
-    /// The one button: what it does and how many prompts it brings, "Sign in to your hub
-    /// (Touch ID twice: your hub, then 3 machines through it)", "Sign in to 2 machines (Touch
-    /// ID once per machine: 2)".
+    /// The one button: what it does, "Sign in to your hub with Touch ID", "Sign in to 3
+    /// machines with Touch ID".
     func signInTitle(biometry: String) -> String {
-        if hubFirst {
-            let behind = rows.indices.filter { !shows($0) && rows[$0].state.pending }.count
-            guard behind > 0 else { return "Sign in to your hub (\(biometry) once)" }
-            let them = behind == 1 ? "1 machine" : "\(behind) machines"
-            return "Sign in to your hub (\(biometry) twice: your hub, then \(them) through it)"
-        }
-        if toSign == 1 { return "Sign in to 1 machine (\(biometry) once)" }
-        return "Sign in to \(toSign) machines (\(biometry) once per machine: \(toSign))"
+        if hubFirst { return "Sign in to your hub with \(biometry)" }
+        return "Sign in to \(toSign == 1 ? "1 machine" : "\(toSign) machines") with \(biometry)"
     }
     /// The machines that need you, by name.
     var left: [String] { shown.filter(\.state.needsYou).map(\.name) }
