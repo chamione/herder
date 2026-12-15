@@ -2067,9 +2067,13 @@ impl ConnectionFacts {
     }
 }
 
-/// A disconnection as the user can act on it: a daemon on another protocol version needs
-/// one of them updated.
-fn explain(error: &str) -> String {
+/// A disconnection as the user can act on it: a machine reached through a hub this device is
+/// not signed in to needs the hub first; a daemon on another protocol version needs one of
+/// them updated.
+pub(crate) fn explain(error: &str) -> String {
+    if error.contains("not signed in to the hub") {
+        return "Sign in to your hub first: this device reaches it through the hub.".to_owned();
+    }
     let theirs = error.split_once("this daemon speaks ").map(|(_, rest)| {
         rest.chars()
             .take_while(char::is_ascii_digit)
@@ -2334,6 +2338,20 @@ fn link_quality(quality: &ConnectionQuality, trips: &[Trip]) -> gtk::Box {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A machine reached through a hub this device is not signed in to says to sign in to the
+    /// hub first, however many other routes failed beside it.
+    #[test]
+    fn a_machine_behind_a_hub_not_signed_in_to_asks_for_the_hub_first() {
+        let error = "100.124.135.114:7447: no answer in 5s; hub://h-hub: this device is not \
+                     signed in to the hub h-hub, which this machine is reached through: sign in \
+                     to your hub first";
+        assert_eq!(
+            explain(error),
+            "Sign in to your hub first: this device reaches it through the hub."
+        );
+        assert_eq!(explain("refused"), "refused");
+    }
 
     fn quality(average: u32, low: u32, high: u32, missed: u32) -> ConnectionQuality {
         ConnectionQuality {

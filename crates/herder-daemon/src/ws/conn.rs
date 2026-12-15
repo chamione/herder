@@ -933,6 +933,12 @@ fn error(outbox: &Outbox, code: ErrorCode, message: &str) {
     });
 }
 
+/// Why a device the daemon does not know went without answering its sign-in challenge: an
+/// app checking that the machine answers before it asks for a passkey, or a sign-in given up
+/// (a passkey prompt closed), not a refusal of anything the device sent.
+const LEFT_AT_CHALLENGE: &str = "the device left at its sign-in challenge without answering it (a check that this machine \
+     answers, or a sign-in given up)";
+
 /// Signs in a device the daemon does not know as a person: sends the challenge, then follows
 /// the device's `sign_in`, waiting for an app's approval for `start_login`.
 async fn sign_in<B: Backend>(
@@ -965,12 +971,12 @@ async fn sign_in<B: Backend>(
     )
     .await
     .map_err(|_| refused("no sign_in before the challenge expired"))?
-    .map_err(|_| refused("the connection failed"))?;
+    .map_err(|_| refused(LEFT_AT_CHALLENGE))?;
     let method = match answer {
         Some(Ok(ClientMessage::SignIn(method))) => method,
         Some(Ok(_)) => return Err(refused("the answer to sign_in_challenge must be sign_in")),
         Some(Err(err)) => return Err(refused(&err.message)),
-        None => return Err(refused("the connection closed")),
+        None => return Err(refused(LEFT_AT_CHALLENGE)),
     };
     let SignIn::StartLogin { commitment } = method else {
         return shared.auth.sign_in(binding, client, method, cancel);

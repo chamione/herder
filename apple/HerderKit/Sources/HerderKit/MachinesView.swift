@@ -543,6 +543,10 @@ extension ConnectionState {
     /// A disconnection as the user can act on it: a daemon on another protocol version needs
     /// updating, which the raw error buries among unreachable addresses.
     static func explain(_ error: String) -> String {
+        // A machine reached through a hub this device is not signed in to: the hub first.
+        if error.contains("not signed in to the hub") {
+            return "Sign in to your hub first: this device reaches it through the hub."
+        }
         guard let theirsAt = error.range(of: "this daemon speaks "),
               let oursAt = error.range(of: "protocol version ") else { return error }
         let theirs = error[theirsAt.upperBound...].prefix { $0.isNumber }

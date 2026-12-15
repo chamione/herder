@@ -232,6 +232,14 @@ func sampleFleetMachines(now: Date = .now) -> [Machine] {
         #expect(MachineRow.thisMac(machines, names: ["studio"], gateway: .through(hostId: "elsewhere")) == nil)
     }
 
+    /// A machine reached through a hub this device is not signed in to says to sign in to the
+    /// hub first, not the raw errors of every route.
+    @Test func aMachineBehindAHubNotSignedInToAsksForTheHubFirst() {
+        let error = "100.124.135.114:7447: no answer in 5s; hub://h-hub: this device is not signed in to the hub h-hub, "
+            + "which this machine is reached through: sign in to your hub first"
+        #expect(ConnectionState.disconnected(error: error).label == "Sign in to your hub first: this device reaches it through the hub.")
+    }
+
     /// A Mac whose daemon is stopped is still This Mac, by the loopback address it was saved at.
     @Test func thisMacIsFoundOfflineByItsSavedAddresses() {
         var machines = sampleFleetMachines()

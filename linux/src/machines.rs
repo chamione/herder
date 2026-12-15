@@ -203,7 +203,7 @@ impl Machines {
             card.append(&design::callout(
                 design::Tone::Warning,
                 "Not connected",
-                error,
+                &crate::machine_page::explain(error),
                 &[retry],
             ));
         }

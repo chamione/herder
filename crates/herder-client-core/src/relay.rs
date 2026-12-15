@@ -186,7 +186,12 @@ impl Via {
                     .find(|machine| machine.saved.host_id == *hub)
                     .cloned()
             })
-            .with_context(|| format!("this device is not signed in to the hub {hub}"))?;
+            .with_context(|| {
+                format!(
+                    "this device is not signed in to the hub {hub}, which this machine is \
+                     reached through: sign in to your hub first"
+                )
+            })?;
         let saved = hub_machine.saved();
         let addresses: Vec<String> = saved
             .routes
@@ -426,6 +431,25 @@ mod tests {
             answer: Vec::new(),
             open: false,
         }
+    }
+
+    /// A machine reached through a hub this device is not signed in to says so, and that the
+    /// hub comes first, rather than failing without a word.
+    #[tokio::test]
+    async fn a_hub_this_device_is_not_signed_in_to_is_asked_for_first() {
+        let via = Via::new(
+            HostId::new("box"),
+            Weak::new(),
+            tunnel::Headers::default(),
+            None,
+            FrontDoors::default(),
+        );
+        let Err(err) = via.stream(&HostId::new("h-hub")).await else {
+            panic!("a stream through a hub this device is not on");
+        };
+        let said = format!("{err:#}");
+        assert!(said.contains("not signed in to the hub h-hub"), "{said}");
+        assert!(said.contains("sign in to your hub first"), "{said}");
     }
 
     #[tokio::test]
