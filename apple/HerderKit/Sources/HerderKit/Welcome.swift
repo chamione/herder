@@ -530,8 +530,8 @@ struct WelcomeScreen: View {
                         back: join.running || join.signedIn > 0 ? nil : { flow.back() }) {
                 JoinFleetContent(join: join, device: here, biometry: biometry, showsProgress: false)
             } dock: {
-                if join.ready > 0 || join.running || !join.started && join.pending > 0 {
-                    WelcomeButton(title: "Sign in with \(biometry)", symbol: biometry == "Touch ID" ? "touchid" : "faceid",
+                if join.toSign > 0 || join.running || !join.started && join.pending > 0 {
+                    WelcomeButton(title: join.signInTitle(biometry: biometry), symbol: biometry == "Touch ID" ? "touchid" : "faceid",
                                   busy: join.running) {
                         Task { await join.run() }
                     }

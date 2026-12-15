@@ -79,8 +79,14 @@ import Testing
             return "host-\(machine.hosts[0])"
         }
         await join.check()
-        #expect(join.rows.map(\.state) == [.ready, .ready, .unreachable])
+        // It does not look broken: it connects through the hub once on it.
+        #expect(join.rows.map(\.state) == [.ready, .throughHub, .unreachable])
+        #expect(join.rows[1].status(device: "Mac", biometry: "Touch ID")
+            == "Connects through your hub once you’re signed in to it")
+        #expect(!join.rows[1].state.needsYou && join.action(for: join.rows[1]) == nil)
+        #expect(join.toSign == 2 && join.signInTitle(biometry: "Touch ID") == "Sign in to 2 machines with Touch ID")
         await join.run()
+        // The hub first, then the machine behind it, through it, in the same pass.
         #expect(join.rows.map(\.state) == [.signedIn("host-10.0.4.1:7447"), .signedIn("host-10.0.4.2:7447"), .unreachable])
     }
 
@@ -101,7 +107,7 @@ import Testing
             return "host-\(machine.hosts[0])"
         }
         await join.check()
-        #expect(join.rows.map(\.state) == [.ready, .unreachable])
+        #expect(join.rows.map(\.state) == [.ready, .throughHub])
         await join.run()
         #expect(join.rows.map(\.state) == [.signedIn("host-10.0.4.1:7447"), .signedIn("host-10.9.0.2:7447")])
         #expect(join.unsigned.isEmpty)
@@ -181,8 +187,10 @@ import Testing
         await join.check()
         #expect(asked.isEmpty)
         #expect(join.rows.map(\.state) == [.ready, .unreachable, .ready])
-        #expect(join.rows[1].status(device: "iPhone", biometry: "Face ID") == "Can’t reach it: Tailscale may be off on this iPhone")
-        #expect(join.rows[1].fix(biometry: "Face ID") == "Turn Tailscale on, then try again.")
+        // Why, as its route failed: never a guess from the address.
+        #expect(join.rows[1].status(device: "iPhone", biometry: "Face ID") == "Can’t reach it: timed out")
+        #expect(join.rows[1].fix(biometry: "Face ID") == "Its only addresses are Tailscale’s: check Tailscale is on, then try again.")
+        #expect(join.rows[0].status(device: "iPhone", biometry: "Face ID") == "Waiting for you to sign in")
         #expect(join.hint(biometry: "Face ID") == "Face ID asks once for each machine it can reach.")
         await join.run()
         #expect(asked == ["10.0.4.1:7447", "10.0.4.3:7447"])
@@ -210,7 +218,7 @@ import Testing
         #expect(join.title(device: "iPhone") == "Signed in to 2 of 5")
         #expect(join.subtitle == "Three need you. Fix them here, or later from your Machines list.")
         #expect(join.hint(biometry: "Face ID") == "Left to do: 10.0.4.2, 10.0.4.3 and 10.0.4.4. Each stays on your Machines list to sign in to.")
-        #expect(join.rows[1].status(device: "iPhone", biometry: "Face ID") == "Can’t reach it: it’s on your home network")
+        #expect(join.rows[1].status(device: "iPhone", biometry: "Face ID") == "Can’t reach it: timed out")
         #expect(join.rows[1].fix(biometry: "Face ID") == "Join the Wi-Fi it’s on, or import your router’s WireGuard config, then try again.")
         #expect(join.unreachable(device: "iPhone") == nil, "the others answered")
         #expect(join.rows[2].status(device: "iPhone", biometry: "Face ID") == "Ask Tomas to add you")
@@ -300,8 +308,8 @@ import Testing
         #expect(join.rows[2].status(device: "Mac", biometry: "Touch ID", briefly: true) == "Can’t reach it")
         #expect(join.rows[2].fix(biometry: "Touch ID", briefly: true).isEmpty)
         // Alone, each says why by the address it shows.
-        #expect(join.rows[2].status(device: "Mac", biometry: "Touch ID") == "Can’t reach it: Tailscale may be off on this Mac")
-        #expect(join.rows[1].status(device: "Mac", biometry: "Touch ID") == "Can’t reach it: it’s on your home network")
+        #expect(join.rows[2].status(device: "Mac", biometry: "Touch ID") == "Can’t reach it: down")
+        #expect(join.rows[1].status(device: "Mac", biometry: "Touch ID") == "Can’t reach it: down")
     }
 
     /// Tailscale is named only where it is the only way to every machine.
@@ -326,9 +334,11 @@ import Testing
         var hubAnswers = true
         let join = FleetJoin(FleetLink(person: Self.person, machines: [hub, box]), known: { _ in nil },
                              check: { machine in
-                                 if machine.pass == nil || !hubAnswers {
-                                     throw HerderError.Unreachable(detail: "\(machine.hosts[0]): timed out")
+                                 if machine.pass == nil {
+                                     throw HerderError.Unreachable(
+                                         detail: "100.124.135.114:7447: no answer in 5s; hub://h-hub: box is not connected to the hub")
                                  }
+                                 if !hubAnswers { throw HerderError.Unreachable(detail: "\(machine.hosts[0]): timed out") }
                              }) { machine in
             guard machine.pass == nil else { return "hub" }
             throw HerderError.Unreachable(
@@ -439,34 +449,46 @@ import Testing
         #expect(join.topLine(device: "Mac")?.tone == .warning)
     }
 
-    @Test func closingFaceIDStopsAndSigningInAgainSignsInToTheRest() async {
+    /// A machine whose sign-in fails, or whose Face ID was closed, says so on its own row with
+    /// Try Again, and signing in goes on to the rest: none is left waiting behind it.
+    @Test func aFailedMachineDoesNotStopTheRest() async {
         var cancel = true
         var asked: [String] = []
         let join = FleetJoin(Self.link, known: { _ in nil }, check: Self.reach(down: ["10.0.4.1:7447"])) { machine in
             asked.append(machine.hosts[0])
             if machine.hosts[0] == "10.0.4.3:7447", cancel { throw ASAuthorizationError(.canceled) }
+            if machine.hosts[0] == "10.0.4.4:7447", cancel {
+                throw HerderError.Rejected(info: ErrorInfo(code: .badRequest, message: "busy"))
+            }
             return "ok"
         }
         await join.check()
         await join.run()
-        #expect(join.rows.map(\.state) == [.unreachable, .signedIn("ok"), .ready, .ready, .ready])
-        #expect(asked == ["10.0.4.2:7447", "10.0.4.3:7447"])
+        #expect(asked == ["10.0.4.2:7447", "10.0.4.3:7447", "10.0.4.4:7447", "10.0.4.5:7447"])
+        #expect(join.rows.map(\.state) == [.unreachable, .signedIn("ok"), .cancelled, .failed("busy"), .signedIn("ok")])
+        #expect(join.rows[2].status(device: "Mac", biometry: "Touch ID") == "Touch ID was closed")
+        #expect(join.rows[3].status(device: "Mac", biometry: "Touch ID") == "Couldn’t sign in: busy")
+        #expect(join.action(for: join.rows[2]) == "Try Again" && join.action(for: join.rows[3]) == "Try Again")
 
         cancel = false
         asked = []
-        await join.run()
-        // Signed in stays signed in; what was left ready is signed in to.
-        #expect(asked == ["10.0.4.3:7447", "10.0.4.4:7447", "10.0.4.5:7447"])
+        await join.signIn(join.rows[2].id)
+        await join.signIn(join.rows[3].id)
+        #expect(asked == ["10.0.4.3:7447", "10.0.4.4:7447"])
         #expect(join.rows.map(\.state) == [.unreachable, .signedIn("ok"), .signedIn("ok"), .signedIn("ok"), .signedIn("ok")])
     }
 
     /// Why a machine can't be reached goes by the address it shows, not a route through a hub.
-    @Test func saysWhyByTheAddressShown() {
-        func scope(_ hosts: String...) -> AddressScope { FleetJoin.scope(FleetMachine(hosts: hosts, fingerprint: "")) }
-        #expect(scope("100.64.0.1:7447") == .vpn && scope("box.tail1234.ts.net:7447") == .vpn && scope("[fd7a:115c:a1e0::1]:7447") == .vpn)
-        #expect(scope("192.168.1.147:7447", "100.71.3.22:7447") == .network, "the address shown is a home network's")
-        #expect(scope("hub://h-hub", "172.20.10.89:7447") == .network && scope("devbox.local") == .network)
-        #expect(scope("100.128.0.1:7447") == .anywhere)
+    @Test func saysWhyByHowItsRoutesFailed() {
+        func cause(_ hosts: String...) -> FleetJoin.Cause {
+            FleetJoin.cause(FleetMachine(hosts: hosts, fingerprint: ""), reason: nil, hubDown: false)
+        }
+        #expect(cause("100.64.0.1:7447") == .tailscale && cause("box.tail1234.ts.net:7447") == .tailscale)
+        #expect(cause("192.168.1.147:7447", "100.71.3.22:7447") == .network, "Tailscale is not its only way")
+        #expect(cause("devbox.local") == .network && cause("100.128.0.1:7447") == .anywhere)
+        let row = FleetJoin.Row(machine: FleetMachine(hosts: ["10.0.4.2:7447", "hub://h"], fingerprint: ""), state: .unreachable,
+                                reason: "10.0.4.2:7447: refused; hub://h: offline")
+        #expect(row.why == "refused")
         #expect(FleetJoin.list(["a", "b", "c"]) == "a, b and c")
     }
 

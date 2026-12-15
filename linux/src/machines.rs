@@ -174,6 +174,7 @@ impl Machines {
                 failed: Vec::new(),
                 left: Rc::default(),
                 after: Some(Rc::clone(&after)),
+                through_hub: false,
             };
             page.sign_in(&ops, dialog, &message, vec![machine.clone()], tries);
         });
@@ -501,6 +502,7 @@ impl Machines {
                 failed: Vec::new(),
                 left: Rc::clone(&left),
                 after: None,
+                through_hub: false,
             };
             page.sign_in(&ops, dialog, &message, machines, tries);
         });
@@ -542,6 +544,17 @@ impl Machines {
         mut machines: Vec<FleetMachine>,
         mut tries: Tries,
     ) {
+        if machines.is_empty() && !tries.through_hub {
+            // On the hub now, the machines behind it are reached through it, in the same pass.
+            let again = behind_hub(&tries.failed, tries.total);
+            tries.through_hub = true;
+            if !again.is_empty() {
+                tries.failed.retain(|(machine, _)| {
+                    !again.iter().any(|m| m.fingerprint == machine.fingerprint)
+                });
+                return self.sign_in(ops, dialog, message, again, tries);
+            }
+        }
         if machines.is_empty() {
             dialog.set_can_close(true);
             // What is left shows on Hub, with Sign in, once the dialog closes.
@@ -634,6 +647,25 @@ struct Tries {
     left: Rc<RefCell<Vec<FleetMachine>>>,
     /// Runs once every machine was tried.
     after: Option<Rc<dyn Fn()>>,
+    /// Whether the machines behind the hub were tried again through it, once on it.
+    through_hub: bool,
+}
+
+/// Of `failed`, the machines to try again through the hub once this computer is on it: each
+/// that failed only as it was not yet. None when no machine of the try was signed in to, as
+/// then no hub was.
+fn behind_hub(failed: &[(FleetMachine, Failed)], total: usize) -> Vec<FleetMachine> {
+    if failed.len() >= total {
+        return Vec::new();
+    }
+    failed
+        .iter()
+        .filter(|(machine, why)| {
+            matches!(why, Failed::Unreachable(reason)
+                if cause(machine, reason, false) == Cause::SignInToHub)
+        })
+        .map(|(machine, _)| machine.clone())
+        .collect()
 }
 
 /// The machines signing in left, kept in a file until this computer is on them, so Hub lists
@@ -938,18 +970,32 @@ fn machine_line(machine: &FleetMachine, why: &Failed, cause: Option<Cause>) -> S
             Cause::SignInToHub => {
                 format!("Can’t reach {name} through your hub: sign in to your hub first.")
             }
-            Cause::Tailscale => {
-                format!("Can’t reach {name}: Tailscale may be off on this computer.")
-            }
-            Cause::Home => format!(
-                "Can’t reach {name}: it’s on your home network. Join its Wi-Fi, or \
-                         import your router’s WireGuard config."
+            // Said as its route failed, never guessed from the address.
+            Cause::Tailscale => format!(
+                "Can’t reach {name}: {}. Its only addresses are Tailscale’s: check Tailscale \
+                 is on.",
+                shown_reason(machine, why)
             ),
-            Cause::Anywhere => {
-                format!("Can’t reach {name}: this computer may be on another network.")
-            }
+            Cause::Home => format!(
+                "Can’t reach {name}: {}. Join its Wi-Fi, or import your router’s WireGuard \
+                 config.",
+                shown_reason(machine, why)
+            ),
+            Cause::Anywhere => format!("Can’t reach {name}: {}.", shown_reason(machine, why)),
         },
     }
+}
+
+/// How the route to the address `machine` shows failed, as client-core said it in `why`:
+/// "timed out"; all of it when that route is not named.
+fn shown_reason(machine: &FleetMachine, why: &Failed) -> String {
+    let (Failed::Unreachable(reason) | Failed::Other(reason)) = why;
+    machine
+        .hosts
+        .iter()
+        .find(|host| !host.starts_with("hub://"))
+        .and_then(|host| route_reason(host, reason))
+        .unwrap_or_else(|| reason.clone())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1199,6 +1245,25 @@ mod tests {
         assert!(!dir.path().join("herder-gtk").join("unsigned").exists());
     }
 
+    /// A machine that failed only as this computer was not on the hub yet is tried again
+    /// through the hub, once another of the try was signed in to; with none signed in to, no
+    /// hub was, and none is.
+    #[test]
+    fn a_machine_behind_the_hub_is_tried_again_once_on_the_hub() {
+        let mut coingate = machine("coingate", "10.9.0.2:7447", "c");
+        coingate.hosts.push("hub://hub-1".to_owned());
+        let not_on_hub = Failed::Unreachable(
+            "10.9.0.2:7447: timed out; hub://hub-1: this device is not signed in to the hub \
+             hub-1, which this machine is reached through: sign in to your hub first"
+                .to_owned(),
+        );
+        let away = machine("away", "10.0.4.9:7447", "e");
+        let timed_out = Failed::Unreachable("10.0.4.9:7447: timed out".to_owned());
+        let failed = [(coingate.clone(), not_on_hub), (away, timed_out)];
+        assert_eq!(behind_hub(&failed, 3), [coingate]);
+        assert!(behind_hub(&failed, 2).is_empty());
+    }
+
     /// One machine's failure, as its row on Hub says it.
     #[test]
     fn a_failure_is_said_in_one_line_for_its_row() {
@@ -1283,10 +1348,11 @@ mod tests {
             )
             .as_deref(),
             Some(
-                "Can’t reach box: Tailscale may be off on this computer.\n\
-                 Can’t reach draugelis: it’s on your home network. Join its Wi-Fi, or import \
-                 your router’s WireGuard config.\n\
-                 Can’t reach vps: this computer may be on another network."
+                "Can’t reach box: timed out. Its only addresses are Tailscale’s: check \
+                 Tailscale is on.\n\
+                 Can’t reach draugelis: timed out. Join its Wi-Fi, or import your router’s \
+                 WireGuard config.\n\
+                 Can’t reach vps: timed out."
             )
         );
         assert_eq!(reach("[fd7a:115c:a1e0::1]:7447"), Reach::Tailscale);
@@ -1320,8 +1386,8 @@ mod tests {
         assert_eq!(
             left_line(&[timed_out(&hub), timed_out(&boxed)], 3, false).as_deref(),
             Some(
-                "Can’t reach hub: it’s on your home network. Join its Wi-Fi, or import your \
-                 router’s WireGuard config.\n\
+                "Can’t reach hub: timed out. Join its Wi-Fi, or import your router’s \
+                 WireGuard config.\n\
                  Can’t reach box through your hub: the hub itself can’t be reached."
             )
         );

@@ -66,6 +66,11 @@ final class FleetJoin {
         case checking
         /// Reached: signing in is next.
         case ready
+        /// Reached only through the hub, which this device is not signed in to yet: it is
+        /// signed in to through the hub right after the hub.
+        case throughHub
+        /// Face ID was closed on it; the others went on.
+        case cancelled
         /// No address of it answered.
         case unreachable
         case signingIn
@@ -83,15 +88,16 @@ final class FleetJoin {
         var pending: Bool {
             switch self {
             case .added, .signedIn, .signingIn: false
-            case .checking, .ready, .unreachable, .otherPasskey, .unknownPerson, .notVerified, .failed: true
+            case .checking, .ready, .throughHub, .cancelled, .unreachable, .otherPasskey, .unknownPerson, .notVerified,
+                 .failed: true
             }
         }
 
         /// Whether it waits on you: a cause shown with its fix.
         var needsYou: Bool {
             switch self {
-            case .unreachable, .otherPasskey, .unknownPerson, .notVerified, .failed: true
-            case .added, .checking, .ready, .signingIn, .signedIn: false
+            case .unreachable, .cancelled, .otherPasskey, .unknownPerson, .notVerified, .failed: true
+            case .added, .checking, .ready, .throughHub, .signingIn, .signedIn: false
             }
         }
 
@@ -113,6 +119,14 @@ final class FleetJoin {
 
         /// Why it can't be reached, from how its routes failed.
         var cause: Cause { FleetJoin.cause(machine, reason: reason, hubDown: hubDown) }
+
+        /// How the route to the address it shows failed, as client-core said it: "timed out";
+        /// the whole reason when that route is not named in it.
+        var why: String? {
+            guard let reason, !reason.isEmpty else { return nil }
+            let shown = machine.hosts.first { !$0.hasPrefix(MachineRow.hubRoute) }
+            return shown.flatMap { FleetJoin.reason(of: $0, in: reason) } ?? reason
+        }
 
         /// The machine's name on this device once on it, else the one the link gives it, else
         /// its address.
@@ -253,44 +267,53 @@ final class FleetJoin {
         } catch {
             note(error, at: index)
             let state = Self.state(of: error)
-            // A machine behind the hub the link brings is reached once this device is on that
-            // hub, which comes first: it is tried then.
-            rows[index].state = state == .unreachable && behindHub(rows[index].machine) ? .ready : state
+            // A machine behind the hub is reached once this device is on the hub, which comes
+            // first: it is tried through the hub then, and does not look broken till then.
+            rows[index].state = state == .unreachable && waitsForHub(rows[index]) ? .throughHub : state
         }
     }
 
-    /// Whether `machine` is reached through a hub this device signs in to from the link.
-    private func behindHub(_ machine: FleetMachine) -> Bool {
-        machine.hosts.contains { $0.hasPrefix("hub://") }
-            && rows.contains { $0.machine.pass != nil && $0.state != .unreachable }
+    /// Whether `row`'s machine is reached through a hub this device is not on yet: one the
+    /// link brings, or one client-core said this device is not signed in to.
+    private func waitsForHub(_ row: Row) -> Bool {
+        guard row.machine.hosts.contains(where: { $0.hasPrefix(MachineRow.hubRoute) }) else { return false }
+        return row.cause == .signInToHub
+            || rows.contains { $0.machine.pass != nil && $0.state != .unreachable && $0.state.pending }
     }
 
     /// Signs in to each machine reached, in the link's order, the hub first; then, on the hub,
-    /// tries again each machine that could not be reached, through the hub now.
+    /// to each machine reached through it, in the same pass. A machine that fails, or whose
+    /// Face ID was closed, says so on its row, and the rest go on.
     func run() async {
         guard !running else { return }
         running = true
         started = true
         defer { running = false }
         for index in rows.indices where rows[index].state == .ready {
-            guard await signIn(at: index) else { return }
+            await signIn(at: index)
         }
         await throughHub()
     }
 
-    /// Once this device is on a hub, the machines behind it that could not be reached are
-    /// reached through it: each is tried again, and signed in to once it answers.
+    /// Once this device is on a hub, the machines behind it are reached through it: each is
+    /// tried again, and signed in to once it answers. One still not reached says why.
     private func throughHub() async {
         // A link names its hub only by the pass it carries, so any machine signed in to may be it.
         let onHub = rows.contains { !$0.state.pending && $0.state != .signingIn }
         let behind = rows.indices.filter { index in
-            rows[index].state == .unreachable
+            rows[index].state == .throughHub
+                || rows[index].state == .unreachable
                 && rows[index].machine.hosts.contains { $0.hasPrefix(MachineRow.hubRoute) }
         }
-        guard onHub, !behind.isEmpty else { return }
-        await check(behind)
-        for index in behind where rows[index].state == .ready {
-            guard await signIn(at: index) else { return }
+        if onHub && !behind.isEmpty {
+            await check(behind)
+            for index in behind where rows[index].state == .ready {
+                await signIn(at: index)
+            }
+        }
+        // No hub to go through after all: it says why it can't be reached.
+        for index in behind where rows[index].state == .throughHub {
+            rows[index].state = .unreachable
         }
     }
 
@@ -302,7 +325,8 @@ final class FleetJoin {
         started = true
         defer { running = false }
         if rows[index].state != .ready { await check([index]) }
-        guard rows[index].state == .ready, await signIn(at: index) else { return }
+        guard rows[index].state == .ready else { return }
+        await signIn(at: index)
         await throughHub()
     }
 
@@ -333,8 +357,9 @@ final class FleetJoin {
         await check(again)
         guard started else { return }
         for index in again where rows[index].state == .ready {
-            guard await signIn(at: index) else { return }
+            await signIn(at: index)
         }
+        await throughHub()
     }
 
     /// Whether to offer a WireGuard config: a machine could not be reached.
@@ -355,19 +380,17 @@ final class FleetJoin {
         tunnelled = wireGuard.tunnels().contains { $0.hub == nil }
     }
 
-    /// False when Face ID was closed, which stops signing in.
-    private func signIn(at index: Int) async -> Bool {
+    /// Signs in to the machine at `index`; how it went shows on its row.
+    private func signIn(at index: Int) async {
         rows[index].state = .signingIn
         do {
             rows[index].state = .signedIn(try await signer(rows[index].machine))
         } catch where isCancelled(error) {
-            rows[index].state = .ready
-            return false
+            rows[index].state = .cancelled
         } catch {
             note(error, at: index)
             rows[index].state = Self.state(of: error)
         }
-        return true
     }
 
     /// Keeps how the routes of the machine at `index` failed, and whether the link's hub,
@@ -384,7 +407,11 @@ final class FleetJoin {
     /// Notes on each machine that can't be reached whether the link's hub can't be either.
     private func noteHub() {
         let down = rows.contains { $0.machine.pass != nil && $0.state == .unreachable }
-        for index in rows.indices { rows[index].hubDown = down }
+        for index in rows.indices {
+            rows[index].hubDown = down
+            // With the hub out of reach, a machine behind it can't be reached either: it says so.
+            if down && rows[index].state == .throughHub { rows[index].state = .unreachable }
+        }
     }
 
     /// Why a machine of a link can't be reached, from how its routes failed, not guessed from
@@ -465,6 +492,14 @@ final class FleetJoin {
     var signedIn: Int { rows.filter { if case .signedIn = $0.state { true } else { false } }.count }
     var pending: Int { rows.filter(\.state.pending).count }
     var ready: Int { rows.filter { $0.state == .ready }.count }
+    /// The machines the one button signs in to: those reached, and those reached through the
+    /// hub once on it.
+    var toSign: Int { rows.filter { $0.state == .ready || $0.state == .throughHub }.count }
+
+    /// The one button: what it does, "Sign in to 3 machines with Touch ID".
+    func signInTitle(biometry: String) -> String {
+        "Sign in to \(toSign == 1 ? "1 machine" : "\(toSign) machines") with \(biometry)"
+    }
     /// The machines that need you, by name.
     var left: [String] { rows.filter(\.state.needsYou).map(\.name) }
 
@@ -568,7 +603,9 @@ extension FleetJoin.Row {
         switch state {
         case .added: "Already on this \(device)"
         case .checking: "Checking…"
-        case .ready: "Ready"
+        case .ready: "Waiting for you to sign in"
+        case .throughHub: "Connects through your hub once you’re signed in to it"
+        case .cancelled: "\(biometry) was closed"
         case .signingIn: "Signing in…"
         case .signedIn: "Signed in"
         case .unreachable where briefly: "Can’t reach it"
@@ -577,9 +614,8 @@ extension FleetJoin.Row {
             case .throughHub(let why): "Can’t reach it through your hub: \(why ?? "the hub couldn’t reach it")"
             case .hubDown: "Can’t reach it through your hub: the hub itself can’t be reached"
             case .signInToHub: "Can’t reach it through your hub: this \(device) isn’t signed in to your hub yet"
-            case .tailscale: "Can’t reach it: Tailscale may be off on this \(device)"
-            case .network: "Can’t reach it: it’s on your home network"
-            case .anywhere: "Can’t reach it: this \(device) may be on another network"
+            // Said as its route failed, never guessed from the address.
+            case .tailscale, .network, .anywhere: "Can’t reach it: \(why ?? "no address of it answered")"
             }
         case .otherPasskey(let places): "Knows you by another passkey: \(places)"
         case .unknownPerson(let owners): owners.first.map { "Ask \($0) to add you" } ?? "Ask its owner to add you"
@@ -598,7 +634,7 @@ extension FleetJoin.Row {
             case .throughHub: "Check that it’s on and linked to your hub, then try again."
             case .hubDown: "Reach your hub first: join its Wi-Fi or import your router’s WireGuard config, then try again."
             case .signInToHub: "Sign in to your hub first, then try again."
-            case .tailscale: "Turn Tailscale on, then try again."
+            case .tailscale: "Its only addresses are Tailscale’s: check Tailscale is on, then try again."
             case .network: "Join the Wi-Fi it’s on, or import your router’s WireGuard config, then try again."
             case .anywhere: "Join the network it is on, then try again."
             }
@@ -611,7 +647,7 @@ extension FleetJoin.Row {
                 : owners.count == 1 ? "" : "Its other owners: \(ListFormatter.localizedString(byJoining: Array(owners.dropFirst())))."
         case .notVerified:
             "Your password manager signed without \(biometry), and machines need it. Try again and confirm with \(biometry)."
-        case .added, .checking, .ready, .signingIn, .signedIn, .failed: ""
+        case .added, .checking, .ready, .throughHub, .cancelled, .signingIn, .signedIn, .failed: ""
         }
     }
 }
@@ -1024,12 +1060,12 @@ struct JoinFleetButtons: View {
 
     var body: some View {
         Spacer()
-        if join.ready > 0 || join.running || !join.started && join.pending > 0 {
+        if join.toSign > 0 || join.running || !join.started && join.pending > 0 {
             if join.started && !join.running {
                 close("Finish Later", style: .secondary).frame(maxWidth: 140)
             }
-            ActionButton(title: "Sign In with \(biometry)", style: .primary) { await join.run() }
-                .frame(maxWidth: 240)
+            ActionButton(title: join.signInTitle(biometry: biometry), style: .primary) { await join.run() }
+                .frame(maxWidth: 300)
                 .disabled(join.running || join.ready == 0)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("join-fleet")
@@ -1098,6 +1134,8 @@ private struct JoinRow: View {
         case .added, .signedIn: .done
         case .checking, .signingIn: .working
         case .ready: .ready
+        case .throughHub: .waiting
+        case .cancelled: .needsYou
         case .unreachable, .otherPasskey, .unknownPerson, .notVerified: .needsYou
         case .failed: .failed
         }

@@ -408,7 +408,7 @@ every machine a hub you are on lists that this device is not on; once nothing
 is left the title reads "This iPhone is on all 5 machines" and the bar reaches Done. Marks:
 ✓ green on it, `!` amber needs you, ✗ red unexplained, a spinner while reached or signing in,
 a green dot ready.
-Closing Face ID stops; **Sign In** again signs in to what is left. A machine this device has
+A machine reached only through the hub waits, neutral, with "Connects through your hub once you’re signed in to it", and is signed in to through the hub right after it, in the same pass. A reached machine reads "Waiting for you to sign in", and the button says what it does: "Sign in to 3 machines with Touch ID". A machine that fails, or whose Face ID is closed, says so on its own row with its Try Again, and the rest go on. A machine that can't be reached says how its route failed, never a guess. A machine this device has
 already shows "Already on this iPhone" and is never signed in again. A device with no machines
 shows Welcome instead (§4.10), which signs in to the machines inside its own flow rather than in
 `JoinFleetSheet`. `AddDeviceScreenshotTests` draws the device of yours waiting, and with a
