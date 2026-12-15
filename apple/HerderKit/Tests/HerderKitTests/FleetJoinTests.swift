@@ -129,7 +129,7 @@ import Testing
         #expect(join.subtitle == "Three need you. Fix them here, or come back to them later.")
         #expect(join.hint(biometry: "Face ID") == "Left to do: 10.0.4.2, 10.0.4.3 and 10.0.4.4. Scan the code again to finish.")
         #expect(join.rows[1].status(device: "iPhone", biometry: "Face ID") == "Can’t reach it: it’s on your home network")
-        #expect(join.rows[1].fix(biometry: "Face ID") == "Join the Wi-Fi it’s on, or turn on Tailscale, then try again.")
+        #expect(join.rows[1].fix(biometry: "Face ID") == "Join the Wi-Fi it’s on, or import your router’s WireGuard config, then try again.")
         #expect(join.unreachable(device: "iPhone") == nil, "the others answered")
         #expect(join.rows[2].status(device: "iPhone", biometry: "Face ID") == "Ask Tomas to add you")
         #expect(join.rows[3].status(device: "iPhone", biometry: "Face ID") == "Couldn’t sign in: this device is paired already")
@@ -214,12 +214,69 @@ import Testing
         #expect(join.rows.map(\.machine.fingerprint) == [hub.fingerprint, Self.machine(1).fingerprint, tailnet.fingerprint])
         await join.check()
         #expect(join.noneAnswered)
-        #expect(join.unreachable(device: "Mac") == "This Mac can’t reach your hub or machines. Join the Wi-Fi they’re on, or turn on Tailscale.")
+        #expect(join.unreachable(device: "Mac") == "This Mac can’t reach your hub or machines. Join the Wi-Fi they’re on, or import your router’s WireGuard config.")
         #expect(join.rows[2].status(device: "Mac", biometry: "Touch ID", briefly: true) == "Can’t reach it")
         #expect(join.rows[2].fix(biometry: "Touch ID", briefly: true).isEmpty)
         // Alone, each says why by the address it shows.
         #expect(join.rows[2].status(device: "Mac", biometry: "Touch ID") == "Can’t reach it: Tailscale may be off on this Mac")
         #expect(join.rows[1].status(device: "Mac", biometry: "Touch ID") == "Can’t reach it: it’s on your home network")
+    }
+
+    /// Tailscale is named only where it is the only way to every machine.
+    @Test func onlyTailscaleMachinesAskForTailscale() async {
+        let tailnet = { (n: Int) in
+            FleetMachine(hosts: ["100.124.135.\(n):7447"], fingerprint: String(repeating: "a\(n)", count: 32), name: "box\(n)")
+        }
+        let join = FleetJoin(FleetLink(person: Self.person, machines: [tailnet(1), tailnet(2)]), known: { _ in nil },
+                             check: { _ in throw HerderError.Unreachable(detail: "down") }) { _ in "ok" }
+        await join.check()
+        #expect(join.unreachable(device: "Mac") == "This Mac can’t reach your machines. Turn on Tailscale.")
+    }
+
+    /// A machine linked to the hub, away from home, is reached through the hub: when that
+    /// fails it says so, with the hub's reason, and never blames Tailscale for an address of
+    /// its own it shows first.
+    @Test func aMachineBehindTheHubSaysWhyTheHubCouldNotReachIt() async {
+        var hub = Self.machine(2)
+        hub.pass = SignInPass(wireguard: nil, relay: nil)
+        let box = FleetMachine(hosts: ["100.124.135.114:7447", "hub://h-hub"], fingerprint: String(repeating: "aa", count: 32),
+                               name: "box")
+        var hubAnswers = true
+        let join = FleetJoin(FleetLink(person: Self.person, machines: [hub, box]), known: { _ in nil },
+                             check: { machine in
+                                 if machine.pass == nil || !hubAnswers {
+                                     throw HerderError.Unreachable(detail: "\(machine.hosts[0]): timed out")
+                                 }
+                             }) { machine in
+            guard machine.pass == nil else { return "hub" }
+            throw HerderError.Unreachable(
+                detail: "100.124.135.114:7447: no answer in 5s; hub://h-hub: box is not connected to the hub")
+        }
+        await join.check()
+        await join.run()
+        #expect(join.rows[1].state == .unreachable)
+        #expect(join.rows[1].status(device: "Mac", biometry: "Touch ID")
+            == "Can’t reach it through your hub: box is not connected to the hub")
+        #expect(join.rows[1].fix(biometry: "Touch ID") == "Check that it’s on and linked to your hub, then try again.")
+
+        // The hub itself not answering is said as such.
+        hubAnswers = false
+        let away = FleetJoin(FleetLink(person: Self.person, machines: [hub, box]), known: { _ in nil },
+                             check: { machine in
+                                 if machine.pass == nil || !hubAnswers {
+                                     throw HerderError.Unreachable(detail: "\(machine.hosts[0]): timed out")
+                                 }
+                             }) { machine in
+            throw HerderError.Unreachable(detail: "\(machine.hosts[0]): timed out; hub://h-hub: no answer")
+        }
+        await away.check()
+        await away.run()
+        #expect(away.rows[1].status(device: "Mac", biometry: "Touch ID")
+            == "Can’t reach it through your hub: the hub itself can’t be reached")
+        #expect(FleetJoin.cause(box, reason: "hub://h-hub: this device is not signed in to the hub h-hub", hubDown: false)
+            == .hubDown)
+        #expect(FleetJoin.reason(of: "hub://h-hub", in: "10.0.4.1:7447: refused; hub://h-hub: offline: try later; wg://home/10.0.4.1:7447: no handshake")
+            == "offline: try later")
     }
 
     /// Away from home, a WireGuard config imported on the sign-in step tries every machine
@@ -291,7 +348,7 @@ import Testing
                                             allowedIps: ["0.0.0.0/0", "::/0"], up: true)]
         }
         await join.check()
-        #expect(join.topLine(device: "Mac")?.text == "This Mac can’t reach your machines. Join the Wi-Fi they’re on, or turn on Tailscale.")
+        #expect(join.topLine(device: "Mac")?.text == "This Mac can’t reach your machines. Join the Wi-Fi they’re on, or import your router’s WireGuard config.")
         let retrying = try join.importWireGuard(name: "WireGuard", config: "[Interface]")
         #expect(join.tunnelled)
         await retrying.value

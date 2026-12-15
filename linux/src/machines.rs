@@ -488,7 +488,7 @@ impl Machines {
                     let away = tries
                         .failed
                         .iter()
-                        .any(|(_, why)| *why == Failed::Unreachable);
+                        .any(|(_, why)| matches!(why, Failed::Unreachable(_)));
                     if away && !dialog.has_response("wireguard") {
                         dialog.add_response("wireguard", "Import WireGuard config…");
                     }
@@ -558,13 +558,14 @@ struct Tries {
 /// Why signing in to a machine failed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failed {
-    /// No address of it answered.
-    Unreachable,
+    /// No address of it answered: how each route failed, as client-core says it
+    /// ("10.0.4.2:7447: timed out; hub://h1: …").
+    Unreachable(String),
     /// Anything else, in words.
     Other(String),
 }
 
-/// How far an address reaches, which says why a machine there can't be reached.
+/// How far an address reaches.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Reach {
     /// Tailscale's 100.64.0.0/10, fd7a:115c:a1e0::/48 or `*.ts.net`.
@@ -574,19 +575,65 @@ enum Reach {
     Anywhere,
 }
 
-/// How far `machine`'s first address but a route through a hub reaches: the one shown.
-fn reach(machine: &FleetMachine) -> Reach {
-    let Some(host) = machine
-        .hosts
-        .iter()
-        .find(|host| !host.starts_with("hub://"))
-        .or(machine.hosts.first())
-    else {
-        return Reach::Anywhere;
-    };
-    let host = host
-        .split_once("://")
-        .map_or(host.as_str(), |(_, rest)| rest);
+/// Why a machine of a link can't be reached, from how its routes failed, not guessed from the
+/// address it shows.
+#[derive(Clone, Debug, PartialEq)]
+enum Cause {
+    /// It is linked to a hub, the route away from home, and the hub could not reach it: why,
+    /// as the hub said.
+    ThroughHub(Option<String>),
+    /// It is linked to a hub, and the hub itself could not be reached.
+    HubDown,
+    /// Its only addresses are Tailscale's.
+    Tailscale,
+    /// It is on a home network this computer is not on.
+    Home,
+    Anywhere,
+}
+
+/// Why `machine` can't be reached: `reason` is client-core's, each route's address with how
+/// it failed; `hub_down` whether the link's hub could not be reached either.
+fn cause(machine: &FleetMachine, reason: &str, hub_down: bool) -> Cause {
+    if let Some(hub) = machine.hosts.iter().find(|host| host.starts_with("hub://")) {
+        let why = route_reason(hub, reason);
+        if hub_down
+            || why
+                .as_deref()
+                .is_some_and(|why| why.contains("not signed in to the hub"))
+        {
+            return Cause::HubDown;
+        }
+        return Cause::ThroughHub(why);
+    }
+    let reaches: Vec<Reach> = machine.hosts.iter().map(|host| reach(host)).collect();
+    if !reaches.is_empty() && reaches.iter().all(|reach| *reach == Reach::Tailscale) {
+        Cause::Tailscale
+    } else if reaches.contains(&Reach::Home) {
+        Cause::Home
+    } else {
+        Cause::Anywhere
+    }
+}
+
+/// How the route to `address` failed, in client-core's `reason`, where each route's failure
+/// follows its address and the next one follows "; ".
+fn route_reason(address: &str, reason: &str) -> Option<String> {
+    static NEXT: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"; (\[[0-9a-fA-F:]+\]|[A-Za-z0-9.+-]+://|[A-Za-z0-9.-]+:[0-9]+)").ok()
+    });
+    let start = reason.find(&format!("{address}: "))? + address.len() + 2;
+    let rest = &reason[start..];
+    let end = NEXT
+        .as_ref()
+        .and_then(|next| next.find(rest))
+        .map_or(rest.len(), |found| found.start());
+    let why = rest[..end].trim();
+    (!why.is_empty()).then(|| why.to_owned())
+}
+
+/// How far `host`, an address of a machine, reaches.
+fn reach(host: &str) -> Reach {
+    let host = host.split_once("://").map_or(host, |(_, rest)| rest);
     let host = host.split('/').next().unwrap_or_default();
     let host = match host.strip_prefix('[') {
         Some(rest) => rest.split(']').next().unwrap_or_default(),
@@ -635,7 +682,18 @@ fn left_line(failed: &[(FleetMachine, Failed)], total: usize, tunnelled: bool) -
     if failed.is_empty() {
         return None;
     }
-    if failed.len() == total && failed.iter().all(|(_, why)| *why == Failed::Unreachable) {
+    // The link's hub could not be reached: the machines behind it can't be either.
+    let hub_down = failed
+        .iter()
+        .any(|(m, why)| m.pass.is_some() && matches!(why, Failed::Unreachable(_)));
+    let causes: Vec<Option<Cause>> = failed
+        .iter()
+        .map(|(machine, why)| match why {
+            Failed::Unreachable(reason) => Some(cause(machine, reason, hub_down)),
+            Failed::Other(_) => None,
+        })
+        .collect();
+    if failed.len() == total && causes.iter().all(Option::is_some) {
         if tunnelled {
             return Some(
                 "WireGuard is on but your router didn’t answer: check the VPN on your router."
@@ -650,29 +708,48 @@ fn left_line(failed: &[(FleetMachine, Failed)], total: usize, tunnelled: bool) -
             "your machines"
         };
         let they = if total == 1 { "it’s" } else { "they’re" };
+        // Tailscale only where it is the only way to every one of them.
+        if causes.iter().all(|cause| *cause == Some(Cause::Tailscale)) {
+            return Some(format!(
+                "This computer can’t reach {what}. Turn on Tailscale."
+            ));
+        }
         return Some(format!(
-            "This computer can’t reach {what}. Join the Wi-Fi {they} on, or turn on Tailscale."
+            "This computer can’t reach {what}. Join the Wi-Fi {they} on, or import your \
+             router’s WireGuard config."
         ));
     }
     let lines: Vec<String> = failed
         .iter()
-        .map(|(machine, why)| {
+        .zip(causes)
+        .map(|((machine, why), cause)| {
             let name = machine
                 .name
                 .clone()
                 .filter(|name| !name.is_empty())
                 .or_else(|| machine.hosts.first().cloned())
                 .unwrap_or_default();
-            match why {
-                Failed::Other(why) => format!("{name}: {why}"),
-                Failed::Unreachable => match reach(machine) {
-                    Reach::Tailscale => {
+            match (why, cause) {
+                (Failed::Other(why), _) | (Failed::Unreachable(why), None) => {
+                    format!("{name}: {why}")
+                }
+                (Failed::Unreachable(_), Some(cause)) => match cause {
+                    Cause::ThroughHub(why) => format!(
+                        "Can’t reach {name} through your hub: {}. Check that it’s on and \
+                         linked to your hub.",
+                        why.as_deref().unwrap_or("the hub couldn’t reach it")
+                    ),
+                    Cause::HubDown => format!(
+                        "Can’t reach {name} through your hub: the hub itself can’t be reached."
+                    ),
+                    Cause::Tailscale => {
                         format!("Can’t reach {name}: Tailscale may be off on this computer.")
                     }
-                    Reach::Home => format!(
-                        "Can’t reach {name}: it’s on your home network. Join its Wi-Fi, or turn on Tailscale."
+                    Cause::Home => format!(
+                        "Can’t reach {name}: it’s on your home network. Join its Wi-Fi, or \
+                         import your router’s WireGuard config."
                     ),
-                    Reach::Anywhere => {
+                    Cause::Anywhere => {
                         format!("Can’t reach {name}: this computer may be on another network.")
                     }
                 },
@@ -939,20 +1016,25 @@ mod tests {
         assert_eq!(names, ["hub", "draugelis", "behind"]);
     }
 
-    /// Why a machine can't be reached goes by the address tried; when none answered, one line
-    /// says so for all.
+    /// Why a machine can't be reached goes by how its routes failed; when none answered, one
+    /// line says so for all, naming Tailscale only where it is the only way.
     #[test]
-    fn says_why_by_the_address_and_once_when_none_answered() {
+    fn says_why_by_the_routes_and_once_when_none_answered() {
         let tailnet = machine("box", "100.124.135.114:7447", "a");
         let home = machine("draugelis", "192.168.1.147:7447", "b");
         let public = machine("vps", "203.0.113.5:7447", "c");
-        let unreachable = |m: &FleetMachine| (m.clone(), Failed::Unreachable);
+        let unreachable = |m: &FleetMachine| (m.clone(), Failed::Unreachable("timed out".into()));
         assert_eq!(left_line(&[], 2, false), None);
         assert_eq!(
             left_line(&[unreachable(&tailnet), unreachable(&home)], 2, false).as_deref(),
             Some(
-                "This computer can’t reach your machines. Join the Wi-Fi they’re on, or turn on Tailscale."
+                "This computer can’t reach your machines. Join the Wi-Fi they’re on, or import \
+                 your router’s WireGuard config."
             )
+        );
+        assert_eq!(
+            left_line(&[unreachable(&tailnet)], 1, false).as_deref(),
+            Some("This computer can’t reach your machine. Turn on Tailscale.")
         );
         assert_eq!(
             left_line(
@@ -967,18 +1049,64 @@ mod tests {
             .as_deref(),
             Some(
                 "Can’t reach box: Tailscale may be off on this computer.\n\
-                 Can’t reach draugelis: it’s on your home network. Join its Wi-Fi, or turn on Tailscale.\n\
+                 Can’t reach draugelis: it’s on your home network. Join its Wi-Fi, or import \
+                 your router’s WireGuard config.\n\
                  Can’t reach vps: this computer may be on another network."
             )
         );
-        assert_eq!(
-            reach(&machine("x", "[fd7a:115c:a1e0::1]:7447", "a")),
-            Reach::Tailscale
+        assert_eq!(reach("[fd7a:115c:a1e0::1]:7447"), Reach::Tailscale);
+        assert_eq!(reach("devbox.local:7447"), Reach::Home);
+    }
+
+    /// A machine linked to the hub is reached through the hub away from home: it says why the
+    /// hub could not reach it, or that the hub itself can't be reached, never Tailscale for an
+    /// address of its own.
+    #[test]
+    fn a_machine_behind_the_hub_says_why_the_hub_could_not_reach_it() {
+        let mut boxed = machine("box", "100.124.135.114:7447", "a");
+        boxed.hosts.push("hub://h-hub".to_owned());
+        let failed = Failed::Unreachable(
+            "100.124.135.114:7447: no answer in 5s; hub://h-hub: box is not connected to the hub"
+                .into(),
         );
-        assert_eq!(reach(&machine("x", "devbox.local:7447", "a")), Reach::Home);
-        let mut routed = machine("x", "hub://h-hub", "a");
-        routed.hosts.push("172.20.10.89:7447".to_owned());
-        assert_eq!(reach(&routed), Reach::Home);
+        assert_eq!(
+            left_line(&[(boxed.clone(), failed)], 2, false).as_deref(),
+            Some(
+                "Can’t reach box through your hub: box is not connected to the hub. Check that \
+                 it’s on and linked to your hub."
+            )
+        );
+        let mut hub = machine("hub", "172.20.40.200:7447", "b");
+        hub.pass = Some(herder_protocol::SignInPass {
+            wireguard: None,
+            relay: None,
+        });
+        let timed_out = |m: &FleetMachine| (m.clone(), Failed::Unreachable("timed out".into()));
+        assert_eq!(
+            left_line(&[timed_out(&hub), timed_out(&boxed)], 3, false).as_deref(),
+            Some(
+                "Can’t reach hub: it’s on your home network. Join its Wi-Fi, or import your \
+                 router’s WireGuard config.\n\
+                 Can’t reach box through your hub: the hub itself can’t be reached."
+            )
+        );
+        assert_eq!(
+            cause(
+                &boxed,
+                "hub://h-hub: this device is not signed in to the hub h-hub",
+                false
+            ),
+            Cause::HubDown
+        );
+        assert_eq!(
+            route_reason(
+                "hub://h-hub",
+                "10.0.4.1:7447: refused; hub://h-hub: offline: try later; \
+                 wg://home/10.0.4.1:7447: no handshake"
+            )
+            .as_deref(),
+            Some("offline: try later")
+        );
     }
 
     /// With a WireGuard config imported, the line says the router didn't answer, not which
@@ -987,7 +1115,7 @@ mod tests {
     fn with_wireguard_the_line_says_the_router_did_not_answer() {
         let home = machine("draugelis", "192.168.1.147:7447", "b");
         assert_eq!(
-            left_line(&[(home, Failed::Unreachable)], 1, true).as_deref(),
+            left_line(&[(home, Failed::Unreachable("timed out".into()))], 1, true).as_deref(),
             Some("WireGuard is on but your router didn’t answer: check the VPN on your router.")
         );
     }

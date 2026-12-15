@@ -278,7 +278,7 @@ impl MachineOps for Fleet {
                 .await
                 .map(|machine| machine.name)
                 .map_err(|err| match err {
-                    Error::Unreachable { .. } => machines::Failed::Unreachable,
+                    Error::Unreachable { message } => machines::Failed::Unreachable(message),
                     err => machines::Failed::Other(describe(err)),
                 });
             let _ = done_tx.send(result);

@@ -777,7 +777,11 @@ impl crate::machines::MachineOps for FakeOps {
         self.0.borrow_mut().push(machine);
         if away && self.1.borrow().is_empty() {
             // Later, as the client answers: never within the response that asked.
-            glib::idle_add_local_once(move || done(Err(crate::machines::Failed::Unreachable)));
+            glib::idle_add_local_once(move || {
+                done(Err(crate::machines::Failed::Unreachable(
+                    "timed out".to_owned(),
+                )))
+            });
             return;
         }
         shown("K7Q-4PD".to_owned());
@@ -941,7 +945,8 @@ fn a_device_away_imports_a_wireguard_config_and_signs_in_through_it() {
     assert!(
         has(
             &window.window_texts(),
-            "This computer can’t reach your machines. Join the Wi-Fi they’re on, or turn on Tailscale."
+            "This computer can’t reach your machines. Join the Wi-Fi they’re on, or import your \
+             router’s WireGuard config."
         ),
         "{:?}",
         window.window_texts()

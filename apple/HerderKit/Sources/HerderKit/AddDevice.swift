@@ -105,7 +105,14 @@ final class FleetJoin {
     struct Row: Identifiable, Equatable {
         let machine: FleetMachine
         var state: State
+        /// How each of its routes failed, as client-core says it, while it can't be reached.
+        var reason: String? = nil
+        /// Whether the hub of the link could not be reached either when it failed.
+        var hubDown = false
         var id: String { machine.fingerprint }
+
+        /// Why it can't be reached, from how its routes failed.
+        var cause: Cause { FleetJoin.cause(machine, reason: reason, hubDown: hubDown) }
 
         /// The machine's name on this device once on it, else the one the link gives it, else
         /// its address.
@@ -234,6 +241,8 @@ final class FleetJoin {
                 group.addTask { await self.check(at: index) }
             }
         }
+        // The hub is checked at the same time as the machines behind it.
+        noteHub()
     }
 
     private func check(at index: Int) async {
@@ -242,6 +251,7 @@ final class FleetJoin {
             try await reach(rows[index].machine)
             rows[index].state = .ready
         } catch {
+            note(error, at: index)
             let state = Self.state(of: error)
             // A machine behind the hub the link brings is reached once this device is on that
             // hub, which comes first: it is tried then.
@@ -315,9 +325,70 @@ final class FleetJoin {
             rows[index].state = .ready
             return false
         } catch {
+            note(error, at: index)
             rows[index].state = Self.state(of: error)
         }
         return true
+    }
+
+    /// Keeps how the routes of the machine at `index` failed, and whether the link's hub,
+    /// which its route through the hub needs, could not be reached either.
+    private func note(_ error: Error, at index: Int) {
+        if case .Unreachable(let detail)? = error as? HerderError {
+            rows[index].reason = detail
+        } else {
+            rows[index].reason = nil
+        }
+        noteHub()
+    }
+
+    /// Notes on each machine that can't be reached whether the link's hub can't be either.
+    private func noteHub() {
+        let down = rows.contains { $0.machine.pass != nil && $0.state == .unreachable }
+        for index in rows.indices { rows[index].hubDown = down }
+    }
+
+    /// Why a machine of a link can't be reached, from how its routes failed, not guessed from
+    /// the address it shows.
+    enum Cause: Equatable {
+        /// It is linked to a hub, the route away from home, and the hub could not reach it:
+        /// why, as the hub said.
+        case throughHub(String?)
+        /// It is linked to a hub, and the hub itself could not be reached.
+        case hubDown
+        /// Its only addresses are Tailscale's.
+        case tailscale
+        /// It is on a home network this device is not on.
+        case network
+        case anywhere
+    }
+
+    /// Why `machine` can't be reached: `reason` is client-core's, each route's address with
+    /// how it failed ("10.0.4.2:7447: timed out; hub://h1: …"); `hubDown` whether the link's hub
+    /// could not be reached either.
+    nonisolated static func cause(_ machine: FleetMachine, reason: String?, hubDown: Bool) -> Cause {
+        if let hub = machine.hosts.first(where: { $0.hasPrefix(MachineRow.hubRoute) }) {
+            let why = reason.flatMap { Self.reason(of: hub, in: $0) }
+            if hubDown || why?.contains("not signed in to the hub") == true { return .hubDown }
+            return .throughHub(why)
+        }
+        let scopes = machine.hosts.map(AddressScope.init)
+        if !scopes.isEmpty && scopes.allSatisfy({ $0 == .vpn }) { return .tailscale }
+        return scopes.contains(.network) ? .network : .anywhere
+    }
+
+    /// How the route to `address` failed, in client-core's `reason`, where each route's
+    /// failure follows its address and the next one follows "; ".
+    nonisolated static func reason(of address: String, in reason: String) -> String? {
+        guard let start = reason.range(of: "\(address): ") else { return nil }
+        var rest = reason[start.upperBound...]
+        // The next route starts with an address: a host, an IP or a scheme's.
+        if let next = rest.range(of: #"; (\[[0-9a-fA-F:]+\]|[A-Za-z0-9.+-]+://|[A-Za-z0-9.-]+:[0-9]+)"#,
+                                 options: .regularExpression) {
+            rest = rest[..<next.lowerBound]
+        }
+        let why = rest.trimmingCharacters(in: .whitespaces)
+        return why.isEmpty ? nil : why
     }
 
     nonisolated static func state(of error: Error) -> State {
@@ -389,7 +460,12 @@ final class FleetJoin {
         guard noneAnswered, !tunnelled else { return nil }
         let what = rows.contains { $0.machine.pass != nil } ? "your hub or machines" : rows.count == 1 ? "your machine" : "your machines"
         let they = rows.count == 1 ? "it’s" : "they’re"
-        return "This \(device) can’t reach \(what). Join the Wi-Fi \(they) on, or turn on Tailscale."
+        // Tailscale only where it is the only way to every one of them.
+        let tried = rows.filter { $0.state == .unreachable }
+        if tried.allSatisfy({ $0.cause == .tailscale }) {
+            return "This \(device) can’t reach \(what). Turn on Tailscale."
+        }
+        return "This \(device) can’t reach \(what). Join the Wi-Fi \(they) on, or import your router’s WireGuard config."
     }
 
     /// Where the sheet stands, for `FlowProgress`: Sign in (1) while signing in is to do, past
@@ -455,8 +531,10 @@ extension FleetJoin.Row {
         case .signedIn: "Signed in"
         case .unreachable where briefly: "Can’t reach it"
         case .unreachable:
-            switch FleetJoin.scope(machine) {
-            case .vpn: "Can’t reach it: Tailscale may be off on this \(device)"
+            switch cause {
+            case .throughHub(let why): "Can’t reach it through your hub: \(why ?? "the hub couldn’t reach it")"
+            case .hubDown: "Can’t reach it through your hub: the hub itself can’t be reached"
+            case .tailscale: "Can’t reach it: Tailscale may be off on this \(device)"
             case .network: "Can’t reach it: it’s on your home network"
             case .anywhere: "Can’t reach it: this \(device) may be on another network"
             }
@@ -473,10 +551,12 @@ extension FleetJoin.Row {
         switch state {
         case .unreachable where briefly: ""
         case .unreachable:
-            switch FleetJoin.scope(machine) {
-            case .vpn: "Turn Tailscale on, then try again."
-            case .network: "Join the Wi-Fi it’s on, or turn on Tailscale, then try again."
-            case .anywhere: "Join the network it is on, or turn on Tailscale, then try again."
+            switch cause {
+            case .throughHub: "Check that it’s on and linked to your hub, then try again."
+            case .hubDown: "Reach your hub first: join its Wi-Fi or import your router’s WireGuard config, then try again."
+            case .tailscale: "Turn Tailscale on, then try again."
+            case .network: "Join the Wi-Fi it’s on, or import your router’s WireGuard config, then try again."
+            case .anywhere: "Join the network it is on, then try again."
             }
         case .otherPasskey:
             "Try again and pick that passkey."
@@ -557,12 +637,6 @@ extension FleetJoin {
     /// "devbox": the name the sharing device gives a machine, else its address.
     nonisolated static func name(_ machine: FleetMachine) -> String {
         machine.name.flatMap { $0.isEmpty ? nil : $0 } ?? address(machine)
-    }
-
-    /// How far the address a machine shows reaches, which says why it can't be reached:
-    /// Tailscale's range, a private network, or anywhere.
-    nonisolated static func scope(_ machine: FleetMachine) -> AddressScope {
-        AddressScope(shown(machine))
     }
 
     /// "iPhone": what this device is, as the sheet names it.
