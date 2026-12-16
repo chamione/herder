@@ -42,3 +42,26 @@ struct PeopleTests {
 extension Load {
     var isAsking: Bool { if case .asking = self { true } else { false } }
 }
+
+@MainActor
+struct FleetPeopleReloadTests {
+    /// A machine slow to answer does not hold the others: the You page shows with the first.
+    @Test func everyConnectedMachineIsAskedAtOnce() async {
+        var asked: [HostId] = []
+        var slowSawFast = false
+        let people = FleetPeople { hostId, _ in
+            asked.append(hostId)
+            if hostId == "slow" {
+                // Answers once the other has been asked, or gives up after a while.
+                for _ in 0..<200 where !asked.contains("fast") { try await Task.sleep(for: .milliseconds(5)) }
+                slowSawFast = asked.contains("fast")
+            }
+            return .people(people: PeopleTests.team)
+        }
+        await people.reload([machine("slow", name: "slow", sessions: []), machine("fast", name: "fast", sessions: [])])
+        #expect(Set(people.people.keys) == ["slow", "fast"])
+        // The fast machine was asked while the slow one had not answered yet.
+        #expect(slowSawFast)
+        #expect(people.failures.isEmpty)
+    }
+}

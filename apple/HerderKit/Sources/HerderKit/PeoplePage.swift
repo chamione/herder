@@ -50,17 +50,26 @@ final class FleetPeople {
         let expiresAt: Date?
     }
 
+    /// Asks every connected machine at once: the You page shows with the first to answer, not
+    /// after each machine before it in the list has.
     func reload(_ machines: [Machine]) async {
-        for machine in machines where machine.connection == .connected {
-            do {
-                guard case .people(let people) = try await send(machine.hostId, .listPeople) else {
-                    throw HerderError.Local(detail: "the machine did not list its people")
-                }
-                self.people[machine.hostId] = people
-                failures[machine.hostId] = nil
-            } catch {
-                failures[machine.hostId] = describe(error)
+        let hosts = machines.filter { $0.connection == .connected }.map(\.hostId)
+        await withTaskGroup { group in
+            for hostId in hosts {
+                group.addTask { await self.ask(hostId) }
             }
+        }
+    }
+
+    private func ask(_ hostId: HostId) async {
+        do {
+            guard case .people(let people) = try await send(hostId, .listPeople) else {
+                throw HerderError.Local(detail: "the machine did not list its people")
+            }
+            self.people[hostId] = people
+            failures[hostId] = nil
+        } catch {
+            failures[hostId] = describe(error)
         }
     }
 
