@@ -1,5 +1,13 @@
 # Remote children: spawning a task's child on another machine
 
+> **Superseded in part by [P36 · Scheduled jobs](specs/scheduled-jobs.md) (2026-12-16).**
+> The owner reversed decision 1: the hub now sends work, including children, to the
+> owner's hosts that have **Run work from hub** on. Peer pairing (decisions 2 and 3,
+> §3, layer 2) is not built, and `spawn` takes `needs` instead of `machine`. The rest of
+> this document still holds, with the hub in place of the peer connection: the child is the
+> target's session (decision 4), the parent's host writes the task events (decision 5), the
+> target caps permissions (decision 6), and the accounts and checkpoint rules in §4 and §7.
+
 Status: accepted by the owner (§7). This document adds no code. Each layer in §6 is its own
 todo; the contract changes are their own `[CONTRACT]` todos.
 

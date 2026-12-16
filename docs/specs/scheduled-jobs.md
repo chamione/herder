@@ -1,0 +1,151 @@
+# P36 · Scheduled jobs
+
+An owner schedules an agent to run a prompt on a project, once or on a cron schedule. The
+hub keeps the schedules and the clock and sends each run to one of the owner's machines.
+Runs survive restarts, catch up after downtime, and move to another machine when theirs
+sleeps or runs out of accounts. An agent in a run can send work to a machine that has what
+the work needs, for example a Mac for the Apple apps, without anyone pairing machines.
+
+The first job this is built for: every night, find improvements and fixes in herder and open
+a PR for each one. Fixes to the Apple apps need a Mac, so they run as children on a Mac.
+
+## Decisions
+
+### A job
+
+- A job is a **name, prompt, schedule and project**. It can also set a provider and model
+  (both default to the project's) and `needs` (below).
+- The schedule is a standard 5-field cron expression or a one-shot `at` time, with an IANA
+  timezone stored on the job. The timezone defaults to the creator's.
+- Each run is a **new session** on a fresh worktree from the project's default branch. The
+  agent decides what to do. It may open PRs freely and follows AGENTS.md: one issue, one
+  branch, one PR.
+- Runs use **full permission** (bypass) by default. Each machine caps this (below).
+  Branch protection on `main` is the backstop: nothing merges without CI and review.
+
+### Reliability
+
+- The schedules live in the hub's store, and the hub keeps the clock. Restarting a machine
+  or the hub loses no schedule.
+- **Catch-up:** fires missed while the hub was down collapse into **one** run.
+- **No overlap:** a fire while the job's previous run is still active is skipped and
+  recorded as skipped.
+- **Waiting:** a run that no machine can take waits for one. If none takes it before the
+  job's deadline (default **12 hours**), it is recorded as missed.
+- **Leases:** a machine holds a lease on each run it takes and renews it over its hub
+  connection. When a machine sleeps or disconnects and its lease expires, another eligible
+  machine takes the run over and continues in the same project from the run's last pushed
+  checkpoint.
+- **Accounts:** a run fails over across its machine's accounts as sessions do today:
+  reactively, only on a real limit. When the machine has no account left, it releases the
+  run and the hub gives it to another eligible machine. Failover never happens
+  pre-emptively.
+
+### The hub sends work to machines
+
+This **reverses** the earlier rule that a hub never drives a host
+([remote-children.md](../remote-children.md) decision 1). The owner decided that the hub
+may hand out work freely. Two guardrails remain:
+
+- The hub sends work only to hosts **owned by the hub's owner**. Another person's host
+  linked to the same hub is never driven.
+- A host takes work only while **Run work from hub** is on. It is **on by default**. The
+  owner turns it off on a machine that must never run scheduled work, such as a work
+  laptop.
+
+The hub sends work over each host's existing outbound hub connection. Nothing new listens
+on a host, and laptops behind NAT work as they do today. The hub still runs no sessions.
+
+### Machines: no configuration beyond one switch
+
+- Every host reports its facts to the hub on its own: OS, architecture, whether Xcode is
+  installed, its providers and accounts with their headroom, and the projects it has
+  cloned.
+- The owner sets two things per machine, once:
+  - **Run work from hub**: on or off.
+  - **Highest permission mode** for hub work, which defaults to full.
+- Jobs and agents never name a machine. They say what they need: `needs` is a list of
+  facts, for now `macos`, `linux` and `xcode`. The project and provider are always needed.
+- **Placement:** the hub picks any eligible machine that is connected, has Run work from
+  hub on, has the project, meets the `needs`, and has a usable account for the provider.
+  Among those it prefers the most account headroom, then the fewest running sessions.
+
+### Agents place their own work
+
+- A run is a coordinator. When its findings call for another machine, the agent calls
+  `spawn` with `needs`, e.g. `{ "needs": ["macos"] }`. The hub places the child exactly as
+  it places a run, and the child is a session on that machine.
+- The child starts from a checkpoint of the parent's worktree, pushed to `origin` at the
+  spawn. It uses the target machine's accounts.
+- `send`, `status`, `wait_for`, `answer` and `escalate` work on such a child as on a local
+  one. The hub carries the commands and the child's reports between the two machines.
+- This replaces the peer pairing in [remote-children.md](../remote-children.md):
+  `herder pair --peer` and `herder peer` are not built.
+
+### Creating and seeing jobs
+
+- Owners create, edit, pause, resume, run now and delete jobs from:
+  - the CLI: `herder schedule add|list|show|edit|pause|resume|run|rm`
+  - agents: the `schedule` task tool
+  - the Mac, iPhone and Linux apps
+- Like Claude's scheduled tasks, the apps show a **Jobs** list. A job's page shows its
+  schedule, its next run and its **run history**. Each run shows when it fired, the
+  machine, its outcome (running, done, failed, skipped, missed) and the PRs it opened, and
+  opens the run's session.
+- Scheduling needs a hub. A single machine with no hub can run one on the same machine
+  with **Run a Hub on This Machine**.
+
+### Defaults set while writing the spec
+
+The owner has not reviewed these yet. Change them here before they are built:
+
+- Only owners create and change jobs. Members can see them.
+- A missed run's deadline is 12 hours, and each job can change it.
+- `needs` starts with `macos`, `linux` and `xcode` only.
+- Run history is kept as long as the job exists.
+
+## Contract changes
+
+| Contract | Change |
+| --- | --- |
+| `herder-store` | Schedules and runs in the hub's store. A host's Run work from hub switch and permission cap. Sessions whose parent is on another host. |
+| `herder-protocol` | Schedule commands and events. Host facts reported to the hub. Hub-to-host work messages: offer a run or child, lease renewal, release, takeover. Task commands and child reports carried through the hub. `parent_host` on `session_created`, `host_id` on `child_spawned`. |
+| `herder-tasktools` | The `schedule` tool. `needs` on `spawn`. |
+
+## Layers
+
+Parent issue: [#1161](https://github.com/herder-sh/herder/issues/1161).
+
+Each layer lands on a product that already works end to end.
+
+1. **[P36.1](https://github.com/herder-sh/herder/issues/1162) [CONTRACT] Schedules and hub work in the store and protocol.**
+2. **[P36.2](https://github.com/herder-sh/herder/issues/1163) The hub runs scheduled jobs.** The clock, catch-up, no overlap, deadlines,
+   placement on one machine, host facts, the switch and the permission cap in host config,
+   and the `herder schedule` CLI.
+3. **[P36.3](https://github.com/herder-sh/herder/issues/1164) Agents schedule jobs.** The `schedule` task tool.
+4. **[P36.4](https://github.com/herder-sh/herder/issues/1165) [CONTRACT] Children on other machines in the store and protocol.**
+5. **[P36.5](https://github.com/herder-sh/herder/issues/1166) `spawn` with `needs`.** The hub places children on matching machines. All the
+   task tools work on them.
+6. **[P36.6](https://github.com/herder-sh/herder/issues/1167) Leases: takeover and release.** Takeover when a machine sleeps, release when it
+   runs out of accounts.
+7. **[P36.7](https://github.com/herder-sh/herder/issues/1168) Jobs in the apps.** The Jobs list and job page with run history on Mac, iPhone
+   and Linux, plus Run work from hub and the permission cap on a machine's page.
+
+Until P36.7 lands, a machine's switch and cap are set in its `daemon.toml`. Turn the switch
+off there on the work laptop before P36.2 ships, because it defaults to on.
+
+## Done when
+
+- [ ] A job created from the CLI, from an agent and from an app runs on schedule on an
+      eligible machine, and the run's session and outcome show in the job's history.
+- [ ] Restarting the hub loses no schedule, and a hub that was down for several fires
+      starts exactly one catch-up run.
+- [ ] A fire during an active run is recorded as skipped, and a run that no machine takes
+      before its deadline is recorded as missed.
+- [ ] A machine with Run work from hub off, or owned by someone else, never gets work.
+- [ ] A run whose machine disconnects is taken over by another machine. A run whose
+      machine runs out of accounts is released and finishes elsewhere.
+- [ ] A run on a Linux machine spawns a child with `needs: ["macos"]`. The child runs on a
+      Mac, and the parent gets its reports and can `send`, `answer` and `wait_for` it.
+- [ ] All of this is tested with two or more daemons, a hub and the fake adapter, with no
+      real provider.

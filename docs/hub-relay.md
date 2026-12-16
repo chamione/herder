@@ -15,7 +15,9 @@ Basecamp: P24 · The hub relays to every machine. Builds on
   connection runs inside the binary frames of an outer WebSocket (P23), so Cloudflare
   relays ciphertext.
 - Every host that is linked to a hub keeps one outbound replication connection to it
-  (`herder-protocol::replication`). The hub never sends a host a command.
+  (`herder-protocol::replication`). The relay below sends a host no command. Since
+  [P36](specs/scheduled-jobs.md) the hub does send work (scheduled runs and children) over
+  this connection, but only to its owner's hosts that have **Run work from hub** on.
 - The hub's CLIProxyAPI serves hosts' endpoint accounts at an address hosts must be able
   to dial (`cliproxyapi_endpoint`).
 
@@ -57,8 +59,9 @@ the hub sees the path.
 
 ### The hub only forwards
 
-[remote-children.md](remote-children.md) decision 1 holds: a hub shared by several
-people's hosts must not be able to drive them. Here it cannot:
+The relay itself never drives a host. (Since [P36](specs/scheduled-jobs.md), the hub
+may send work to its owner's own hosts, which is separate from the relay. It still never
+drives other people's hosts.) Here it cannot:
 
 - The inner TLS is between the app and the host. The hub holds neither's key, so it reads
   and alters nothing; a hub that tried to answer for the host fails the pin.
