@@ -909,6 +909,7 @@ private struct Composer: View {
     @State private var files: [PromptFile] = []
 
     var body: some View {
+        let _ = ComposerRuns.bodies[draft, default: 0] += 1
         let machine = fleet.machines.first { $0.hostId == key.hostId }
         let accounts = machine?.accounts ?? []
         let account = accounts.first { $0.accountId == model.accountId }
@@ -1029,6 +1030,12 @@ private struct Composer: View {
             Task { await fleet.submit(text, images: images, files: files, to: key) }
         }
     }
+}
+
+/// How often each session's composer ran its body: what a keystroke costs, counted, so a test
+/// holds it down on any machine.
+@MainActor enum ComposerRuns {
+    static var bodies: [SessionKey: Int] = [:]
 }
 
 /// Keeps the composer's draft a moment after the last keystroke, and at once on leaving.

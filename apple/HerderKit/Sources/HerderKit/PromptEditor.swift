@@ -81,7 +81,9 @@ struct PromptEditor: NSViewRepresentable {
             used = measured.height
         } else {
             used = Self.height(of: text, width: width)
-            coordinator.measured = (text, width, used)
+            // A copy: the view's own is its text storage, which the next keystroke changes.
+            coordinator.measured = (NSAttributedString(attributedString: text), width, used)
+            coordinator.measures += 1
         }
         return CGSize(width: width, height: min(max(used, line * 2), line * 12).rounded(.up))
     }
@@ -113,6 +115,8 @@ struct PromptEditor: NSViewRepresentable {
         private var drawn: Content?
         /// The text last measured, at what width, and its height there.
         var measured: (text: NSAttributedString, width: CGFloat, height: CGFloat)?
+        /// How many times the text was laid out to be measured.
+        var measures = 0
 
         struct Content: Equatable {
             let images: [Data]

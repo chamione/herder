@@ -52,6 +52,8 @@ struct ComposerCostTests {
             let rounds = Int(ProcessInfo.processInfo.environment["HERDER_COMPOSER_ROUNDS"] ?? "") ?? 1
             let typed = String(repeating: "Please also check the tests $skill-1 then publish", count: rounds)
             var costs: [UInt64] = []
+            let coordinator = try #require((editor as? ChipTextView)?.coordinator)
+            let (bodies, measures) = (ComposerRuns.bodies[key, default: 0], coordinator.measures)
             for character in typed {
                 let start = Self.cpu()
                 editor.insertText(String(character), replacementRange: editor.selectedRange())
@@ -60,18 +62,24 @@ struct ComposerCostTests {
                 host.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(1))
                 host.layoutSubtreeIfNeeded()
+                // Not held to a budget: while this waits, other tests run on the main thread too.
                 costs.append(Self.cpu() - start)
             }
+            let (bodiesRun, measured) = (ComposerRuns.bodies[key, default: 0] - bodies, coordinator.measures - measures)
             costs.sort()
             let median = costs[costs.count / 2] / 1000
             let p90 = costs[costs.count * 9 / 10] / 1000
             print("herder-cost composer \(label) prompt-chars=\(editor.string.count) keystrokes=\(costs.count) "
                   + "median µs=\(median) p90 µs=\(p90)")
             #expect(editor.string.hasSuffix(typed))
-            // On main a keystroke into a long prompt took 63-67 ms here (Debug): the session's
-            // composer ran its whole body each time, and the prompt was laid out again for
-            // each measuring. 16-18 ms now.
-            if label == "long" { #expect(median < 40_000, "a keystroke takes \(median) µs") }
+            // The prompt grows with its text: a long one is taller than an empty one's two lines.
+            let lines = (editor.enclosingScrollView?.frame.height ?? 0) / PromptEditor.font.boundingRectForFont.height
+            #expect(label == "empty" ? lines < 3 : lines > 6, "the prompt is \(lines) lines tall")
+            print("herder-cost composer \(label) composer-bodies=\(bodiesRun) prompt-measures=\(measured)")
+            // On main the composer ran its whole body on every keystroke, and the prompt was laid
+            // out again each time SwiftUI measured it, several times a keystroke.
+            #expect(bodiesRun < typed.count / 4, "the composer's body ran \(bodiesRun) times")
+            #expect(measured <= typed.count + 4, "the prompt was laid out \(measured) times")
         }
     }
 }
