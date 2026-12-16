@@ -72,7 +72,17 @@ struct PromptEditor: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         guard let view = context.coordinator.view, let width = proposal.width, width > 0 else { return nil }
         let line = Self.font.boundingRectForFont.height
-        let used = Self.height(of: view.attributedString(), width: width)
+        let coordinator = context.coordinator
+        let text = view.attributedString()
+        // SwiftUI asks more than once a layout pass, and on each pass a keystroke did not
+        // change: each time a layout of the whole text.
+        let used: CGFloat
+        if let measured = coordinator.measured, measured.width == width, measured.text == text {
+            used = measured.height
+        } else {
+            used = Self.height(of: text, width: width)
+            coordinator.measured = (text, width, used)
+        }
         return CGSize(width: width, height: min(max(used, line * 2), line * 12).rounded(.up))
     }
 
@@ -101,6 +111,8 @@ struct PromptEditor: NSViewRepresentable {
         private var showing = false
         /// The images, pastes and skills the chips were last drawn with.
         private var drawn: Content?
+        /// The text last measured, at what width, and its height there.
+        var measured: (text: NSAttributedString, width: CGFloat, height: CGFloat)?
 
         struct Content: Equatable {
             let images: [Data]

@@ -971,18 +971,11 @@ private struct Composer: View {
                 files = kept.promptFiles
             }
         }
-        // Kept a moment after the last keystroke, and at once on leaving.
-        .task(id: draftContent) {
-            guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
-            drafts.save(draftContent, for: PromptDrafts.key(draft))
+        // Not read here: a keystroke then runs only what shows the text, not this body.
+        .background {
+            DraftKeeper(text: $text, images: $images, files: $files, comments: passageComments, drafts: drafts,
+                        key: PromptDrafts.key(draft))
         }
-        .onDisappear {
-            drafts.save(draftContent, for: PromptDrafts.key(draft))
-        }
-    }
-
-    private var draftContent: PromptDrafts.Content {
-        PromptDrafts.Content(text: text, images: images, files: files, comments: passageComments?.items ?? [])
     }
 
     /// The machine's accounts, the session's provider's first; picking one moves the session to
@@ -1035,6 +1028,29 @@ private struct Composer: View {
         } else {
             Task { await fleet.submit(text, images: images, files: files, to: key) }
         }
+    }
+}
+
+/// Keeps the composer's draft a moment after the last keystroke, and at once on leaving.
+private struct DraftKeeper: View {
+    @Binding var text: String
+    @Binding var images: [Herder.Image]
+    @Binding var files: [PromptFile]
+    let comments: PassageComments?
+    let drafts: PromptDrafts
+    let key: String
+
+    var body: some View {
+        Color.clear
+            .task(id: content) {
+                guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
+                drafts.save(content, for: key)
+            }
+            .onDisappear { drafts.save(content, for: key) }
+    }
+
+    private var content: PromptDrafts.Content {
+        PromptDrafts.Content(text: text, images: images, files: files, comments: comments?.items ?? [])
     }
 }
 
