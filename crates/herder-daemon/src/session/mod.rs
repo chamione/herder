@@ -247,6 +247,7 @@ mod attachments;
 mod bot_memory;
 pub mod failover;
 pub mod fork;
+pub mod hub_work;
 pub(crate) mod journal;
 mod merge;
 pub mod publish;
@@ -546,6 +547,8 @@ struct Inner {
     pub(crate) hub_publications: crate::hub::artifacts::HostPublications,
     /// The artifact edits the hub routes here; unset on a host that runs none.
     artifact_edits: OnceLock<Arc<artifact_edit::ArtifactEdits>>,
+    /// The scheduled runs the hub hands this host; unset on a host that takes none.
+    hub_work: OnceLock<Arc<hub_work::HubWork>>,
     /// Where forks find sessions, updated when the hub link changes ([`SessionManager::fork_from`]).
     forks: std::sync::RwLock<Option<Arc<fork::Forks>>>,
     /// Histories clients relay for forks, until the fork takes them.
@@ -831,6 +834,7 @@ impl SessionManager {
                 publisher: OnceLock::new(),
                 hub_publications: Default::default(),
                 artifact_edits: OnceLock::new(),
+                hub_work: OnceLock::new(),
                 forks: std::sync::RwLock::new(None),
                 uploads: fork::Uploads::default(),
                 shutdown,

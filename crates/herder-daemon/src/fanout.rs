@@ -34,8 +34,9 @@ use std::time::Duration;
 
 use herder_protocol::{
     Account, Event, EventBody, FailoverSettings, FleetHost, HostNeed, HostResources, HubStatus,
-    Item, ItemBody, ItemId, Project, ProviderStatus, Role, Seq, ServerMessage, SessionHead,
-    SessionId, SessionSkill, SessionUsage, SkillsStatus, Terminal, TerminalId, UpdateStage,
+    Item, ItemBody, ItemId, Project, ProviderStatus, Role, ScheduleSummary, Seq, ServerMessage,
+    SessionHead, SessionId, SessionSkill, SessionUsage, SkillsStatus, Terminal, TerminalId,
+    UpdateStage,
 };
 
 use crate::session::EventSink;
@@ -79,6 +80,8 @@ struct State {
     fleet: Option<Vec<FleetHost>>,
     /// A hub's latest status; `None` on a daemon.
     hub: Option<HubStatus>,
+    /// A hub's scheduled jobs; `None` on a daemon.
+    schedules: Option<Vec<ScheduleSummary>>,
     /// The skill library's latest status; `None` until the daemon publishes one.
     skills: Option<SkillsStatus>,
     /// The skills of each session that has any.
@@ -226,6 +229,11 @@ impl Fanout {
         if let Some(status) = &state.hub {
             inner.push(ServerMessage::HubStatus(status.clone()));
         }
+        if let Some(schedules) = &state.schedules {
+            inner.push(ServerMessage::Schedules {
+                schedules: schedules.clone(),
+            });
+        }
         for (session_id, usage) in &state.usage {
             inner.push(ServerMessage::SessionResources {
                 session_id: session_id.clone(),
@@ -309,6 +317,23 @@ impl Fanout {
         }
         let message = ServerMessage::HubStatus(status.clone());
         state.hub = Some(status);
+        for outbox in &state.outboxes {
+            outbox.lock().push(message.clone());
+            outbox.wake();
+        }
+    }
+
+    /// Sends a hub's scheduled jobs to every client, and to clients that connect later,
+    /// unless they are the ones they have.
+    pub(crate) fn schedules(&self, schedules: Vec<ScheduleSummary>) {
+        let mut state = self.lock();
+        if state.schedules.as_ref() == Some(&schedules) {
+            return;
+        }
+        let message = ServerMessage::Schedules {
+            schedules: schedules.clone(),
+        };
+        state.schedules = Some(schedules);
         for outbox in &state.outboxes {
             outbox.lock().push(message.clone());
             outbox.wake();

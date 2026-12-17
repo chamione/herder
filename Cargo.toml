@@ -24,6 +24,8 @@ async-trait = "0.1"
 base64 = "0.23"
 boringtun = { version = "0.7", default-features = false }
 clap = { version = "4", features = ["derive", "env"] }
+# Cron expressions of scheduled jobs, read with jiff in each job's timezone.
+cronexpr = "2"
 crypto_box = "0.9"
 # Tailwind CSS for web artifacts, generated offline for the classes a page uses.
 encre-css = "0.21"

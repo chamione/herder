@@ -333,6 +333,19 @@
 //! key_secret = "CLIPROXYAPI_KEY" # fetched from the host's hub when a session starts
 //! ```
 //!
+//! # Work from the hub
+//!
+//! A host linked to a hub runs the hub's scheduled jobs when the hub hands it one
+//! (`docs/specs/scheduled-jobs.md`), unless its owner turns that off here, as on a work
+//! laptop that must never run them. The hub never sends work to another person's host.
+//!
+//! ```toml
+//! [hub_work]
+//! run = true                     # take work from the hub: Run work from hub; on by default
+//! max_permission = "full_access" # highest permission mode hub work runs in: read_only, ask,
+//!                                # auto_edit or full_access; full_access by default
+//! ```
+//!
 //! # Hub web listener
 //!
 //! In hub mode the optional web listener serves plain HTTP behind operator-managed HTTPS.
@@ -443,6 +456,8 @@ pub struct Config {
     pub mode: Mode,
     /// The hub a host replicates its sessions to, if any.
     pub hub: Option<HubConfig>,
+    /// Whether the host takes work from its hub, and in what permission mode.
+    pub hub_work: HubWorkConfig,
     /// What a hub keeps, and for how long; read in hub mode only.
     pub retention: Retention,
     pub(crate) hub_web: Option<HubWebConfig>,
@@ -803,6 +818,26 @@ impl Default for FollowUpsConfig {
     }
 }
 
+/// Whether the host takes work from its hub, and in what permission mode: the `[hub_work]`
+/// table. It reports both to the hub, which places work by them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HubWorkConfig {
+    /// Run work from hub: whether the host takes scheduled runs from its hub.
+    pub run: bool,
+    /// The highest permission mode the host runs hub work in.
+    pub max_permission: PermissionMode,
+}
+
+impl Default for HubWorkConfig {
+    fn default() -> Self {
+        Self {
+            run: true,
+            max_permission: PermissionMode::FullAccess,
+        }
+    }
+}
+
 /// Whether the daemon shares diagnostics: the `[telemetry]` table.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -866,6 +901,7 @@ struct ConfigFile {
     project: Vec<ProjectFile>,
     mode: Mode,
     hub: Option<HubFile>,
+    hub_work: HubWorkConfig,
     mcp_servers: Vec<McpServerFile>,
     bots: Vec<Bot>,
 }
@@ -894,6 +930,7 @@ impl Default for ConfigFile {
             project: Vec::new(),
             mode: Mode::default(),
             hub: None,
+            hub_work: HubWorkConfig::default(),
             mcp_servers: Vec::new(),
             bots: Vec::new(),
         }
@@ -1247,6 +1284,7 @@ fn resolve(
         projects,
         mode: file.mode,
         hub,
+        hub_work: file.hub_work,
         retention,
         hub_web,
         hub_web_settings,
@@ -3069,6 +3107,32 @@ mod tests {
     }
 
     #[test]
+    fn a_host_takes_hub_work_in_full_access_unless_its_hub_work_table_says_otherwise() {
+        let home = tempfile::tempdir().unwrap();
+        let path = write(home.path(), "");
+        assert_eq!(
+            Config::load_file(&path).unwrap().hub_work,
+            HubWorkConfig {
+                run: true,
+                max_permission: PermissionMode::FullAccess,
+            }
+        );
+        let path = write(
+            home.path(),
+            "[hub_work]\nrun = false\nmax_permission = \"auto_edit\"\n",
+        );
+        assert_eq!(
+            Config::load_file(&path).unwrap().hub_work,
+            HubWorkConfig {
+                run: false,
+                max_permission: PermissionMode::AutoEdit,
+            }
+        );
+        let path = write(home.path(), "[hub_work]\nmax_permission = \"root\"\n");
+        assert!(Config::load_file(&path).is_err());
+    }
+
+    #[test]
     fn missing_default_file_gives_defaults() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path().to_str().unwrap();
@@ -3339,6 +3403,7 @@ mod tests {
                 },
                 mode: Mode::Host,
                 hub: None,
+                hub_work: HubWorkConfig::default(),
                 retention: Retention::default(),
                 cliproxyapi: None,
                 cliproxyapi_endpoint: None,

@@ -60,6 +60,8 @@ pub(crate) struct Fleet {
     remote_access: Arc<std::sync::OnceLock<Arc<super::remote_access::RemoteAccessHub>>>,
     /// The hub's web artifacts; set once, by [`super::serve`].
     web: Arc<std::sync::OnceLock<Arc<super::web_admin::WebAdmin>>>,
+    /// The hub's scheduled jobs.
+    schedules: Arc<super::schedules::Schedules>,
 }
 
 /// How often at most clients get the hub's status.
@@ -72,6 +74,7 @@ impl Fleet {
         auth: Arc<Auth>,
         secrets_key: Option<Arc<SecretsKey>>,
         relays: Arc<Relays>,
+        schedules: Arc<super::schedules::Schedules>,
     ) -> Self {
         Self {
             store,
@@ -86,6 +89,7 @@ impl Fleet {
             cliproxyapi: Arc::default(),
             remote_access: Arc::default(),
             web: Arc::default(),
+            schedules,
         }
     }
 
@@ -116,19 +120,6 @@ impl Fleet {
         }
         let address = self.auth.enroll_wireguard(device, public_key)?;
         wireguard.enrollment(address).await.ok_or_else(off)
-    }
-
-    /// Applies a schedule command for `user_id`, whom it is authorized for: from their own
-    /// client, or carried by one of their hosts.
-    pub(super) async fn schedule_command(
-        &self,
-        _user_id: &UserId,
-        _command: CommandBody,
-    ) -> Result<CommandResult, ErrorInfo> {
-        Err(error(
-            ErrorCode::Unsupported,
-            "this hub runs no scheduled jobs yet; update it to a newer herder".into(),
-        ))
     }
 
     /// Answers web artifact commands with `web`; once.
@@ -529,7 +520,7 @@ impl Backend for Fleet {
 
     async fn command(
         &self,
-        user_id: &UserId,
+        by: &UserId,
         _: &CommandId,
         command: CommandBody,
     ) -> Result<CommandResult, ErrorInfo> {
@@ -620,7 +611,7 @@ impl Backend for Fleet {
             | CommandBody::PauseSchedule { .. }
             | CommandBody::RunSchedule { .. }
             | CommandBody::DeleteSchedule { .. } => {
-                return self.schedule_command(user_id, command).await;
+                return self.schedules.command(by, command).await;
             }
             CommandBody::ListProviderLogins
             | CommandBody::StartProviderLogin { .. }

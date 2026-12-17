@@ -218,7 +218,7 @@ where
 }
 
 /// The whole of stdin, trimmed; `None` when it is a terminal or holds only whitespace.
-fn read_stdin() -> Result<Option<String>> {
+pub(crate) fn read_stdin() -> Result<Option<String>> {
     let mut stdin = std::io::stdin();
     if stdin.is_terminal() {
         return Ok(None);

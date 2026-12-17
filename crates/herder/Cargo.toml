@@ -19,6 +19,7 @@ herder-client-core.workspace = true
 herder-daemon.workspace = true
 herder-protocol.workspace = true
 herder-tui.workspace = true
+jiff.workspace = true
 nix = { workspace = true, features = ["user"] }
 qrcode.workspace = true
 rpassword.workspace = true

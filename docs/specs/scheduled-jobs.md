@@ -119,16 +119,28 @@ The owner has not reviewed these yet. Change them here before they are built:
   `offer_run` carrying that `checkpoint`.
 - `Need` (`macos`, `linux`, `xcode`) is shared with `spawn`'s `needs` (P36.4).
 
-### Decided in P36.8
+### Decided in P36.2
 
-- The `schedule` tool's commands reach the hub over the host's replication connection, as
-  `schedule_command` for the person who prompted the session (`acts_for`), not over a
-  client connection: a host's device is host-only on the hub and never an owner.
-- The message carries only the seven schedule commands, in their own type, so the
-  replication protocol still carries no client command or event in general.
-- The hub takes it only from a host whose latest facts name an owner of the hub among the
-  host's owners. It then authorizes the command by the person's role on the hub, as for
-  their own client, and answers it as it would that client.
+- A host's switch and cap are the `[hub_work]` table of its `daemon.toml`: `run` (default
+  `true`) and `max_permission` (default `"full_access"`). It is a table of its own, not keys
+  of `[hub]`, so linking or unlinking a hub never rewrites it.
+- The hub's clock ticks every second and on every change. A job's last fire is its latest
+  run's `fired_at`; a catch-up run carries the latest missed cron time. Resuming a job, or
+  editing its cron expression, catches up nothing before that moment. That moment is kept in
+  memory only, so a hub restarted after a resume may catch up one fire from the pause.
+- A run's deadline counts from its `fired_at`.
+- An offer unanswered in 10 seconds, or declined, goes to another host; the host passed over
+  is not offered that run again for a minute. A lease lasts 5 minutes and hosts renew every
+  minute. Until P36.6, a run whose lease runs out is recorded `failed`, and a released run
+  goes back to pending, offered afresh without its checkpoint.
+- A host runs a job's session as its first owner, titled with the job's name. The run is
+  `done` once the session's first turn ends idle, `failed` if it stops in error.
+- `run_withdrawn` makes a host forget the run. A session it started carries on as any
+  other session; one not started yet never starts. This matches `delete_schedule`, whose
+  started runs carry on. P36.6 decides what a takeover does to the old host's session.
+- Placement counts a host's best usable account of the job's provider (any provider when the
+  job names none). An account whose headroom is unknown counts as 0, so a host that knows it
+  has room comes first; one at 0 is not usable.
 
 ## Contract changes
 
@@ -136,7 +148,6 @@ The owner has not reviewed these yet. Change them here before they are built:
 | --- | --- |
 | `herder-store` | Schedules and runs in the hub's store. A host's Run work from hub switch and permission cap. Sessions whose parent is on another host. |
 | `herder-protocol` | Schedule commands and events. Host facts reported to the hub. Hub-to-host work messages: offer a run or child, lease renewal, release, takeover. Task commands and child reports carried through the hub. `parent_host` on `session_created`, `host_id` on `child_spawned`. |
-| `herder-protocol` (P36.8) | `schedule_command` from a host to its hub, for a person: one of the seven schedule commands, answered with `schedule_command_result`. The hub takes it only from a host whose facts name one of its owners, and authorizes it by the person's role on the hub. |
 | `herder-tasktools` | The `schedule` tool. `needs` on `spawn`. |
 
 ## Layers
@@ -149,17 +160,13 @@ Each layer lands on a product that already works end to end.
 2. **[P36.2](https://github.com/herder-sh/herder/issues/1163) The hub runs scheduled jobs.** The clock, catch-up, no overlap, deadlines,
    placement on one machine, host facts, the switch and the permission cap in host config,
    and the `herder schedule` CLI.
-3. **[P36.8](https://github.com/herder-sh/herder/issues/1180) [CONTRACT] Hosts carry schedule commands for a person.**
-   A host's device is never an owner on the hub, so a session cannot change jobs as a
-   client. The host carries each schedule command over its replication connection for the
-   person who prompted the session.
-4. **[P36.3](https://github.com/herder-sh/herder/issues/1164) Agents schedule jobs.** The `schedule` task tool.
-5. **[P36.4](https://github.com/herder-sh/herder/issues/1165) [CONTRACT] Children on other machines in the store and protocol.**
-6. **[P36.5](https://github.com/herder-sh/herder/issues/1166) `spawn` with `needs`.** The hub places children on matching machines. All the
+3. **[P36.3](https://github.com/herder-sh/herder/issues/1164) Agents schedule jobs.** The `schedule` task tool.
+4. **[P36.4](https://github.com/herder-sh/herder/issues/1165) [CONTRACT] Children on other machines in the store and protocol.**
+5. **[P36.5](https://github.com/herder-sh/herder/issues/1166) `spawn` with `needs`.** The hub places children on matching machines. All the
    task tools work on them.
-7. **[P36.6](https://github.com/herder-sh/herder/issues/1167) Leases: takeover and release.** Takeover when a machine sleeps, release when it
+6. **[P36.6](https://github.com/herder-sh/herder/issues/1167) Leases: takeover and release.** Takeover when a machine sleeps, release when it
    runs out of accounts.
-8. **[P36.7](https://github.com/herder-sh/herder/issues/1168) Jobs in the apps.** The Jobs list and job page with run history on Mac, iPhone
+7. **[P36.7](https://github.com/herder-sh/herder/issues/1168) Jobs in the apps.** The Jobs list and job page with run history on Mac, iPhone
    and Linux, plus Run work from hub and the permission cap on a machine's page.
 
 Until P36.7 lands, a machine's switch and cap are set in its `daemon.toml`. Turn the switch

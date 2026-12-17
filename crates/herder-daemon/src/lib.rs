@@ -191,6 +191,10 @@ pub async fn serve(
         Arc::clone(&auth),
         data_dir.root(),
     )?))?;
+    sessions.run_hub_work(Arc::new(session::hub_work::HubWork::new(
+        Arc::clone(&auth),
+        config.hub_work,
+    )))?;
     let secrets = Arc::new(hub::HostSecrets::default());
     sessions.use_secrets(Arc::clone(&secrets))?;
     sessions
@@ -456,6 +460,7 @@ mod tests {
             projects: Default::default(),
             mode: config::Mode::Host,
             hub: None,
+            hub_work: Default::default(),
             retention: Default::default(),
             cliproxyapi: None,
             cliproxyapi_endpoint: None,

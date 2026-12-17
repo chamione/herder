@@ -25,8 +25,8 @@ use futures_util::{SinkExt, StreamExt};
 use herder_client_core::auth::{DeviceKey, client_config};
 use herder_protocol::{
     Account, ArtifactEditId, ArtifactEditStatus, Attachment, AttachmentData, Batch, Cursor,
-    DeviceId, Event, FetchedSecret, HostHello, HostMessage, HostSecretFetch, HubMessage, Item,
-    ItemId, JournalRecord, MAX_BATCH_EVENTS, PersonId, REPLICATION_VERSION, RejectReason,
+    DeviceId, Event, FetchedSecret, HostFacts, HostHello, HostMessage, HostSecretFetch, HubMessage,
+    Item, ItemId, JournalRecord, MAX_BATCH_EVENTS, PersonId, REPLICATION_VERSION, RejectReason,
     RelayGrant, SecretError, SecretFetch, SecretInfo, Seq, SessionHead, SessionId, SessionStatus,
     SessionSummary,
 };
@@ -46,6 +46,7 @@ use super::{BUILD, cloudflare_relay};
 use crate::config::HubConfig;
 use crate::data_dir::write_private;
 use crate::session::artifact_edit::ArtifactEdits;
+use crate::session::hub_work::HubWork;
 use crate::session::{EventSink, SessionManager};
 use crate::ws::{Host, Relayed};
 
@@ -252,6 +253,12 @@ impl Replicator {
         if let Some(editing) = &mut editing {
             editing.send_editors(&mut ws).await?;
         }
+        // A host that takes hub work tells the hub what it is and has, and keeps the runs it
+        // holds.
+        let mut working = self.sessions.hub_work().cloned().map(Working::new);
+        if let Some(working) = &mut working {
+            working.connected(&self.sessions, &mut ws).await?;
+        }
         let mut keepalive = tokio::time::interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
         let mut retry = tokio::time::interval_at(Instant::now() + RELEASE_RETRY, RELEASE_RETRY);
         let mut heard = Instant::now();
@@ -274,9 +281,17 @@ impl Replicator {
                             editing.send_statuses(&mut ws).await?;
                         }
                     }
+                    () = Working::changed(&mut working) => {
+                        if let Some(working) = &mut working {
+                            working.send_updates(&mut ws).await?;
+                        }
+                    }
                     _ = keepalive.tick() => {
                         if let Some(editing) = &mut editing {
                             editing.send_editors(&mut ws).await?;
+                        }
+                        if let Some(working) = &mut working {
+                            working.tick(&self.sessions, &mut ws).await?;
                         }
                         ws.send(Message::Ping(Default::default())).await?;
                     }
@@ -306,6 +321,23 @@ impl Replicator {
                                     if let Some(editing) = &mut editing {
                                         editing.sent.remove(&edit.edit_id);
                                         self.sessions.take_artifact_edit(edit);
+                                    }
+                                }
+                                HubMessage::OfferRun(offer) => {
+                                    let answer = match &working {
+                                        Some(working) => working.work.offered(&self.sessions, offer),
+                                        None => HostMessage::DeclineRun { run_id: offer.run_id },
+                                    };
+                                    send(&mut ws, answer).await?;
+                                }
+                                HubMessage::RunLease { run_id, .. } => {
+                                    if let Some(working) = &working {
+                                        working.work.leased(&self.sessions, &run_id);
+                                    }
+                                }
+                                HubMessage::RunWithdrawn { run_id } => {
+                                    if let Some(working) = &working {
+                                        working.work.withdrawn(&run_id);
                                     }
                                 }
                                 message => link.receive(message)?,
@@ -591,6 +623,80 @@ impl Editing {
     }
 }
 
+/// A connection's side of the work the hub hands this host.
+struct Working {
+    work: Arc<HubWork>,
+    changes: tokio::sync::watch::Receiver<u64>,
+    /// The facts last sent.
+    facts: Option<HostFacts>,
+    /// When the leases this host holds were last renewed.
+    renewed: Instant,
+}
+
+impl Working {
+    fn new(work: Arc<HubWork>) -> Self {
+        let mut changes = work.subscribe();
+        changes.mark_unchanged();
+        Self {
+            work,
+            changes,
+            facts: None,
+            renewed: Instant::now(),
+        }
+    }
+
+    /// Returns when a run has news for the hub; never without hub work.
+    async fn changed(working: &mut Option<Self>) {
+        let Some(working) = working else {
+            return std::future::pending().await;
+        };
+        if working.changes.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// On a new connection: the facts, every lease this host holds renewed, and the news the
+    /// last connection did not carry.
+    async fn connected(&mut self, sessions: &SessionManager, ws: &mut Ws) -> Result<()> {
+        self.send_facts(sessions, ws).await?;
+        self.renew(ws).await?;
+        self.send_updates(ws).await
+    }
+
+    /// On each keepalive: the facts when they changed, and the leases when due.
+    async fn tick(&mut self, sessions: &SessionManager, ws: &mut Ws) -> Result<()> {
+        self.send_facts(sessions, ws).await?;
+        if self.renewed.elapsed() >= super::RENEW_EVERY {
+            self.renew(ws).await?;
+        }
+        Ok(())
+    }
+
+    async fn send_facts(&mut self, sessions: &SessionManager, ws: &mut Ws) -> Result<()> {
+        let facts = self.work.facts(sessions).await;
+        if self.facts.as_ref() != Some(&facts) {
+            self.facts = Some(facts.clone());
+            send(ws, HostMessage::HostFacts(facts)).await?;
+        }
+        Ok(())
+    }
+
+    async fn renew(&mut self, ws: &mut Ws) -> Result<()> {
+        self.renewed = Instant::now();
+        for run_id in self.work.held() {
+            send(ws, HostMessage::RenewRunLease { run_id }).await?;
+        }
+        Ok(())
+    }
+
+    async fn send_updates(&mut self, ws: &mut Ws) -> Result<()> {
+        for message in self.work.outbox() {
+            send(ws, message).await?;
+        }
+        Ok(())
+    }
+}
+
 /// What one connection knows; dropped with it, as the hub's hello is the only cursor.
 struct Link {
     /// Last seq sent per session.
@@ -755,12 +861,9 @@ impl Link {
             | HubMessage::SignInChallenge { .. }
             | HubMessage::Hello(_)
             | HubMessage::EditArtifact(_)
-            // No hub offers scheduled work yet (P36.2).
             | HubMessage::OfferRun(_)
             | HubMessage::RunLease { .. }
             | HubMessage::RunWithdrawn { .. }
-            // This host carries no schedule commands yet (P36.3).
-            | HubMessage::ScheduleCommandResult(_)
             | HubMessage::Unknown => {}
             // Children on other machines are not run yet (P36.5); no hub sends these.
             HubMessage::SpawnChild(_)

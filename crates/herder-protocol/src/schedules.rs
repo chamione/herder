@@ -11,19 +11,13 @@
 //! [`crate::HostMessage::RunUpdate`] or gives it back with [`crate::HostMessage::ReleaseRun`].
 //! Every host reports what it is and has with [`crate::HostMessage::HostFacts`], which the hub
 //! places runs by.
-//!
-//! An agent changes jobs with the `schedule` task tool, through its host: the host carries
-//! the schedule command to its hub with [`crate::HostMessage::ScheduleCommand`], for the
-//! person behind the session's prompt, and the hub answers with
-//! [`crate::HubMessage::ScheduleCommandResult`]. A host's own device is never an owner on
-//! the hub, so this is the one way a host changes a job.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AccountId, CommandBody, CommandResult, ErrorInfo, HostId, Need, PermissionMode, PersonId,
-    ProjectId, Provider, RunId, ScheduleId, SessionId, Timestamp, UserId,
+    AccountId, HostId, Need, PermissionMode, PersonId, ProjectId, Provider, RunId, ScheduleId,
+    SessionId, Timestamp, UserId,
 };
 
 /// How long a run waits for a host by default before it is recorded as missed: 12 hours.
@@ -266,159 +260,4 @@ pub enum ReleaseReason {
     NoAccount,
     /// The host is shutting down or its owner turned Run work from hub off.
     Stopping,
-}
-
-/// A schedule command a host carries to its hub for one of its people, sent with
-/// [`crate::HostMessage::ScheduleCommand`]. The hub takes it only from a host its owner
-/// owns, as its latest [`HostFacts`] say, and authorizes it as it would the person's own
-/// client: owners change jobs, owners and members read them. It answers every one with
-/// [`crate::HubMessage::ScheduleCommandResult`]; a hub older than this message skips it, so
-/// the host hears nothing back.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ScheduleCommand {
-    /// Chosen by the host to match the answer.
-    pub request_id: u64,
-    /// The person the command is for: the one who prompted the session that asked, as the
-    /// hub knows them.
-    pub person: PersonId,
-    /// The command.
-    pub command: ScheduleCommandBody,
-}
-
-/// The schedule commands a host carries, each the client command of the same name.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ScheduleCommandBody {
-    /// `add_schedule`.
-    AddSchedule {
-        /// The job.
-        spec: ScheduleSpec,
-    },
-    /// `list_schedules`.
-    ListSchedules,
-    /// `get_schedule`.
-    GetSchedule {
-        /// The job.
-        schedule_id: ScheduleId,
-    },
-    /// `edit_schedule`.
-    EditSchedule {
-        /// The job.
-        schedule_id: ScheduleId,
-        /// Every field of it.
-        spec: ScheduleSpec,
-    },
-    /// `pause_schedule`.
-    PauseSchedule {
-        /// The job.
-        schedule_id: ScheduleId,
-        /// Whether it is paused.
-        paused: bool,
-    },
-    /// `run_schedule`.
-    RunSchedule {
-        /// The job.
-        schedule_id: ScheduleId,
-    },
-    /// `delete_schedule`.
-    DeleteSchedule {
-        /// The job.
-        schedule_id: ScheduleId,
-    },
-}
-
-impl From<ScheduleCommandBody> for CommandBody {
-    fn from(command: ScheduleCommandBody) -> Self {
-        match command {
-            ScheduleCommandBody::AddSchedule { spec } => CommandBody::AddSchedule { spec },
-            ScheduleCommandBody::ListSchedules => CommandBody::ListSchedules,
-            ScheduleCommandBody::GetSchedule { schedule_id } => {
-                CommandBody::GetSchedule { schedule_id }
-            }
-            ScheduleCommandBody::EditSchedule { schedule_id, spec } => {
-                CommandBody::EditSchedule { schedule_id, spec }
-            }
-            ScheduleCommandBody::PauseSchedule {
-                schedule_id,
-                paused,
-            } => CommandBody::PauseSchedule {
-                schedule_id,
-                paused,
-            },
-            ScheduleCommandBody::RunSchedule { schedule_id } => {
-                CommandBody::RunSchedule { schedule_id }
-            }
-            ScheduleCommandBody::DeleteSchedule { schedule_id } => {
-                CommandBody::DeleteSchedule { schedule_id }
-            }
-        }
-    }
-}
-
-/// The hub's answer to a [`ScheduleCommand`], sent with
-/// [`crate::HubMessage::ScheduleCommandResult`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ScheduleCommandResult {
-    /// The command's `request_id`.
-    pub request_id: u64,
-    /// How it went.
-    pub outcome: ScheduleCommandOutcome,
-}
-
-/// How a [`ScheduleCommand`] went: the result the person's own client would get, or why it
-/// was refused.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum ScheduleCommandOutcome {
-    /// Every job, answering `list_schedules`, as the `schedules` result.
-    Schedules {
-        /// Every job, ordered by name, then id.
-        schedules: Vec<ScheduleSummary>,
-    },
-    /// A job and its run history, as the `schedule` result.
-    Schedule {
-        /// The job.
-        schedule: Box<ScheduleSummary>,
-        /// Its runs, newest first.
-        runs: Vec<ScheduleRun>,
-    },
-    /// The run `run_schedule` fired, as the `schedule_run` result.
-    ScheduleRun {
-        /// The run.
-        run: ScheduleRun,
-    },
-    /// `delete_schedule` applied, as the `applied` result.
-    Applied,
-    /// The hub refused it and changed nothing: `forbidden` for a host its owner does not own,
-    /// a person not on the hub, or a member changing a job; and as the client command is
-    /// refused otherwise.
-    Rejected {
-        /// Why.
-        error: ErrorInfo,
-    },
-}
-
-impl ScheduleCommandOutcome {
-    /// The outcome of a schedule command that answered `result`; `None` for a result no
-    /// schedule command answers with.
-    pub fn from_result(result: CommandResult) -> Option<Self> {
-        Some(match result {
-            CommandResult::Schedules { schedules } => Self::Schedules { schedules },
-            CommandResult::Schedule { schedule, runs } => Self::Schedule { schedule, runs },
-            CommandResult::ScheduleRun { run } => Self::ScheduleRun { run },
-            CommandResult::Applied => Self::Applied,
-            _ => return None,
-        })
-    }
-
-    /// The outcome as the client command's result or error.
-    pub fn into_result(self) -> Result<CommandResult, ErrorInfo> {
-        match self {
-            Self::Schedules { schedules } => Ok(CommandResult::Schedules { schedules }),
-            Self::Schedule { schedule, runs } => Ok(CommandResult::Schedule { schedule, runs }),
-            Self::ScheduleRun { run } => Ok(CommandResult::ScheduleRun { run }),
-            Self::Applied => Ok(CommandResult::Applied),
-            Self::Rejected { error } => Err(error),
-        }
-    }
 }

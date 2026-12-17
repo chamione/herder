@@ -53,20 +53,6 @@ fn summary() -> ScheduleSummary {
     }
 }
 
-/// Every error code, for a refusal of each.
-const ERROR_CODES: [ErrorCode; 10] = [
-    ErrorCode::BadRequest,
-    ErrorCode::Forbidden,
-    ErrorCode::NotFound,
-    ErrorCode::Conflict,
-    ErrorCode::Unsupported,
-    ErrorCode::ReadOnly,
-    ErrorCode::Internal,
-    ErrorCode::AssertionRequired,
-    ErrorCode::NeedsDeveloperTools,
-    ErrorCode::NeedsGithub,
-];
-
 const STATES: [RunState; 6] = [
     RunState::Pending,
     RunState::Running,
@@ -202,34 +188,6 @@ pub fn host() -> Vec<HostMessage> {
             checkpoint: None,
         },
     ]);
-    let carried = [
-        ScheduleCommandBody::AddSchedule { spec: spec() },
-        ScheduleCommandBody::ListSchedules,
-        ScheduleCommandBody::GetSchedule {
-            schedule_id: schedule_id(),
-        },
-        ScheduleCommandBody::EditSchedule {
-            schedule_id: schedule_id(),
-            spec: spec(),
-        },
-        ScheduleCommandBody::PauseSchedule {
-            schedule_id: schedule_id(),
-            paused: false,
-        },
-        ScheduleCommandBody::RunSchedule {
-            schedule_id: schedule_id(),
-        },
-        ScheduleCommandBody::DeleteSchedule {
-            schedule_id: schedule_id(),
-        },
-    ];
-    messages.extend(carried.into_iter().map(|command| {
-        HostMessage::ScheduleCommand(ScheduleCommand {
-            request_id: 7,
-            person: PersonId::new("4f1c2b0e-0000-4000-8000-000000000001"),
-            command,
-        })
-    }));
     messages
 }
 
@@ -273,52 +231,7 @@ pub fn hub() -> Vec<HubMessage> {
             run_id: RunId::new("01J9RUN"),
         },
     ]);
-    let mut outcomes: Vec<ScheduleCommandOutcome> = results()
-        .into_iter()
-        .chain([CommandResult::Applied])
-        .map(|result| ScheduleCommandOutcome::from_result(result).unwrap())
-        .collect();
-    outcomes.extend(
-        ERROR_CODES
-            .into_iter()
-            .map(|code| ScheduleCommandOutcome::Rejected {
-                error: ErrorInfo {
-                    code,
-                    message: "changing the hub's scheduled jobs is for its owners only".into(),
-                },
-            }),
-    );
-    messages.extend(outcomes.into_iter().map(|outcome| {
-        HubMessage::ScheduleCommandResult(ScheduleCommandResult {
-            request_id: 7,
-            outcome,
-        })
-    }));
     messages
-}
-
-#[test]
-fn a_carried_command_is_the_client_command_of_its_name() {
-    let carried = ScheduleCommandBody::PauseSchedule {
-        schedule_id: schedule_id(),
-        paused: true,
-    };
-    let client = CommandBody::from(carried.clone());
-    assert_eq!(
-        serde_json::to_value(&carried).unwrap(),
-        serde_json::to_value(&client).unwrap()
-    );
-    for result in results().into_iter().chain([CommandResult::Applied]) {
-        let outcome = ScheduleCommandOutcome::from_result(result.clone()).unwrap();
-        assert_eq!(outcome.into_result(), Ok(result));
-    }
-    assert_eq!(
-        ScheduleCommandOutcome::from_result(CommandResult::Directory {
-            path: "/home/dev".into(),
-            entries: Vec::new(),
-        }),
-        None
-    );
 }
 
 #[test]

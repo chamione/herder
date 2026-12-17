@@ -263,11 +263,15 @@ impl SessionManager {
         )
         .await
         .map_err(|err| err.message)?;
-        self.turn_end(&session_id).await
+        let reply = self.first_turn_end(&session_id).await?;
+        Ok(ArtifactEditStatus::Finished { reply })
     }
 
     /// Waits until `session_id`'s first turn ended; its last message, or why it failed.
-    async fn turn_end(&self, session_id: &SessionId) -> Result<ArtifactEditStatus, String> {
+    pub(crate) async fn first_turn_end(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Option<String>, String> {
         let (mut after, mut started, mut status, mut reply) = (0, false, None, None);
         loop {
             let events = self
@@ -288,9 +292,7 @@ impl SessionManager {
                 }
             }
             match status {
-                Some(SessionStatus::Idle) if started => {
-                    return Ok(ArtifactEditStatus::Finished { reply });
-                }
+                Some(SessionStatus::Idle) if started => return Ok(reply),
                 Some(
                     SessionStatus::Error
                     | SessionStatus::NeedsLogin

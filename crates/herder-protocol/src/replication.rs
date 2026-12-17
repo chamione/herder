@@ -227,9 +227,6 @@ pub enum HostMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         checkpoint: Option<String>,
     },
-    /// A schedule command for one of the host's people, from the `schedule` task tool;
-    /// answered with [`HubMessage::ScheduleCommandResult`]. See [`crate::ScheduleCommand`].
-    ScheduleCommand(crate::ScheduleCommand),
     /// A message type newer than this build; skip it.
     #[serde(other, skip_serializing)]
     #[schemars(skip)]
@@ -569,8 +566,6 @@ pub enum HubMessage {
         /// The run.
         run_id: crate::RunId,
     },
-    /// The answer to a [`HostMessage::ScheduleCommand`].
-    ScheduleCommandResult(crate::ScheduleCommandResult),
     /// Run a person's artifact edit request in a fresh editing session on this host. Sent
     /// only to a host whose [`HostMessage::ArtifactEditors`] names the person, and again on
     /// each reconnect until the host reports it finished or failed. The host answers with

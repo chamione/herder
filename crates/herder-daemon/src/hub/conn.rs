@@ -379,14 +379,18 @@ async fn serve(
         Some((edits, id, receiver)) => (Some((edits, id)), Some(receiver)),
         None => (None, None),
     };
+    // Scheduled work goes to the host once it reports its facts.
+    let (work_id, work) = shared.schedules.connect(&host);
     let state = Watched {
         logins,
         grants: &mut grants,
         due,
+        work,
         publication,
         publishing,
     };
     let result = receive(ws, shared, &host, cap, state, &mut relay).await;
+    shared.schedules.disconnect(&host, work_id);
     if let Some((edits, id)) = edits {
         edits.disconnect(&host, id);
     }
@@ -407,6 +411,8 @@ struct Watched<'a> {
     grants: &'a mut Option<watch::Receiver<Option<cloudflare_relay::Deployed>>>,
     /// The artifact edits due to run on the host, once it said whose it runs.
     due: Option<mpsc::UnboundedReceiver<ArtifactEditId>>,
+    /// Scheduled work for the host: offers of runs, and runs taken back.
+    work: mpsc::UnboundedReceiver<HubMessage>,
     /// The published artifacts, which an owner may turn on or off.
     publication: watch::Receiver<Option<Arc<super::artifacts::Artifacts>>>,
     /// Whether the hub's hello said it publishes artifacts.
@@ -431,6 +437,7 @@ async fn receive(
         mut logins,
         grants,
         mut due,
+        mut work,
         mut publication,
         publishing,
     } = watched;
@@ -448,8 +455,6 @@ async fn receive(
     let mut asked: HashMap<u64, tokio::sync::oneshot::Sender<herder_protocol::PasskeyChallenge>> =
         HashMap::new();
     let mut requests: u64 = 0;
-    // The host's owners, as its latest facts say; none until it sends them.
-    let mut owners: Vec<herder_protocol::PersonId> = Vec::new();
     loop {
         let frame = tokio::select! {
             listed = next_logins(&mut logins) => {
@@ -475,6 +480,10 @@ async fn receive(
             () = next_grant(grants, &mut renew) => {
                 let grant = host_grant(shared, host);
                 send(ws, HubMessage::RelayGrant { grant }).await?;
+                continue;
+            }
+            Some(message) = work.recv() => {
+                send(ws, message).await?;
                 continue;
             }
             edit_id = next_due(&mut due) => {
@@ -701,15 +710,19 @@ async fn receive(
                 }
                 continue;
             }
-            Ok(HostMessage::HostFacts(facts)) => {
-                owners = facts.owners;
-                continue;
-            }
-            Ok(HostMessage::ScheduleCommand(command)) => HubMessage::ScheduleCommandResult(
-                super::schedule_commands::answer(shared, &owners, command).await,
-            ),
+            Ok(
+                message @ (HostMessage::HostFacts(_)
+                | HostMessage::AcceptRun { .. }
+                | HostMessage::DeclineRun { .. }
+                | HostMessage::RenewRunLease { .. }
+                | HostMessage::RunUpdate { .. }
+                | HostMessage::ReleaseRun { .. }),
+            ) => match shared.schedules.host_message(host, message).await? {
+                Some(answer) => answer,
+                None => continue,
+            },
             // Children on other machines are not carried yet (P36.5): skipped like a message
-            // newer than this build. Nor are scheduled runs (P36.2): the hub offers none yet.
+            // newer than this build.
             Ok(
                 HostMessage::SpawnChild(_)
                 | HostMessage::ChildSpawnResult(_)
@@ -717,11 +730,6 @@ async fn receive(
                 | HostMessage::ChildCommandResult(_)
                 | HostMessage::ChildUpdate(_)
                 | HostMessage::ChildUpdateAck(_)
-                | HostMessage::AcceptRun { .. }
-                | HostMessage::DeclineRun { .. }
-                | HostMessage::RenewRunLease { .. }
-                | HostMessage::RunUpdate { .. }
-                | HostMessage::ReleaseRun { .. }
                 | HostMessage::Unknown,
             ) => continue,
             Err(err) => return fail(ws, bad(&err)).await,

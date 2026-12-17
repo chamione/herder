@@ -1,0 +1,5 @@
+# A run of a scheduled job: its session's first turn, which ends.
+{"expect": {"type": "send_prompt", "turn_id": "turn", "text": "Run the nightly job."}}
+{"emit": {"type": "turn_started", "turn_id": "turn"}}
+{"emit": {"type": "item_completed", "item": {"id": "item-1", "turn_id": "turn", "body": {"type": "assistant_message", "text": "Done for tonight."}}}}
+{"emit": {"type": "turn_completed", "turn_id": "turn"}}

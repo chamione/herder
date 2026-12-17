@@ -37,6 +37,11 @@
 //! The hub keeps secrets too, encrypted under its master key, in sets its owners grant to
 //! hosts ([`SecretsKey`]). A host fetches their values over its replication connection, for its
 //! sessions or for its own use, and keeps them in memory only ([`HostSecrets`]).
+//!
+//! The hub keeps its owners' scheduled jobs and their clock, and hands each run to one of the
+//! owners' hosts that has Run work from hub on, over that host's replication connection
+//! ([`schedules`]); the host runs it in a session of its own
+//! ([`crate::session::hub_work`]).
 
 mod artifact_storage;
 pub(crate) mod artifacts;
@@ -63,7 +68,7 @@ pub mod remote_access;
 mod replicator;
 mod retention;
 pub mod route;
-mod schedule_commands;
+pub(crate) mod schedules;
 mod secrets;
 mod sign_in;
 mod store;
@@ -90,6 +95,7 @@ pub use push::{
 };
 pub use replicator::{Replicator, WakeOnEvent};
 pub use retention::{Admin, Forgot, PRUNE_EVERY};
+pub use schedules::{Clock, LEASE, RENEW_EVERY};
 pub use secrets::{KEY_ENV as SECRETS_KEY_ENV, SecretsKey};
 pub use store::{HostRecord, HubStore, Kept, Outcome};
 
@@ -144,6 +150,8 @@ struct Shared {
     pusher: push::Pusher,
     /// What the web listener serves: the published artifacts while publishing is on.
     web: Arc<web::WebState>,
+    /// The scheduled jobs, their clock, and the runs handed to hosts.
+    schedules: Arc<schedules::Schedules>,
 }
 
 impl Shared {
@@ -176,12 +184,18 @@ impl Server {
         let fanout = Arc::new(Fanout::default());
         let secrets_key = secrets_key.map(Arc::new);
         let relays = Arc::new(relay::Relays::default());
+        let schedules = Arc::new(schedules::Schedules::new(
+            Arc::clone(&store),
+            Arc::clone(&auth),
+            Arc::clone(&fanout),
+        ));
         let fleet = Fleet::new(
             Arc::clone(&store),
             Arc::clone(&fanout),
             Arc::clone(&auth),
             secrets_key.clone(),
             Arc::clone(&relays),
+            Arc::clone(&schedules),
         );
         let host_id = host.id.clone();
         let pusher = push::Pusher::new(Arc::clone(&auth), Arc::clone(&store));
@@ -231,6 +245,7 @@ impl Server {
                 cloudflare_relay,
                 pusher,
                 web: Arc::default(),
+                schedules,
             }),
         }
     }
@@ -277,6 +292,12 @@ impl Server {
     /// now on; once per server. Without it the hub pushes nothing.
     pub fn use_push(&self, transport: Arc<dyn Transport>) -> Result<()> {
         self.shared.pusher.use_transport(transport)
+    }
+
+    /// Tells the time of scheduled jobs by `clock` instead of the system's; once, before
+    /// [`Self::run`]. For tests, which move it on rather than wait.
+    pub fn use_clock(&self, clock: Clock) -> Result<()> {
+        self.shared.schedules.use_clock(clock)
     }
 
     /// Answers owners' remote access commands, running `tunnel` and the Durable Object relay
@@ -376,6 +397,7 @@ impl Server {
             let shutdown = shutdown.clone();
             async move { fleet.publish_status(shutdown).await }
         });
+        tokio::spawn(Arc::clone(&self.shared.schedules).run(shutdown.child_token()));
         let flusher = tokio::spawn({
             let fanout = Arc::clone(&self.shared.fanout);
             let shutdown = shutdown.clone();
@@ -663,6 +685,7 @@ mod tests {
             projects: Default::default(),
             mode: crate::config::Mode::Hub,
             hub: None,
+            hub_work: Default::default(),
             retention: Default::default(),
             cliproxyapi: None,
             cliproxyapi_endpoint: None,

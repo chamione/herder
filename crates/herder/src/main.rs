@@ -9,6 +9,7 @@ mod hook;
 mod hub;
 mod login;
 mod pair;
+mod schedule;
 mod secret;
 mod service;
 mod session;
@@ -62,6 +63,9 @@ enum Command {
     Session(session::Args),
     /// Manage a paired machine's provider accounts.
     Account(account::Args),
+    /// Schedule jobs on your hub: an agent runs a prompt on a project, once or on a cron
+    /// schedule, on one of your machines.
+    Schedule(schedule::Args),
     /// Fork a session onto this host: its history goes on in a new session here.
     Fork(fork::Args),
     /// Use the secrets this host's hub grants it, from a session herder runs.
@@ -157,6 +161,7 @@ fn main() -> ExitCode {
         Some(Command::Login(args)) => login::run(args).map(|()| ExitCode::SUCCESS),
         Some(Command::Session(args)) => session::run(args),
         Some(Command::Account(args)) => account::run(args).map(|()| ExitCode::SUCCESS),
+        Some(Command::Schedule(args)) => schedule::run(args),
         Some(Command::Fork(args)) => fork::run(args).map(|()| ExitCode::SUCCESS),
         Some(Command::Secret { command }) => secret::run(command).map(|()| ExitCode::SUCCESS),
         Some(Command::Hub { command }) => hub::run(command).map(|()| ExitCode::SUCCESS),
