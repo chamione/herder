@@ -615,6 +615,12 @@ impl Inner {
     }
 
     /// Notes that `account_id` hit its limit just now; failover passes it over until it resets.
+    /// Whether failover passes `account_id` over now: it hit its limit, could not reach its
+    /// endpoint lately, or needs logging in again.
+    pub(super) fn limited(&self, account_id: &AccountId) -> bool {
+        self.limits.limited(account_id, Timestamp::now())
+    }
+
     pub(super) fn limit_hit(&self, account_id: &AccountId) {
         let usage = self.usage.all();
         let windows = usage.windows.get(account_id).map_or(&[][..], Vec::as_slice);

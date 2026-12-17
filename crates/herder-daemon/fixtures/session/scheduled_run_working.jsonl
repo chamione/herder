@@ -1,0 +1,4 @@
+# A run of a scheduled job whose first turn is still working when its host stops or loses it.
+{"expect": {"type": "send_prompt", "turn_id": "turn", "text": "Run the nightly job."}}
+{"emit": {"type": "turn_started", "turn_id": "turn"}}
+{"expect": {"type": "shutdown"}}

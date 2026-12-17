@@ -337,7 +337,7 @@ impl Replicator {
                                 }
                                 HubMessage::RunWithdrawn { run_id } => {
                                     if let Some(working) = &working {
-                                        working.work.withdrawn(&run_id);
+                                        working.work.withdrawn(&self.sessions, &run_id);
                                     }
                                 }
                                 message => link.receive(message)?,
@@ -655,9 +655,11 @@ impl Working {
         }
     }
 
-    /// On a new connection: the facts, every lease this host holds renewed, and the news the
-    /// last connection did not carry.
+    /// On a new connection: first the runs whose leases ran out meanwhile stop, as the hub
+    /// may have handed them to another host; then the facts, every lease this host still
+    /// holds renewed, and the news the last connection did not carry.
     async fn connected(&mut self, sessions: &SessionManager, ws: &mut Ws) -> Result<()> {
+        self.work.fence(sessions);
         self.send_facts(sessions, ws).await?;
         self.renew(ws).await?;
         self.send_updates(ws).await

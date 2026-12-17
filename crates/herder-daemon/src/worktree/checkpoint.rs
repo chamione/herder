@@ -33,12 +33,19 @@
 //! A host forking the session reads its own refs ([`latest`]) when the session ran there, and
 //! else fetches the pushed refs from `origin` ([`fetch_latest`]); bundles stay on the host
 //! that wrote them.
+//!
+//! # Runs of the hub's work
+//!
+//! A run the hub handed this host (`crate::session::hub_work`) is also checkpointed while its
+//! turn runs, as one commit force-pushed to `origin` as [`run_ref`] ([`push_run`]), replacing
+//! the last. The host that takes the run over fetches it ([`fetch_run`]) and continues in a
+//! worktree restored from it.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use herder_protocol::{SessionId, TurnId};
+use herder_protocol::{RunId, SessionId, TurnId};
 
 use super::{Error, command};
 
@@ -101,29 +108,11 @@ pub async fn snapshot(
     let tree = write_tree(worktree, &index).await;
     // Best effort: a leftover index is overwritten next time.
     let _ = tokio::fs::remove_file(&index).await;
-    let tree = tree?;
-    let mut args = vec!["commit-tree".to_owned(), "--no-gpg-sign".to_owned(), tree];
-    if let Ok(head) = git(
+    let commit = commit(
         worktree,
-        ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-    )
-    .await
-    {
-        args.extend(["-p".to_owned(), head]);
-    }
-    args.extend([
-        "-m".to_owned(),
+        tree?,
+        head(worktree).await,
         format!("herder checkpoint\n\nSession: {session_id}\nTurn: {turn_id}"),
-    ]);
-    let commit = run(
-        worktree,
-        &args,
-        &[
-            ("GIT_AUTHOR_NAME", OsStr::new("herder")),
-            ("GIT_AUTHOR_EMAIL", OsStr::new("herder@localhost")),
-            ("GIT_COMMITTER_NAME", OsStr::new("herder")),
-            ("GIT_COMMITTER_EMAIL", OsStr::new("herder@localhost")),
-        ],
     )
     .await?;
     let name = ref_name(session_id, turn_id);
@@ -243,6 +232,133 @@ async fn bundle(
         let _ = tokio::fs::remove_file(old).await;
     }
     Ok(path)
+}
+
+/// The ref on `origin` holding `run_id`'s latest checkpoint, for the host that takes the run
+/// over; the hub offers a taken-over run with it.
+pub fn run_ref(run_id: &RunId) -> String {
+    format!("refs/herder/runs/{run_id}")
+}
+
+/// Commits the worktree at `worktree` as `run_id`'s checkpoint and force-pushes it to
+/// `origin` as [`run_ref`], within `timeout`, unless `pushed` says the same work went last.
+/// Returns what went, for the next call's `pushed`; `None` when the repository has no
+/// `origin`.
+pub async fn push_run(
+    worktree: &Path,
+    run_id: &RunId,
+    pushed: Option<&str>,
+    timeout: Duration,
+) -> Result<Option<String>, Error> {
+    if git(worktree, ["remote", "get-url", "origin"])
+        .await
+        .is_err()
+    {
+        return Ok(None);
+    }
+    let index = git(
+        worktree,
+        [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            &format!("herder-run-{run_id}.index"),
+        ],
+    )
+    .await?;
+    let tree = write_tree(worktree, Path::new(&index)).await;
+    // Best effort: a leftover index is overwritten next time.
+    let _ = tokio::fs::remove_file(&index).await;
+    let tree = tree?;
+    let head = head(worktree).await;
+    let work = format!("{} {tree}", head.as_deref().unwrap_or("-"));
+    if pushed == Some(work.as_str()) {
+        return Ok(Some(work));
+    }
+    let commit = commit(
+        worktree,
+        tree,
+        head,
+        format!("herder run checkpoint\n\nRun: {run_id}"),
+    )
+    .await?;
+    let refspec = format!("{commit}:{}", run_ref(run_id));
+    let env = [("GIT_TERMINAL_PROMPT", OsStr::new("0"))];
+    let push = run(
+        worktree,
+        [
+            "push",
+            "--no-verify",
+            "--force",
+            "--quiet",
+            "origin",
+            &refspec,
+        ],
+        &env,
+    );
+    tokio::time::timeout(timeout, push)
+        .await
+        .map_err(|_| Error::Git(format!("pushing to origin took over {timeout:?}")))??;
+    Ok(Some(work))
+}
+
+/// Fetches `run_id`'s checkpoint, as another host pushed it, from `repo`'s `origin` within
+/// `timeout`; returns its ref, or `None` when the repository has no `origin`.
+pub async fn fetch_run(
+    repo: &Path,
+    run_id: &RunId,
+    timeout: Duration,
+) -> Result<Option<String>, Error> {
+    if git(repo, ["remote", "get-url", "origin"]).await.is_err() {
+        return Ok(None);
+    }
+    let name = run_ref(run_id);
+    let refspec = format!("+{name}:{name}");
+    let env = [("GIT_TERMINAL_PROMPT", OsStr::new("0"))];
+    let fetch = run(
+        repo,
+        ["fetch", "--quiet", "--no-tags", "origin", &refspec],
+        &env,
+    );
+    tokio::time::timeout(timeout, fetch)
+        .await
+        .map_err(|_| Error::Git(format!("fetching from origin took over {timeout:?}")))??;
+    Ok(Some(name))
+}
+
+/// The worktree's `HEAD` commit; `None` before its first.
+async fn head(worktree: &Path) -> Option<String> {
+    git(
+        worktree,
+        ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    )
+    .await
+    .ok()
+}
+
+/// Commits `tree` on `parent` with `message`, as herder; returns the commit.
+async fn commit(
+    worktree: &Path,
+    tree: String,
+    parent: Option<String>,
+    message: String,
+) -> Result<String, Error> {
+    let mut args = vec!["commit-tree".to_owned(), "--no-gpg-sign".to_owned(), tree];
+    if let Some(parent) = parent {
+        args.extend(["-p".to_owned(), parent]);
+    }
+    args.extend(["-m".to_owned(), message]);
+    run(
+        worktree,
+        &args,
+        &[
+            ("GIT_AUTHOR_NAME", OsStr::new("herder")),
+            ("GIT_AUTHOR_EMAIL", OsStr::new("herder@localhost")),
+            ("GIT_COMMITTER_NAME", OsStr::new("herder")),
+            ("GIT_COMMITTER_EMAIL", OsStr::new("herder@localhost")),
+        ],
+    )
+    .await
 }
 
 /// Stages the worktree in a fresh index at `index`, seeded from the worktree's own so

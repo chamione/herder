@@ -131,16 +131,51 @@ The owner has not reviewed these yet. Change them here before they are built:
 - A run's deadline counts from its `fired_at`.
 - An offer unanswered in 10 seconds, or declined, goes to another host; the host passed over
   is not offered that run again for a minute. A lease lasts 5 minutes and hosts renew every
-  minute. Until P36.6, a run whose lease runs out is recorded `failed`, and a released run
-  goes back to pending, offered afresh without its checkpoint.
+  minute. P36.6 replaced what a run whose lease runs out, or that is released, does (below).
 - A host runs a job's session as its first owner, titled with the job's name. The run is
   `done` once the session's first turn ends idle, `failed` if it stops in error.
 - `run_withdrawn` makes a host forget the run. A session it started carries on as any
   other session; one not started yet never starts. This matches `delete_schedule`, whose
-  started runs carry on. P36.6 decides what a takeover does to the old host's session.
+  started runs carry on. P36.6 changed this: a withdrawn run's session stops (below).
 - Placement counts a host's best usable account of the job's provider (any provider when the
   job names none). An account whose headroom is unknown counts as 0, so a host that knows it
   has room comes first; one at 0 is not usable.
+
+### Decided in P36.6
+
+- A run's checkpoint is one commit of its session's worktree as it is on disk (as a turn
+  checkpoint is, `.env` and other secrets left out), force-pushed to `origin` as
+  `refs/herder/runs/<run>` every minute while the work changed, and once more when the host
+  releases the run. It is a ref outside `refs/heads`, so it is no branch in anyone's list. A
+  takeover offer's `checkpoint` is that ref; the hub offers it for every run another host
+  held, as the name is the run's own, and the release's `checkpoint` only tells it one went.
+- A takeover is a new session on the new host, its worktree on a fresh branch at the
+  checkpoint's parent with the checkpoint's files as uncommitted changes, as a fork's is. Its
+  prompt is the job's, followed by: "This run of the job started on another machine, which
+  could not finish it. This worktree holds its work so far, from its last checkpoint: carry on
+  from there." When no checkpoint can be fetched it starts afresh and says so.
+- A run whose lease runs out goes back to pending, keeping the host that held it, and is
+  offered as a takeover. The run's `message` notes each handover ("taken over from laptop: it
+  stopped renewing its lease", "released by laptop: it ran out of accounts"), and a failure
+  after them is added to the note. The run stays one entry in the job's history, `done` when
+  its last host finishes it.
+- The deadline still counts from `fired_at`: a run handed over that no host takes before it
+  is `failed` ("no machine took it over before the job's deadline"), not `missed`, since it
+  ran.
+- A run never runs on two machines at once. A host stops a run's session (interrupts and
+  archives it) when the hub withdraws the run, when the hub offers it a run it still has a
+  session of, and on its own 30 seconds before its lease would run out unrenewed, by the wall
+  clock, so a laptop waking from sleep stops it before it can reach the hub. A host
+  reconnecting stops such runs before it sends anything. The hub refuses a renewal, and drops
+  every report, from a host that no longer holds the run.
+- A host is out of accounts when its run's turn hit a limit, reactive failover found no other
+  account of the provider, and the session waits for a reset or its owner. The host then
+  pushes the checkpoint, stops the session and releases the run (`no_account`). The hub gives
+  that host no work until it next reports its facts, and a host reports an account that hit
+  its limit with headroom 0 until it may be used again, so it gets work again once its
+  accounts have room.
+- Runs stay in a host's memory only. A host's restart closes the turns it cut short; it no
+  longer renews their leases, so the runs move to other hosts.
 
 ### Decided in P36.8
 

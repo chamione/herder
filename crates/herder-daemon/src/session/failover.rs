@@ -136,7 +136,7 @@ impl Limits {
     }
 
     /// Whether `account_id` is logged out, or hit a limit that has not reset by `now`.
-    fn limited(&self, account_id: &AccountId, now: Timestamp) -> bool {
+    pub(crate) fn limited(&self, account_id: &AccountId, now: Timestamp) -> bool {
         self.needs_login(account_id).is_some()
             || lock(&self.until)
                 .get(account_id)

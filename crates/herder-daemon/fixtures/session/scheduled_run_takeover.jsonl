@@ -1,0 +1,5 @@
+# A run of a scheduled job taken over from another host, from its checkpoint: its first turn ends.
+{"expect": {"type": "send_prompt", "turn_id": "turn", "text": "Run the nightly job.\n\nThis run of the job started on another machine, which could not finish it. This worktree holds its work so far, from its last checkpoint: carry on from there."}}
+{"emit": {"type": "turn_started", "turn_id": "turn"}}
+{"emit": {"type": "item_completed", "item": {"id": "item-1", "turn_id": "turn", "body": {"type": "assistant_message", "text": "Picked up where it stopped."}}}}
+{"emit": {"type": "turn_completed", "turn_id": "turn"}}

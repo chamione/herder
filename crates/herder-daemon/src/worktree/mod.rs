@@ -311,6 +311,30 @@ async fn delete(path: &Path) -> Result<(), Error> {
         .map_err(|err| Error::Git(format!("deleting {}: {err}", path.display())))
 }
 
+/// Puts the fresh worktree at `path` where the commit `checkpoint` (see [`checkpoint`]) left
+/// another session: its branch at the checkpoint's parent, and the checkpoint's files on disk
+/// as uncommitted changes, as [`Worktrees::restore`] makes a fork's.
+pub async fn resume(path: &Path, checkpoint: &str) -> Result<(), Error> {
+    let parent = format!("{checkpoint}^");
+    if let Ok(base) = git(path, ["rev-parse", "--verify", "--quiet", &parent]).await {
+        git(path, ["reset", "--hard", "--quiet", &base]).await?;
+    }
+    // No-overlay: files the checkpoint does not have are removed too.
+    git(
+        path,
+        [
+            "restore",
+            "--no-overlay",
+            &format!("--source={checkpoint}"),
+            "--worktree",
+            "--",
+            ".",
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Whether sessions of the folder `repo` work in it directly: it is not in a git repository,
 /// the repository has no commit yet, or git cannot be run.
 pub async fn in_place(repo: &Path) -> bool {

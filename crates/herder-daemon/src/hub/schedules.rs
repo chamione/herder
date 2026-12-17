@@ -8,15 +8,20 @@
 //! - fires every job that is due: once, at the latest fire time since its last run, so fires
 //!   missed while the hub was down collapse into one catch-up run ([`due_fire`]). A fire while
 //!   the job's previous run is pending or running is recorded `skipped`;
-//! - records `missed` a pending run no host took before the job's deadline, and `failed` a
-//!   running one whose host stopped renewing its lease;
+//! - records `missed` a pending run no host took before the job's deadline;
+//! - takes a running run from a host that stopped renewing its lease, as it slept or lost its
+//!   connection, and puts it up for another host, which continues it from its last pushed
+//!   checkpoint ([`checkpoint::run_ref`]): a takeover. The old host is told it lost the run,
+//!   and stops its session; a run handed over is `failed` once its deadline passes;
 //! - offers each pending run that has no open offer to one eligible host ([`place`]). A host
 //!   that declines, or does not answer within [`OFFER_TIMEOUT`], is passed over for that run
 //!   for [`DECLINED_FOR`].
 //!
 //! A host takes a run with `accept_run` and gets a lease of [`LEASE`], which it renews; it
-//! reports the run's session started, done or failed with `run_update`. A run it releases goes
-//! back to pending, for another host.
+//! reports the run's session started, done or failed with `run_update`. A run it releases,
+//! having run out of accounts, goes to another host as a takeover; the host that released it
+//! gets no work until it next reports its facts, so not before its accounts have room again.
+//! Each handover is noted in the run's `message`.
 //!
 //! Work goes only to a connected host one of the hub's owners owns, whose latest facts say
 //! Run work from hub is on, that has the job's project, meets its needs and has a usable
@@ -40,6 +45,7 @@ use tracing::{debug, info, warn};
 use super::{HubStore, blocking};
 use crate::auth::Auth;
 use crate::fanout::Fanout;
+use crate::worktree::checkpoint;
 
 /// What the hub tells the time by: the system clock, or a test's.
 pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
@@ -92,6 +98,9 @@ struct Connected {
     id: u64,
     /// What it last reported; it gets no work before it reports any.
     facts: Option<HostFacts>,
+    /// Whether it released a run as it ran out of accounts since it last reported its facts;
+    /// it gets no work until it reports them again.
+    exhausted: bool,
     /// Its connection's queue of messages to send it.
     sender: mpsc::UnboundedSender<HubMessage>,
 }
@@ -229,7 +238,7 @@ impl Schedules {
             passed.retain(|_, until| *until > now);
             let candidates = hosts
                 .iter()
-                .filter(|(host, _)| !passed.contains_key(*host))
+                .filter(|(host, connected)| !passed.contains_key(*host) && !connected.exhausted)
                 .filter_map(|(host, connected)| Some((host, connected.facts.as_ref()?)));
             let Some(host) = place(candidates, &owners, work_of(&job.spec)) else {
                 continue;
@@ -250,7 +259,11 @@ impl Schedules {
                 provider: job.spec.provider.clone(),
                 model: job.spec.model.clone(),
                 permission: cap_permission(PermissionMode::FullAccess, cap),
-                checkpoint: None,
+                // A run another host held is a takeover, from its last pushed checkpoint.
+                checkpoint: run
+                    .host_id
+                    .as_ref()
+                    .map(|_| checkpoint::run_ref(&run.run_id)),
             };
             if connected.sender.send(HubMessage::OfferRun(offer)).is_ok() {
                 info!(run_id = %run.run_id, host_id = %host, "run offered");
@@ -286,6 +299,7 @@ impl Schedules {
             Connected {
                 id,
                 facts: None,
+                exhausted: false,
                 sender,
             },
         );
@@ -314,6 +328,7 @@ impl Schedules {
             HostMessage::HostFacts(facts) => {
                 if let Some(connected) = self.lock().hosts.get_mut(host) {
                     connected.facts = Some(facts);
+                    connected.exhausted = false;
                 }
                 None
             }
@@ -349,8 +364,9 @@ impl Schedules {
             HostMessage::ReleaseRun {
                 run_id,
                 reason,
-                checkpoint: _,
+                checkpoint,
             } => {
+                debug!(%run_id, ?checkpoint, "a host pushed a released run's checkpoint");
                 self.release(host, run_id, reason).await?;
                 None
             }
@@ -419,7 +435,9 @@ impl Schedules {
         .await
     }
 
-    /// Puts a run `host` gives back up for another host.
+    /// Puts a run `host` gives back up for another host, to take over. A host out of accounts
+    /// gets no work until it next reports its facts; one stopping is passed over for the run
+    /// for [`DECLINED_FOR`].
     async fn release(
         &self,
         host: &HostId,
@@ -435,20 +453,32 @@ impl Schedules {
             if run.state != RunState::Running || run.host_id.as_ref() != Some(&holder) {
                 return Ok(false);
             }
-            run.state = RunState::Pending;
-            run.session_id = None;
-            run.lease_until = None;
+            let why = match reason {
+                ReleaseReason::NoAccount => "it ran out of accounts",
+                ReleaseReason::Stopping => "it was stopping",
+            };
+            hand_over(&mut run, format!("released by {holder}: {why}"));
             store.put_run(&run)
         })
         .await?;
         if released {
             info!(%run_id, host_id = %host, ?reason, "a host released a run");
-            let until = tokio::time::Instant::now() + DECLINED_FOR;
-            self.lock()
-                .declined
-                .entry(run_id)
-                .or_default()
-                .insert(host.clone(), until);
+            let mut state = self.lock();
+            match reason {
+                ReleaseReason::NoAccount => {
+                    if let Some(connected) = state.hosts.get_mut(host) {
+                        connected.exhausted = true;
+                    }
+                }
+                ReleaseReason::Stopping => {
+                    let until = tokio::time::Instant::now() + DECLINED_FOR;
+                    state
+                        .declined
+                        .entry(run_id)
+                        .or_default()
+                        .insert(host.clone(), until);
+                }
+            }
         }
         Ok(())
     }
@@ -589,7 +619,7 @@ fn work_of(spec: &ScheduleSpec) -> Work<'_> {
 
 /// What a turn of the clock left to do.
 struct Advanced {
-    /// The runs it ended, each with the host that held it.
+    /// The runs it ended or took from their host, each with the host that held it, to tell.
     ended: Vec<(RunId, Option<HostId>)>,
     /// Every run still pending, with its job, oldest first.
     pending: Vec<(Schedule, ScheduleRun)>,
@@ -647,31 +677,38 @@ fn advance(
         };
         let deadline =
             SignedDuration::from_secs(i64::try_from(job.spec.deadline_secs).unwrap_or(i64::MAX));
+        let overdue = run
+            .fired_at
+            .saturating_add(deadline)
+            .is_ok_and(|end| end <= now);
+        if run.state == RunState::Running && run.lease_until.is_some_and(|until| until <= now) {
+            let host = run.host_id.clone();
+            info!(run_id = %run.run_id, host_id = ?host, "the run's host stopped renewing its lease");
+            let from = host.as_ref().map_or("-", HostId::as_str);
+            hand_over(
+                &mut run,
+                format!("taken over from {from}: it stopped renewing its lease"),
+            );
+            store.put_run(&run)?;
+            ended.push((run.run_id.clone(), host));
+        }
         match run.state {
-            RunState::Pending
-                if run
-                    .fired_at
-                    .saturating_add(deadline)
-                    .is_ok_and(|end| end <= now) =>
-            {
-                info!(run_id = %run.run_id, "no host took the run before its deadline");
-                end(&mut run, RunState::Missed, now, None);
+            RunState::Pending if overdue => {
+                // A run a host started, then lost, failed; one none took was missed.
+                let state = if run.host_id.is_some() {
+                    info!(run_id = %run.run_id, "no host took the run over before its deadline");
+                    RunState::Failed
+                } else {
+                    info!(run_id = %run.run_id, "no host took the run before its deadline");
+                    RunState::Missed
+                };
+                let message = (state == RunState::Failed)
+                    .then(|| "no machine took it over before the job's deadline".to_owned());
+                end(&mut run, state, now, message);
                 store.put_run(&run)?;
                 ended.push((run.run_id, None));
             }
             RunState::Pending => pending.push((job.clone(), run)),
-            RunState::Running if run.lease_until.is_some_and(|until| until <= now) => {
-                info!(run_id = %run.run_id, "the run's host stopped renewing its lease");
-                let host = run.host_id.clone();
-                end(
-                    &mut run,
-                    RunState::Failed,
-                    now,
-                    Some("its machine stopped renewing its lease".into()),
-                );
-                store.put_run(&run)?;
-                ended.push((run.run_id, host));
-            }
             _ => {}
         }
     }
@@ -713,12 +750,32 @@ fn fire(
     Ok(run)
 }
 
-/// Ends `run` in `state` at `now`.
+/// Ends `run` in `state` at `now`, adding `message` to what its message noted.
 fn end(run: &mut ScheduleRun, state: RunState, now: Timestamp, message: Option<String>) {
     run.state = state;
     run.ended_at = Some(now);
     run.lease_until = None;
-    run.message = message;
+    if let Some(message) = message {
+        note(run, message);
+    }
+}
+
+/// Puts the running `run` up for another host to take over, noting `why` in its message. It
+/// keeps the host that held it, which makes its next offer a takeover.
+fn hand_over(run: &mut ScheduleRun, why: String) {
+    run.state = RunState::Pending;
+    run.session_id = None;
+    run.lease_until = None;
+    note(run, why);
+}
+
+/// Adds `note` to `run`'s message, after what it noted before: its handovers, then why it
+/// failed.
+fn note(run: &mut ScheduleRun, note: String) {
+    run.message = Some(match run.message.take() {
+        Some(earlier) => format!("{earlier}; {note}"),
+        None => note,
+    });
 }
 
 /// Every job with its next fire and latest run, ordered by name, then id.
@@ -1247,6 +1304,75 @@ mod tests {
         let unknown = [(a.clone(), facts(None, 0)), (b.clone(), facts(Some(10), 3))];
         assert_eq!(pick(&unknown), Some(b), "known room comes before unknown");
         assert_eq!(pick(&hosts[2..]), None);
+    }
+
+    #[test]
+    fn a_run_whose_lease_runs_out_is_handed_over_until_its_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = HubStore::open(dir.path().join("hub.db")).unwrap();
+        let job = Schedule {
+            schedule_id: ScheduleId::new("nightly"),
+            spec: ScheduleSpec {
+                name: "Nightly".into(),
+                prompt: "Fix things.".into(),
+                when: ScheduleTime::At(at("2027-01-20T00:00:00Z")),
+                timezone: "UTC".into(),
+                project_id: project(),
+                provider: None,
+                model: None,
+                needs: Vec::new(),
+                deadline_secs: 3600,
+            },
+            paused: false,
+            created_by: UserId::new("alice"),
+            created_at: at("2027-01-15T00:00:00Z"),
+        };
+        store.add_schedule(&job).unwrap();
+        let run = |id: &str, fired_at: &str| ScheduleRun {
+            run_id: RunId::new(id),
+            schedule_id: job.schedule_id.clone(),
+            fired_at: at(fired_at),
+            state: RunState::Running,
+            host_id: Some(HostId::new("laptop")),
+            session_id: Some(herder_protocol::SessionId::new("s")),
+            lease_until: Some(at("2027-01-15T03:05:00Z")),
+            ended_at: None,
+            message: None,
+        };
+        store
+            .put_run(&run("in-time", "2027-01-15T02:30:00Z"))
+            .unwrap();
+        let since = HashMap::new();
+        let advanced = advance(&mut store, at("2027-01-15T03:04:59Z"), &since).unwrap();
+        assert!(advanced.ended.is_empty(), "not while the lease lasts");
+
+        let advanced = advance(&mut store, at("2027-01-15T03:05:00Z"), &since).unwrap();
+        assert_eq!(
+            advanced.ended,
+            [(RunId::new("in-time"), Some(HostId::new("laptop")))],
+            "the old host is told"
+        );
+        let handed = store.run(&RunId::new("in-time")).unwrap().unwrap();
+        assert_eq!(handed.state, RunState::Pending);
+        assert_eq!(handed.host_id, Some(HostId::new("laptop")));
+        assert_eq!(handed.session_id, None);
+        assert_eq!(
+            handed.message.as_deref(),
+            Some("taken over from laptop: it stopped renewing its lease")
+        );
+        assert_eq!(advanced.pending.len(), 1, "it is offered again");
+
+        // No host took it over before its deadline, 03:30.
+        advance(&mut store, at("2027-01-15T03:30:00Z"), &since).unwrap();
+        let failed = store.run(&RunId::new("in-time")).unwrap().unwrap();
+        assert_eq!(failed.state, RunState::Failed);
+        assert_eq!(
+            failed.message.as_deref(),
+            Some(
+                "taken over from laptop: it stopped renewing its lease; no machine took it over \
+                 before the job's deadline"
+            )
+        );
     }
 
     #[test]
