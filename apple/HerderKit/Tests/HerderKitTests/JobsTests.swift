@@ -27,7 +27,7 @@ enum JobFixtures {
                      needs: needs, deadlineSecs: 12 * 3600)
     }
 
-    static func job(_ id: ScheduleId, _ spec: ScheduleSpec, paused: Bool = false, next: Timestamp? = nil,
+    static func job(_ id: ScheduleId, _ spec: ScheduleSpec, paused: Bool = false, next: String? = nil,
                     last: ScheduleRun?) -> ScheduleSummary {
         ScheduleSummary(schedule: Schedule(scheduleId: id, spec: spec, paused: paused, createdBy: "u-owner",
                                            createdAt: "2026-12-01T09:00:00Z"),
@@ -100,8 +100,11 @@ struct JobsTests {
         var once = form
         once.repeats = false
         once.at = "2026-12-24 09:00"
-        #expect(try Timestamp.date(#require({ if case .at(let at) = try once.spec().get().when { at } else { nil } }()))
-            == Timestamp.date("2026-12-24T07:00:00Z"))
+        guard case .at(let at) = try once.spec().get().when else {
+            Issue.record("a one-shot spec fires at a time")
+            return
+        }
+        #expect(Timestamp.date(at) == Timestamp.date("2026-12-24T07:00:00Z"))
         for broken in [{ var f = form; f.cron = "0 3 * *"; return f }(),
                        { var f = form; f.name = " "; return f }(),
                        { var f = form; f.timezone = "Mars/Olympus"; return f }(),

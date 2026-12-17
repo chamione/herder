@@ -133,7 +133,7 @@ enum JobWords {
         return formatter.string(from: date)
     }
 
-    static func local(_ timestamp: Timestamp, timezone: String) -> String {
+    static func local(_ timestamp: String, timezone: String) -> String {
         Timestamp.date(timestamp).map { local($0, timezone: timezone) } ?? timestamp
     }
 
