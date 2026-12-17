@@ -76,7 +76,9 @@ struct WebViewCostTests {
             var shown: Duration?
             var webViews = 0
             var processes = Set<Int32>()
-            while ContinuousClock.now - start < .seconds(60) {
+            // Ends as soon as the pages show, in seconds; CI's runner, under the whole suite,
+            // stalled the main thread for 72 s before WebKit had loaded them.
+            while ContinuousClock.now - start < .seconds(300) {
                 host.layoutSubtreeIfNeeded()
                 let webs = Self.webViews(in: host)
                 webViews = max(webViews, webs.count)
@@ -86,9 +88,10 @@ struct WebViewCostTests {
                    webs.allSatisfy({ !$0.isLoading && $0.estimatedProgress >= 1 }) {
                     shown = ContinuousClock.now - start
                 }
-                // The first round runs on until each page has its picture, if it takes them.
+                // The first round runs on until each page has its picture: on CI's loaded runner
+                // they came more than 3 s after the pages showed.
                 if let shown, round == "again" || kept.pictures.count == count
-                    || ContinuousClock.now - start > shown + .seconds(3) { break }
+                    || ContinuousClock.now - start > shown + .seconds(60) { break }
                 try await Task.sleep(for: .milliseconds(1))
                 stall = max(stall, ContinuousClock.now - tick)
                 tick = .now
