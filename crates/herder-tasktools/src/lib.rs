@@ -128,7 +128,13 @@ impl Tool {
                  merged and it is idle: its worktree is removed three days later, its branch \
                  kept. When this \
                  machine is too loaded for another agent, fails with `host_busy` and \
-                 `retry_after_secs`: keep working or call wait_for, then retry."
+                 `retry_after_secs`: keep working or call wait_for, then retry. Pass `needs` \
+                 when the work needs a machine this one is not, e.g. `[\"macos\"]` to build \
+                 the Apple apps: the child then runs on another of the owner's machines and \
+                 every other task tool works on it as on a local child. Such a spawn fails \
+                 with `not_allowed` and the reason when no machine can take it (none has the \
+                 project and what it needs, or your work cannot be pushed to `origin`), and \
+                 with `host_busy` when the machines that could are busy or unreachable."
             }
             Tool::SendSession => {
                 "Send a message to another existing session on this host. Its agent receives an \

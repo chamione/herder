@@ -732,17 +732,18 @@ async fn receive(
                 Some(answer) => answer,
                 None => continue,
             },
-            // Children on other machines are not carried yet (P36.5): skipped like a message
-            // newer than this build.
             Ok(
-                HostMessage::SpawnChild(_)
+                message @ (HostMessage::SpawnChild(_)
                 | HostMessage::ChildSpawnResult(_)
                 | HostMessage::ChildCommand(_)
                 | HostMessage::ChildCommandResult(_)
                 | HostMessage::ChildUpdate(_)
-                | HostMessage::ChildUpdateAck(_)
-                | HostMessage::Unknown,
-            ) => continue,
+                | HostMessage::ChildUpdateAck(_)),
+            ) => match shared.children.host_message(host, message).await {
+                Some(answer) => answer,
+                None => continue,
+            },
+            Ok(HostMessage::Unknown) => continue,
             Err(err) => return fail(ws, bad(&err)).await,
         };
         send(ws, reply).await?;

@@ -40,6 +40,14 @@
 //! turn runs, as one commit force-pushed to `origin` as [`run_ref`] ([`push_run`]), replacing
 //! the last. The host that takes the run over fetches it ([`fetch_run`]) and continues in a
 //! worktree restored from it.
+//!
+//! # Spawn checkpoints
+//!
+//! A session that spawns a child on another machine first commits its worktree the same way
+//! as `refs/herder/<session>/spawn-<child>` and pushes that ref to `origin`, waiting for it
+//! ([`push_spawn`]); the child's host fetches it ([`fetch_spawn`]) and starts the child's
+//! worktree from it. Spawn refs are not turn checkpoints: they are never pruned, and
+//! [`latest`] passes them over.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -326,6 +334,91 @@ pub async fn fetch_run(
     Ok(Some(name))
 }
 
+/// The ref of the checkpoint `parent` took for its child `child` on another machine.
+pub fn spawn_ref(parent: &SessionId, child: &SessionId) -> String {
+    format!("refs/herder/{parent}/spawn-{child}")
+}
+
+/// Commits the worktree at `worktree` as the checkpoint `parent` takes for its child `child`
+/// on another machine ([`spawn_ref`]), and pushes it to `origin`, waiting for the push;
+/// returns its commit. A repository with no `origin`, or a failed push, is an error: a bundle
+/// cannot reach another host. Spawn checkpoints are neither turns' checkpoints nor pruned with
+/// them.
+pub async fn push_spawn(
+    config: &Config,
+    worktree: &Path,
+    parent: &SessionId,
+    child: &SessionId,
+) -> Result<String, Error> {
+    if git(worktree, ["remote", "get-url", "origin"])
+        .await
+        .is_err()
+    {
+        return Err(Error::Git(
+            "the repository has no `origin` to push your work to".into(),
+        ));
+    }
+    let dir = config.dir.join(parent.as_str());
+    create_private_dir(&dir).await?;
+    let index = dir.join(format!("index-spawn-{child}"));
+    let tree = write_tree(worktree, &index).await;
+    // Best effort: a leftover index is overwritten next time.
+    let _ = tokio::fs::remove_file(&index).await;
+    let commit = commit(
+        worktree,
+        tree?,
+        head(worktree).await,
+        format!("herder checkpoint\n\nSession: {parent}\nChild: {child}"),
+    )
+    .await?;
+    let name = spawn_ref(parent, child);
+    git(worktree, ["update-ref", &name, &commit]).await?;
+    let refspec = format!("{name}:{name}");
+    let env = [("GIT_TERMINAL_PROMPT", OsStr::new("0"))];
+    let push = run(
+        worktree,
+        ["push", "--no-verify", "--quiet", "origin", &refspec],
+        &env,
+    );
+    match tokio::time::timeout(config.push_timeout, push).await {
+        Ok(Ok(_)) => Ok(commit),
+        Ok(Err(err)) => Err(err),
+        Err(_) => Err(Error::Git(format!(
+            "pushing to origin took over {:?}",
+            config.push_timeout
+        ))),
+    }
+}
+
+/// Fetches the checkpoint `parent` pushed for its child `child` ([`push_spawn`]) from
+/// `repo`'s `origin` within `timeout`, and checks that it is `commit`.
+pub async fn fetch_spawn(
+    repo: &Path,
+    parent: &SessionId,
+    child: &SessionId,
+    commit: &str,
+    timeout: Duration,
+) -> Result<(), Error> {
+    let name = spawn_ref(parent, child);
+    let refspec = format!("+{name}:{name}");
+    let env = [("GIT_TERMINAL_PROMPT", OsStr::new("0"))];
+    let fetch = run(
+        repo,
+        ["fetch", "--quiet", "--no-tags", "origin", &refspec],
+        &env,
+    );
+    tokio::time::timeout(timeout, fetch)
+        .await
+        .map_err(|_| Error::Git(format!("fetching from origin took over {timeout:?}")))??;
+    let fetched = git(repo, ["rev-parse", "--verify", "--quiet", &name]).await?;
+    if fetched != commit {
+        return Err(Error::Git(format!(
+            "origin has {name} at {fetched}, not at {commit}"
+        )));
+    }
+    Ok(())
+}
+
 /// The worktree's `HEAD` commit; `None` before its first.
 async fn head(worktree: &Path) -> Option<String> {
     git(
@@ -394,7 +487,8 @@ async fn write_tree(worktree: &Path, index: &Path) -> Result<String, Error> {
     run(worktree, ["write-tree"], &env).await
 }
 
-/// `session_id`'s checkpoint refs, oldest first.
+/// `session_id`'s turn checkpoint refs, oldest first; not the checkpoints it took for its
+/// children on other machines.
 async fn refs(worktree: &Path, session_id: &SessionId) -> Result<Vec<String>, Error> {
     let listed = git(
         worktree,
@@ -406,7 +500,12 @@ async fn refs(worktree: &Path, session_id: &SessionId) -> Result<Vec<String>, Er
         ],
     )
     .await?;
-    Ok(listed.lines().map(str::to_owned).collect())
+    let spawn = format!("refs/herder/{session_id}/spawn-");
+    Ok(listed
+        .lines()
+        .filter(|name| !name.starts_with(&spawn))
+        .map(str::to_owned)
+        .collect())
 }
 
 async fn create_private_dir(dir: &Path) -> Result<(), Error> {

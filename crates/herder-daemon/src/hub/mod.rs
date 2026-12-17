@@ -52,6 +52,7 @@ pub mod cloudflare;
 mod cloudflare_relay;
 /// How long a token `get_relay_token` gives a device lasts.
 pub(crate) use cloudflare_relay::CLIENT_TTL as RELAY_CLIENT_TTL;
+pub(crate) mod children;
 mod conn;
 pub(crate) mod edits;
 mod fleet;
@@ -153,6 +154,8 @@ struct Shared {
     web: Arc<web::WebState>,
     /// The scheduled jobs, their clock, and the runs handed to hosts.
     schedules: Arc<schedules::Schedules>,
+    /// Children on other machines, placed on hosts and carried between them.
+    children: children::Children,
 }
 
 impl Shared {
@@ -199,6 +202,7 @@ impl Server {
             Arc::clone(&schedules),
         );
         let host_id = host.id.clone();
+        let children = children::Children::new(Arc::clone(&store), Arc::clone(&schedules));
         let pusher = push::Pusher::new(Arc::clone(&auth), Arc::clone(&store));
         let cloudflare_relay = Arc::new(cloudflare_relay::Relay::default());
         // No session has a worktree here, so no terminal ever opens.
@@ -247,6 +251,7 @@ impl Server {
                 pusher,
                 web: Arc::default(),
                 schedules,
+                children,
             }),
         }
     }

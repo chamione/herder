@@ -609,6 +609,44 @@ impl Schedules {
 }
 
 /// What a job's runs need of their host.
+/// The connected hosts, for children on other machines ([`super::children`]).
+impl Schedules {
+    /// Picks the connected host but `except` to run `work` as [`place`] does; when none is
+    /// eligible, whether one would be once an account of its has room (`true`) or none fits
+    /// (`false`).
+    pub(crate) fn place_now(&self, work: Work<'_>, except: &HostId) -> Result<HostId, bool> {
+        let owners = self.owners();
+        let state = self.lock();
+        let facts = || {
+            state
+                .hosts
+                .iter()
+                .filter(|(host, _)| *host != except)
+                .filter_map(|(host, connected)| Some((host, connected.facts.as_ref()?)))
+        };
+        place(facts(), &owners, work).ok_or_else(|| facts().any(|(_, f)| fits(f, &owners, work)))
+    }
+
+    /// Whether `host` is connected and one of the hub's owners owns it, as its latest facts
+    /// say.
+    pub(crate) fn owned_host(&self, host: &HostId) -> bool {
+        let owners = self.owners();
+        self.lock()
+            .hosts
+            .get(host)
+            .and_then(|connected| connected.facts.as_ref())
+            .is_some_and(|facts| owned(facts, &owners))
+    }
+
+    /// Sends `message` to `host` if it is connected; whether it went.
+    pub(crate) fn send_to(&self, host: &HostId, message: HubMessage) -> bool {
+        self.lock()
+            .hosts
+            .get(host)
+            .is_some_and(|connected| connected.sender.send(message).is_ok())
+    }
+}
+
 fn work_of(spec: &ScheduleSpec) -> Work<'_> {
     Work {
         project_id: &spec.project_id,
@@ -946,15 +984,25 @@ pub(crate) fn validate(spec: &ScheduleSpec) -> Result<(), ErrorInfo> {
 /// owners, owns it, Run work from hub is on, and it has the project, what the work needs and
 /// a usable account of its provider.
 pub(crate) fn eligible(facts: &HostFacts, owners: &[PersonId], work: Work<'_>) -> bool {
-    facts.run_hub_work
-        && facts.owners.iter().any(|owner| owners.contains(owner))
+    fits(facts, owners, work) && headroom(facts, work.provider).is_some()
+}
+
+/// Whether the host whose latest facts are `facts` could run `work` were an account of its
+/// free: it is [`eligible`] but for the account.
+pub(crate) fn fits(facts: &HostFacts, owners: &[PersonId], work: Work<'_>) -> bool {
+    owned(facts, owners)
+        && facts.run_hub_work
         && facts.projects.contains(work.project_id)
         && work.needs.iter().all(|need| match need {
             Need::Macos => facts.os == "macos",
             Need::Linux => facts.os == "linux",
             Need::Xcode => facts.xcode,
         })
-        && headroom(facts, work.provider).is_some()
+}
+
+/// Whether one of `owners`, the hub's owners, owns the host whose latest facts are `facts`.
+pub(crate) fn owned(facts: &HostFacts, owners: &[PersonId]) -> bool {
+    facts.owners.iter().any(|owner| owners.contains(owner))
 }
 
 /// The headroom of the host's best usable account of `provider`, or of any provider when

@@ -4,8 +4,9 @@
 //! that calls the tool.
 
 use herder_protocol::{
-    Account, Answer, ApprovalDecision, ApprovalId, CommandBody, FactId, PermissionMode, Project,
-    Provider, QuestionId, SecretRef, SessionHead, SessionId, SessionStatus, Timestamp, TurnId,
+    Account, Answer, ApprovalDecision, ApprovalId, CommandBody, FactId, Need, PermissionMode,
+    Project, Provider, QuestionId, SecretRef, SessionHead, SessionId, SessionStatus, Timestamp,
+    TurnId,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,9 @@ pub struct SpawnInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "PermissionMode")]
     pub permission_mode: Option<PermissionMode>,
+    /// What the child's machine must be or have: `macos`, `linux`, `xcode`. When this machine lacks one, the hub places the child on another of the owner's machines that has them all, the project and an account of the provider, starting from your worktree as it is now, pushed to `origin`; its branch is in that machine's clone. Defaults to none: the child runs here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<Need>,
 }
 
 /// Result of `spawn`.

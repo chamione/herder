@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use herder_protocol::{Answer, ApprovalDecision, CommandBody, CommandResult, SessionStatus};
 use herder_protocol::{
-    ApprovalId, FactId, PermissionMode, Provider, QuestionId, SessionId, TurnId,
+    ApprovalId, FactId, Need, PermissionMode, Provider, QuestionId, SessionId, TurnId,
 };
 use herder_tasktools::*;
 use serde_json::{Value, json};
@@ -132,6 +132,7 @@ fn calls_parse_validate_and_round_trip() {
                 provider: None,
                 model: None,
                 permission_mode: None,
+                needs: Vec::new(),
             }),
         ),
         (
@@ -148,6 +149,22 @@ fn calls_parse_validate_and_round_trip() {
                 provider: Some(Provider::Codex),
                 model: Some("gpt-5-codex".into()),
                 permission_mode: Some(PermissionMode::AutoEdit),
+                needs: Vec::new(),
+            }),
+        ),
+        (
+            json!({
+                "task": "Build the Mac app",
+                "prompt": "Build it.",
+                "needs": ["macos", "xcode"]
+            }),
+            ToolCall::Spawn(SpawnInput {
+                task: "Build the Mac app".into(),
+                prompt: "Build it.".into(),
+                provider: None,
+                model: None,
+                permission_mode: None,
+                needs: vec![Need::Macos, Need::Xcode],
             }),
         ),
         (

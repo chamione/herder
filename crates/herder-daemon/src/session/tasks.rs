@@ -30,14 +30,18 @@
 //! its turn ends; a request that leaves the primary before a `wait_for` took it leaves the
 //! queue too. `answer` and `escalate` go to the child's actor, which settles them in order
 //! with any user's answer.
+//!
+//! A `spawn` with `needs` this machine does not meet places the child on another machine
+//! through the hub ([`super::remote_children`]); every task tool works on such a child, and
+//! its reports and requests join the same queue.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use herder_protocol::{
-    AccountId, CommandResult, ErrorInfo, Event, EventBody, PermissionMode, Provider, SecretError,
-    SecretErrorCode, SecretRef, SessionId, SessionStatus, UserId,
+    AccountId, ChildCommandBody, CommandResult, ErrorInfo, Event, EventBody, PermissionMode,
+    Provider, SecretError, SecretErrorCode, SecretRef, SessionId, SessionStatus, UserId,
 };
 use herder_store::Session;
 use herder_tasktools::{
@@ -51,6 +55,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use super::actor::{self, PrimaryAct};
+use super::remote_children::{self, RemoteSpawnRequest};
 use super::{CreateRequest, Inner, SessionManager};
 use crate::mcp::{BriefFuture, Control, SecretsFuture, ToolFuture, ToolHandler};
 use crate::resources::admission::RETRY_AFTER_SECS;
@@ -169,7 +174,7 @@ impl Tasks {
     }
 
     /// `child`'s requests waiting for its primary's answer, oldest first.
-    fn open(&self, child: &SessionId) -> Vec<Request> {
+    pub(super) fn open(&self, child: &SessionId) -> Vec<Request> {
         self.lock().open.get(child).cloned().unwrap_or_default()
     }
 
@@ -510,7 +515,8 @@ impl SessionManager {
     async fn spawn(&self, caller: SessionId, input: SpawnInput) -> Result<SpawnOutput, ToolError> {
         let primary = self.caller(&caller).await?;
         // Refuse before creating a child if automated relay depth is exhausted.
-        self.agent_message(&caller, String::new())
+        let relayed = self
+            .agent_message(&caller, String::new())
             .await
             .map_err(tool_error)?;
         if primary.parent.is_some() {
@@ -520,15 +526,6 @@ impl SessionManager {
                  yourself or report back to your primary session",
             ));
         }
-        // On the primary's provider the child keeps its account and model.
-        let other_provider = input
-            .provider
-            .as_ref()
-            .filter(|provider| **provider != primary.provider);
-        let account_id = match other_provider {
-            None => primary.account_id.clone(),
-            Some(provider) => self.account_of(provider)?,
-        };
         let permission_mode = input.permission_mode.unwrap_or(primary.permission_mode);
         if rank(permission_mode) > rank(primary.permission_mode) {
             return Err(ToolError::new(
@@ -541,6 +538,34 @@ impl SessionManager {
                 ),
             ));
         }
+        // A machine that has what the child needs takes it: this one, or one the hub picks.
+        if !self.meets(&input.needs) {
+            let provider = input.provider.unwrap_or_else(|| primary.provider.clone());
+            let model = match input.model {
+                Some(model) => Some(model),
+                None if provider == primary.provider => Some(primary.model.clone()),
+                None => None,
+            };
+            let spawn = RemoteSpawnRequest {
+                task: input.task,
+                prompt: input.prompt,
+                provider,
+                model: model.filter(|model| !model.is_empty()),
+                permission_mode,
+                hop_count: relayed.hop_count,
+                needs: input.needs,
+            };
+            return self.spawn_remote(&primary, spawn).await;
+        }
+        // On the primary's provider the child keeps its account and model.
+        let other_provider = input
+            .provider
+            .as_ref()
+            .filter(|provider| **provider != primary.provider);
+        let account_id = match other_provider {
+            None => primary.account_id.clone(),
+            Some(provider) => self.account_of(provider)?,
+        };
         // Admission, after every check on the arguments and before anything is created: the
         // host's capacity.
         let settings = self
@@ -580,6 +605,7 @@ impl SessionManager {
             chat: primary.chat,
             // Its primary's origin tells which bot started the task.
             origin: None,
+            remote: None,
         };
         let (child, branch) = self
             .create_session(None, request)
@@ -710,7 +736,22 @@ impl SessionManager {
         caller: SessionId,
         input: SendInput,
     ) -> Result<SendOutput, ToolError> {
-        let child = self.child(&caller, &input.child).await?;
+        let child = match self.child_anywhere(&caller, &input.child).await? {
+            Child::Here(child) => *child,
+            Child::Remote => {
+                let relayed = self
+                    .agent_message(&caller, String::new())
+                    .await
+                    .map_err(tool_error)?;
+                let body = ChildCommandBody::Send {
+                    text: input.text,
+                    hop_count: relayed.hop_count,
+                    permission_ceiling: relayed.permission_ceiling,
+                };
+                let queued = self.command_remote(&caller, &input.child, body).await?;
+                return Ok(SendOutput { queued });
+            }
+        };
         // A finished child was archived; the follow-up brings it back on its branch.
         if child.status == SessionStatus::Archived {
             self.send(input.child.clone(), None, actor::Request::Unarchive)
@@ -737,14 +778,14 @@ impl SessionManager {
         if let Some(wanted) = &input.children {
             for id in wanted {
                 if !children.iter().any(|child| child.session_id == *id) {
-                    self.child(&caller, id).await?;
+                    self.child_anywhere(&caller, id).await?;
                 }
             }
             children.retain(|child| wanted.contains(&child.session_id));
         }
         let mut reports = HashMap::new();
         for event in journal
-            .all(caller)
+            .all(caller.clone())
             .await
             .map_err(|err| tool_internal(format!("{err:#}")))?
         {
@@ -757,7 +798,7 @@ impl SessionManager {
                 reports.insert(child_session_id, summary);
             }
         }
-        let children = children
+        let mut children: Vec<ChildStatus> = children
             .into_iter()
             .map(|child| ChildStatus {
                 last_report: reports.remove(&child.session_id),
@@ -768,6 +809,14 @@ impl SessionManager {
                 status: child.status,
             })
             .collect();
+        // Children on other machines, as last known.
+        let mut remote = self.remote_status(&caller, &mut reports).await?;
+        if let Some(wanted) = &input.children {
+            remote.retain(|child| wanted.contains(&child.child));
+        }
+        children.extend(remote);
+        // Session ids are ULIDs: oldest first.
+        children.sort_by(|a, b| a.child.as_str().cmp(b.child.as_str()));
         Ok(StatusOutput { children })
     }
 
@@ -783,7 +832,7 @@ impl SessionManager {
             ));
         }
         if let Some(child) = &input.child {
-            self.child(&caller, child).await?;
+            self.child_anywhere(&caller, child).await?;
         }
         let timeout = Duration::from_secs(input.timeout_secs.into());
         Ok(self
@@ -830,7 +879,31 @@ impl SessionManager {
         child: SessionId,
         act: PrimaryAct,
     ) -> Result<(), ToolError> {
-        self.child(&caller, &child).await?;
+        if let Child::Remote = self.child_anywhere(&caller, &child).await? {
+            let body = match act {
+                PrimaryAct::Answer(AnswerInput::Question {
+                    question_id,
+                    answer,
+                    ..
+                }) => ChildCommandBody::AnswerQuestion {
+                    question_id,
+                    answer,
+                },
+                PrimaryAct::Answer(AnswerInput::Approval {
+                    approval_id,
+                    decision,
+                    ..
+                }) => ChildCommandBody::DecideApproval {
+                    approval_id,
+                    decision,
+                },
+                PrimaryAct::Escalate { request, note } => ChildCommandBody::Escalate {
+                    request: remote_children::child_request_ref(&request),
+                    note,
+                },
+            };
+            return self.command_remote(&caller, &child, body).await.map(drop);
+        }
         let (done, result) = oneshot::channel();
         let request = actor::Request::FromPrimary {
             primary: caller,
@@ -851,6 +924,24 @@ impl SessionManager {
             .await
             .map_err(|err| tool_internal(format!("{err:#}")))?
             .ok_or_else(|| tool_internal(format!("the calling session {caller} does not exist")))
+    }
+
+    /// `child`, when it is one of `caller`'s children, here or on another machine.
+    async fn child_anywhere(
+        &self,
+        caller: &SessionId,
+        child: &SessionId,
+    ) -> Result<Child, ToolError> {
+        match self.child(caller, child).await {
+            Err(error) if error.code == ErrorCode::NotFound => {
+                let remote = self
+                    .remote_child(caller, child)
+                    .await
+                    .map_err(|err| tool_internal(format!("{err:#}")))?;
+                remote.map(|_| Child::Remote).ok_or(error)
+            }
+            found => found.map(|session| Child::Here(Box::new(session))),
+        }
     }
 
     /// `child`, when it is one of `caller`'s children.
@@ -875,6 +966,14 @@ impl SessionManager {
         }
         Ok(session)
     }
+}
+
+/// One of a primary's children.
+enum Child {
+    /// A session of this host.
+    Here(Box<Session>),
+    /// A session of another machine.
+    Remote,
 }
 
 fn mode_name(mode: PermissionMode) -> &'static str {

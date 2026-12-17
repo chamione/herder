@@ -13,10 +13,10 @@ use herder_adapters::{
 };
 use herder_protocol::{
     AccountId, Answer, Answerer, ApprovalDecision, ApprovalId, ApprovalOutcome, Attachment,
-    CommandResult, ErrorClass, ErrorCode, ErrorInfo, EscalationReason, EventBody, FollowUp, Image,
-    Item, ItemBody, ItemId, MAX_PROMPT_ATTACHMENT_BYTES, PermissionMode, PrState, PromptFile,
-    PromptId, QuestionId, Route, SecretRef, SecretRequest, SecretStoreRequest, SecretValue,
-    SessionId, SessionStatus, Timestamp, TurnError, TurnId, UserId,
+    ChildUpdateBody, CommandResult, ErrorClass, ErrorCode, ErrorInfo, EscalationReason, EventBody,
+    FollowUp, Image, Item, ItemBody, ItemId, MAX_PROMPT_ATTACHMENT_BYTES, PermissionMode, PrState,
+    PromptFile, PromptId, QuestionId, Route, SecretRef, SecretRequest, SecretStoreRequest,
+    SecretValue, SessionId, SessionStatus, Timestamp, TurnError, TurnId, UserId,
 };
 use herder_store::{NativeSession, QueuedPrompt, Session};
 use herder_tasktools::{self as tasktools, AnswerInput, RequestRef, ToolError, WaitForOutput};
@@ -29,6 +29,7 @@ use tracing::warn;
 use super::attachments;
 use super::journal::Journal;
 use super::merge;
+use super::remote_children::{self, RemoteChildren};
 use super::routing::{Escalation, PRIMARY_TIMEOUT, within_authority};
 use super::setup::{self, Outcome};
 use super::tasks::Tasks;
@@ -978,7 +979,8 @@ impl Actor {
         };
         self.record(by, body).await?;
         let (approval_id, open) = self.approvals.remove(open);
-        self.withdraw(&open, RequestRef::Approval(approval_id.clone()));
+        self.withdraw(&open, RequestRef::Approval(approval_id.clone()))
+            .await;
         let store = self.stores.remove(&approval_id);
         if store.is_none()
             && let Some(adapter) = &self.adapter
@@ -1065,7 +1067,7 @@ impl Actor {
             secret_request,
         })
         .await;
-        self.put(&open);
+        self.put(&open).await;
         self.approvals.push((approval_id.clone(), open));
         self.stores
             .insert(approval_id, PendingStore { value, done });
@@ -1106,7 +1108,8 @@ impl Actor {
         let Some((_, open)) = self.questions.remove(&question_id) else {
             return Ok(());
         };
-        self.withdraw(&open, RequestRef::Question(question_id.clone()));
+        self.withdraw(&open, RequestRef::Question(question_id.clone()))
+            .await;
         if let Some(adapter) = &self.adapter {
             let answer = match &answer {
                 Answer::Text { text } if attachments > 0 => Answer::Text {
@@ -1283,9 +1286,14 @@ impl Actor {
         };
         self.log(body).await;
         if let Some(primary) = &self.session.parent {
-            self.inner
-                .tasks
-                .withdraw(primary, &self.session.session_id, request);
+            let gone = ChildUpdateBody::Withdrawn {
+                request: remote_children::child_request_ref(request),
+            };
+            if !self.tell_primary(gone).await {
+                self.inner
+                    .tasks
+                    .withdraw(primary, &self.session.session_id, request);
+            }
         }
         self.notify(seen, reason, note);
         self.settle().await;
@@ -1354,15 +1362,21 @@ impl Actor {
 
     /// Puts a child's new request, routed as `open` says, to its primary session, or tells
     /// the notifier it went straight to the user.
-    fn put(&self, open: &Open) {
+    async fn put(&self, open: &Open) {
         let Some(primary) = &self.session.parent else {
             return;
         };
         match open.route {
             Route::Primary => {
-                self.inner
-                    .tasks
-                    .route(primary, &self.session.session_id, &open.request);
+                let request = remote_children::child_request(&open.request);
+                if !self
+                    .tell_primary(ChildUpdateBody::Requested { request })
+                    .await
+                {
+                    self.inner
+                        .tasks
+                        .route(primary, &self.session.session_id, &open.request);
+                }
             }
             Route::User => {
                 let reason = EscalationReason::ExceedsAuthority;
@@ -1386,12 +1400,37 @@ impl Actor {
     }
 
     /// `request`, routed as `open` says, waits for its primary session no more.
-    fn withdraw(&self, open: &Open, request: RequestRef) {
+    async fn withdraw(&self, open: &Open, request: RequestRef) {
         if let (Route::Primary, Some(primary)) = (open.route, &self.session.parent) {
-            self.inner
-                .tasks
-                .withdraw(primary, &self.session.session_id, &request);
+            let gone = ChildUpdateBody::Withdrawn {
+                request: remote_children::child_request_ref(&request),
+            };
+            if !self.tell_primary(gone).await {
+                self.inner
+                    .tasks
+                    .withdraw(primary, &self.session.session_id, &request);
+            }
         }
+    }
+
+    /// Tells this child's primary `body` through the hub when the primary is on another
+    /// machine; whether it is.
+    async fn tell_primary(&self, body: ChildUpdateBody) -> bool {
+        let session = &self.session;
+        let (Some(primary), Some(primary_host)) = (&session.parent, &session.parent_host) else {
+            return false;
+        };
+        let seq = match self.inner.journal.session(session.session_id.clone()).await {
+            Ok(stored) => stored.map_or(0, |stored| stored.last_seq),
+            Err(err) => {
+                warn!(session_id = %session.session_id, "cannot read the journal's head: {err:#}");
+                0
+            }
+        };
+        self.inner
+            .remote
+            .tell(&session.session_id, primary, primary_host, seq, body);
+        true
     }
 
     /// What an answer to `question_id`, which is not open, comes to. The same answer again,
@@ -1496,13 +1535,15 @@ impl Actor {
     /// asked has ended, so no answer can reach the agent any more.
     async fn void_requests(&mut self) {
         for (approval_id, open) in std::mem::take(&mut self.approvals) {
-            self.withdraw(&open, RequestRef::Approval(approval_id.clone()));
+            self.withdraw(&open, RequestRef::Approval(approval_id.clone()))
+                .await;
             self.log(voided(approval_id)).await;
         }
         // Dropping them tells each `store_secret` and `request_secret` it expired.
         self.stores.clear();
         for (question_id, (_, open)) in std::mem::take(&mut self.questions) {
-            self.withdraw(&open, RequestRef::Question(question_id));
+            self.withdraw(&open, RequestRef::Question(question_id))
+                .await;
         }
         self.tool_calls.clear();
     }
@@ -2724,7 +2765,7 @@ impl Actor {
                     secret_request: None,
                 })
                 .await;
-                self.put(&open);
+                self.put(&open).await;
                 self.approvals.push((approval_id, open));
                 self.settle().await;
             }
@@ -2752,7 +2793,7 @@ impl Actor {
                     reason: None,
                 })
                 .await;
-                self.put(&open);
+                self.put(&open).await;
                 let picks = Picks {
                     choices: choices.len(),
                     multi_select,
@@ -3151,16 +3192,28 @@ impl Actor {
             return;
         };
         let child = self.session.session_id.clone();
+        // A primary on another machine journals the report itself, from the update.
+        let remote = self.session.parent_host.is_some();
         let body = EventBody::ChildReported {
             child_session_id: child.clone(),
             turn_id: turn_id.clone(),
             summary: summary.clone(),
         };
-        if let Err(err) = self.inner.journal.record(parent.clone(), None, body).await {
+        if !remote && let Err(err) = self.inner.journal.record(parent.clone(), None, body).await {
             warn!(session_id = %child, "cannot journal a report to {parent}: {err:#}");
         }
         if archive && let Err(err) = self.archive(None).await {
             warn!(session_id = %child, "cannot archive the finished child: {}", err.message);
+        }
+        if remote {
+            let status = self.session.status;
+            let reported = ChildUpdateBody::Reported {
+                turn_id,
+                summary,
+                status,
+            };
+            self.tell_primary(reported).await;
+            return;
         }
         let output = WaitForOutput::Report {
             child: child.clone(),
@@ -3174,7 +3227,8 @@ impl Actor {
 
     /// Tells the task registry whether this child has a turn running or a prompt queued.
     fn sync_working(&self) {
-        if let Some(parent) = &self.session.parent {
+        // A primary on another machine follows the child's status instead.
+        if let (Some(parent), None) = (&self.session.parent, &self.session.parent_host) {
             let working = self.turn.is_some() || !self.queue.is_empty();
             self.inner
                 .tasks
@@ -3251,6 +3305,7 @@ impl Actor {
             })
             .await;
             self.session.status = status;
+            self.tell_primary(ChildUpdateBody::Status { status }).await;
         }
     }
 
@@ -3325,6 +3380,7 @@ async fn stop(mut adapter: AdapterSession) {
 pub(super) async fn close_abandoned_turn(
     journal: &Journal,
     tasks: &Tasks,
+    remote: &RemoteChildren,
     session: &Session,
     why: &str,
     then: SessionStatus,
@@ -3388,6 +3444,20 @@ pub(super) async fn close_abandoned_turn(
                 },
             )
             .await?;
+    }
+    if let (Some(parent), Some(parent_host)) = (&session.parent, &session.parent_host) {
+        // A primary on another machine journals the report itself, from the update.
+        let seq = journal.session(id.clone()).await?.map_or(0, |s| s.last_seq);
+        let update = match report {
+            Some((turn_id, summary)) => ChildUpdateBody::Reported {
+                turn_id,
+                summary,
+                status,
+            },
+            None => ChildUpdateBody::Status { status },
+        };
+        remote.tell(id, parent, parent_host, seq, update);
+        return Ok(());
     }
     if let (Some(parent), Some((turn_id, summary))) = (&session.parent, report) {
         let body = EventBody::ChildReported {

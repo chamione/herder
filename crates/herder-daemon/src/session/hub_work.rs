@@ -28,8 +28,8 @@ use std::time::Duration;
 
 use herder_protocol::{
     Account, AccountHeadroom, CommandBody, CommandResult, ErrorClass, ErrorCode, EventBody,
-    HostFacts, HostMessage, ItemBody, PersonId, Provider, ReleaseReason, Role, RunId, RunOffer,
-    RunUpdate, SessionId, SessionStatus, Timestamp, UserId,
+    HostFacts, HostMessage, ItemBody, Need, PermissionMode, PersonId, Provider, ReleaseReason,
+    Role, RunId, RunOffer, RunUpdate, SessionId, SessionStatus, Timestamp, UserId,
 };
 use jiff::SignedDuration;
 use tokio::sync::watch;
@@ -57,12 +57,43 @@ const POLL: Duration = Duration::from_millis(100);
 /// How long an interrupted run's turn may take to close before its session is left as it is.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// What a machine is, as work's `needs` ask it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Platform {
+    /// Its OS, as [`std::env::consts::OS`] names it.
+    pub os: String,
+    /// Its architecture, as [`std::env::consts::ARCH`] names it.
+    pub arch: String,
+    /// Whether Xcode is installed.
+    pub xcode: bool,
+}
+
+impl Platform {
+    /// This machine, Xcode looked for now.
+    pub fn this() -> Self {
+        Self {
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+            xcode: has_xcode(),
+        }
+    }
+
+    /// Whether this machine is or has `need`.
+    pub fn meets(&self, need: Need) -> bool {
+        match need {
+            Need::Macos => self.os == "macos",
+            Need::Linux => self.os == "linux",
+            Need::Xcode => self.xcode,
+        }
+    }
+}
+
 /// The runs the hub handed this host.
 pub struct HubWork {
     auth: Arc<Auth>,
     config: HubWorkConfig,
-    /// Whether Xcode is installed, as found when the daemon started.
-    xcode: bool,
+    /// What this machine is, as found when the daemon started.
+    platform: Platform,
     /// The wall clock leases are kept by; the system's unless a test set one.
     clock: OnceLock<Clock>,
     /// How often runs are checkpointed.
@@ -102,10 +133,16 @@ enum RunEnd {
 impl HubWork {
     /// The hub work of a host whose owners are `auth`'s, as `config` allows it.
     pub fn new(auth: Arc<Auth>, config: HubWorkConfig) -> Self {
+        Self::on(auth, config, Platform::this())
+    }
+
+    /// The hub work of a host on `platform`, as [`Self::new`]; tests run machines of other
+    /// kinds on one.
+    pub fn on(auth: Arc<Auth>, config: HubWorkConfig, platform: Platform) -> Self {
         Self {
             auth,
             config,
-            xcode: has_xcode(),
+            platform,
             clock: OnceLock::new(),
             checkpoint_every: CHECKPOINT_EVERY,
             runs: Mutex::default(),
@@ -133,6 +170,26 @@ impl HubWork {
         self.clock
             .get()
             .map_or_else(Timestamp::now, |clock| clock())
+    }
+
+    /// What this machine is.
+    pub(crate) fn platform(&self) -> &Platform {
+        &self.platform
+    }
+
+    /// Whether Run work from hub is on.
+    pub(crate) fn takes_work(&self) -> bool {
+        self.config.run
+    }
+
+    /// The most a session the hub hands this host may do.
+    pub(crate) fn max_permission(&self) -> PermissionMode {
+        self.config.max_permission
+    }
+
+    /// Who the hub's work runs as here: the host's first owner.
+    pub(crate) fn runs_as(&self) -> Option<UserId> {
+        self.auth.owner()
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<RunId, Held>> {
@@ -177,9 +234,9 @@ impl HubWork {
             }
         };
         HostFacts {
-            os: std::env::consts::OS.to_owned(),
-            arch: std::env::consts::ARCH.to_owned(),
-            xcode: self.xcode,
+            os: self.platform.os.clone(),
+            arch: self.platform.arch.clone(),
+            xcode: self.platform.xcode,
             providers,
             accounts: accounts
                 .iter()

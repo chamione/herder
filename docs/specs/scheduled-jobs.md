@@ -188,6 +188,33 @@ The owner has not reviewed these yet. Change them here before they are built:
   host's owners. It then authorizes the command by the person's role on the hub, as for
   their own client, and answers it as it would that client.
 
+### Decided in P36.5
+
+- `spawn` goes through the hub only when this machine lacks one of its `needs`; a child
+  whose needs this machine meets runs here, as a child without `needs` does. The hub never
+  places a child on its primary's own machine.
+- The spawn checkpoint is `refs/herder/<primary>/spawn-<child>`, pushed on its own and
+  waited for. It is not a turn checkpoint: it is never pruned, and a fork never restores it.
+- The child's machine runs the child as its first owner, as it runs a job, and refuses it
+  as `not_allowed` while Run work from hub is off. It uses the account of the provider that
+  failover would pick (the most room), and the lower of the spawn's permission mode and its
+  `[hub_work] max_permission`; the project's default permission mode does not apply.
+- No machine for the child: `host_busy` (retry after 60 seconds) when a connected machine
+  fits but has no account with room, or the one picked went away; `not_allowed`, naming the
+  project, provider and needs, when none fits. A primary whose hub is out of reach gets
+  `host_busy` for `spawn`, `send`, `answer` and `escalate`; one not linked to a hub gets
+  `not_allowed`.
+- `spawn` waits up to 5 minutes for the child to start, and the other tools up to a minute
+  for the child's machine. A `spawn` sent again after a dropped connection starts no second
+  child.
+- The child's machine sends each child's updates one at a time, again every 10 seconds
+  until acknowledged, so none is lost or reordered when either machine reconnects. It keeps
+  them in memory: a restart of the child's machine drops those not acknowledged yet.
+- What the primary's machine knows of a remote child is kept in memory. After a restart its
+  journal's `child_spawned` names the child and its machine; until its next update the child
+  shows `idle` once it reported, `running` before. `status` shows a child on an unreachable
+  machine as last known, with no marker: the tool's output is unchanged.
+
 ## Contract changes
 
 | Contract | Change |

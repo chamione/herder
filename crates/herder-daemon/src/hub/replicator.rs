@@ -163,6 +163,8 @@ impl Replicator {
                 shutdown.child_token(),
             ));
         }
+        // The hub carries this host's children on other machines.
+        self.sessions.remote_children().link(self.host.id.clone());
         let mut attempt = 0;
         // Whether the hub refused this host its session list before, said once per run.
         let mut refused = false;
@@ -259,6 +261,14 @@ impl Replicator {
         if let Some(working) = &mut working {
             working.connected(&self.sessions, &mut ws).await?;
         }
+        // Children on other machines: what waits for the hub goes now, and as it comes.
+        let children = Arc::clone(self.sessions.remote_children());
+        let _carrying = children.connect();
+        let mut child_news = children.subscribe();
+        child_news.mark_unchanged();
+        for message in children.outbox() {
+            send(&mut ws, message).await?;
+        }
         let mut keepalive = tokio::time::interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
         let mut retry = tokio::time::interval_at(Instant::now() + RELEASE_RETRY, RELEASE_RETRY);
         let mut heard = Instant::now();
@@ -286,7 +296,16 @@ impl Replicator {
                             working.send_updates(&mut ws).await?;
                         }
                     }
+                    Ok(()) = child_news.changed() => {
+                        for message in children.outbox() {
+                            send(&mut ws, message).await?;
+                        }
+                    }
                     _ = keepalive.tick() => {
+                        // Updates no one acknowledged go again.
+                        for message in children.outbox() {
+                            send(&mut ws, message).await?;
+                        }
                         if let Some(editing) = &mut editing {
                             editing.send_editors(&mut ws).await?;
                         }
@@ -339,6 +358,14 @@ impl Replicator {
                                     if let Some(working) = &working {
                                         working.work.withdrawn(&self.sessions, &run_id);
                                     }
+                                }
+                                message @ (HubMessage::SpawnChild(_)
+                                | HubMessage::ChildSpawnResult(_)
+                                | HubMessage::ChildCommand(_)
+                                | HubMessage::ChildCommandResult(_)
+                                | HubMessage::ChildUpdate(_)
+                                | HubMessage::ChildUpdateAck(_)) => {
+                                    self.sessions.child_message(message).await;
                                 }
                                 message => link.receive(message)?,
                             },
@@ -869,7 +896,7 @@ impl Link {
             // This host carries no schedule commands yet (P36.3).
             | HubMessage::ScheduleCommandResult(_)
             | HubMessage::Unknown => {}
-            // Children on other machines are not run yet (P36.5); no hub sends these.
+            // Children on other machines are taken before.
             HubMessage::SpawnChild(_)
             | HubMessage::ChildSpawnResult(_)
             | HubMessage::ChildCommand(_)

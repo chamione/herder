@@ -251,6 +251,7 @@ pub mod hub_work;
 pub(crate) mod journal;
 mod merge;
 pub mod publish;
+pub mod remote_children;
 mod request_secret;
 mod routing;
 mod setup;
@@ -549,6 +550,9 @@ struct Inner {
     artifact_edits: OnceLock<Arc<artifact_edit::ArtifactEdits>>,
     /// The scheduled runs the hub hands this host; unset on a host that takes none.
     hub_work: OnceLock<Arc<hub_work::HubWork>>,
+    /// Children on other machines: this host's primaries' and the children it runs for
+    /// primaries elsewhere.
+    remote: Arc<remote_children::RemoteChildren>,
     /// Where forks find sessions, updated when the hub link changes ([`SessionManager::fork_from`]).
     forks: std::sync::RwLock<Option<Arc<fork::Forks>>>,
     /// Histories clients relay for forks, until the fork takes them.
@@ -787,6 +791,7 @@ impl SessionManager {
     pub async fn open(setup: Setup, shutdown: CancellationToken) -> anyhow::Result<Self> {
         let journal = Journal::new(setup.store, setup.sink);
         let tasks = Tasks::default();
+        let remote = Arc::new(remote_children::RemoteChildren::default());
         for session in journal.sessions().await? {
             if matches!(
                 session.status,
@@ -797,6 +802,7 @@ impl SessionManager {
                 actor::close_abandoned_turn(
                     &journal,
                     &tasks,
+                    &remote,
                     &session,
                     "the daemon stopped during this turn",
                     SessionStatus::NeedsYou,
@@ -841,6 +847,7 @@ impl SessionManager {
                 hub_publications: Default::default(),
                 artifact_edits: OnceLock::new(),
                 hub_work: OnceLock::new(),
+                remote,
                 forks: std::sync::RwLock::new(None),
                 uploads: fork::Uploads::default(),
                 shutdown,
@@ -912,6 +919,7 @@ impl SessionManager {
                     failover_pin,
                     chat,
                     origin,
+                    remote: None,
                 };
                 let (session_id, _) = self.create_session(Some(by), request).await?;
                 return Ok(CommandResult::SessionCreated { session_id });
@@ -2764,7 +2772,10 @@ impl SessionManager {
                 format!("no adapter runs {} sessions", account.provider.as_str()),
             ));
         }
-        let session_id = SessionId::new(ulid::Ulid::generate().to_string());
+        let session_id = match &request.remote {
+            Some(remote) => remote.session_id.clone(),
+            None => SessionId::new(ulid::Ulid::generate().to_string()),
+        };
         let (repo, worktree) = if request.chat {
             let folder = inner.chats.join(worktree::slug(&session_id));
             tokio::fs::create_dir_all(&folder).await.map_err(|err| {
@@ -2779,15 +2790,17 @@ impl SessionManager {
             };
             (folder, worktree)
         } else {
-            let worktree = inner
-                .worktrees
-                .create(
-                    Path::new(&request.repo),
-                    &worktree::slug(&session_id),
-                    request.branch,
-                )
-                .await
-                .map_err(worktree_error)?;
+            let (repo, slug) = (Path::new(&request.repo), worktree::slug(&session_id));
+            let worktree = match &request.remote {
+                Some(remote) => {
+                    inner
+                        .worktrees
+                        .restore(repo, &slug, Some(&remote.checkpoint))
+                        .await
+                }
+                None => inner.worktrees.create(repo, &slug, request.branch).await,
+            }
+            .map_err(worktree_error)?;
             (PathBuf::from(&request.repo), worktree)
         };
         let account_id = request.account_id.clone();
@@ -2801,7 +2814,7 @@ impl SessionManager {
             model: request.model.unwrap_or_default(),
             permission_mode: request.permission_mode,
             parent: request.parent,
-            parent_host: None,
+            parent_host: request.remote.map(|remote| remote.parent_host),
             task: request.task,
             failover_pin: request.failover_pin,
             chat: request.chat,
@@ -2954,6 +2967,20 @@ struct CreateRequest {
     chat: bool,
     /// The bot that started the session.
     origin: Option<SessionOrigin>,
+    /// For a child whose primary is on another machine: what the hub's spawn named.
+    remote: Option<RemoteSpawn>,
+}
+
+/// What a child whose primary is on another machine is created with
+/// ([`remote_children`]).
+struct RemoteSpawn {
+    /// The child's id, which the primary's host chose.
+    session_id: SessionId,
+    /// The primary's host.
+    parent_host: HostId,
+    /// The checkpoint commit of the primary's worktree the child's worktree starts from,
+    /// fetched already.
+    checkpoint: String,
 }
 
 /// Whether `command` only reads: it changes nothing, so its answer, which may be large or

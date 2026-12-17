@@ -2,13 +2,37 @@
   "tools": [
     {
       "name": "spawn",
-      "description": "Start a child session to work on part of your task in parallel. The child is a separate agent with its own git worktree and branch of this repository (in a folder that is not a git repository with a commit, it shares the folder with you and has no branch), and it does not see your conversation, so `prompt` must say everything it needs. Returns at once with the child's id and branch while the child works in the background; call wait_for to get its report. Children cannot spawn children; spawn as many as the work needs, rather than reusing a child for unrelated work. A child is archived automatically once every pull request it opened is merged and it is idle: its worktree is removed three days later, its branch kept. When this machine is too loaded for another agent, fails with `host_busy` and `retry_after_secs`: keep working or call wait_for, then retry.",
+      "description": "Start a child session to work on part of your task in parallel. The child is a separate agent with its own git worktree and branch of this repository (in a folder that is not a git repository with a commit, it shares the folder with you and has no branch), and it does not see your conversation, so `prompt` must say everything it needs. Returns at once with the child's id and branch while the child works in the background; call wait_for to get its report. Children cannot spawn children; spawn as many as the work needs, rather than reusing a child for unrelated work. A child is archived automatically once every pull request it opened is merged and it is idle: its worktree is removed three days later, its branch kept. When this machine is too loaded for another agent, fails with `host_busy` and `retry_after_secs`: keep working or call wait_for, then retry. Pass `needs` when the work needs a machine this one is not, e.g. `[\"macos\"]` to build the Apple apps: the child then runs on another of the owner's machines and every other task tool works on it as on a local child. Such a spawn fails with `not_allowed` and the reason when no machine can take it (none has the project and what it needs, or your work cannot be pushed to `origin`), and with `host_busy` when the machines that could are busy or unreachable.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "model": {
             "description": "Model, in the provider's own naming. Defaults to yours on your provider, otherwise to that provider's default.",
             "type": "string"
+          },
+          "needs": {
+            "description": "What the child's machine must be or have: `macos`, `linux`, `xcode`. When this machine lacks one, the hub places the child on another of the owner's machines that has them all, the project and an account of the provider, starting from your worktree as it is now, pushed to `origin`; its branch is in that machine's clone. Defaults to none: the child runs here.",
+            "type": "array",
+            "items": {
+              "description": "A fact about a machine that work can require. The project and the provider are always\nrequired besides.",
+              "oneOf": [
+                {
+                  "description": "The machine runs macOS.",
+                  "type": "string",
+                  "const": "macos"
+                },
+                {
+                  "description": "The machine runs Linux.",
+                  "type": "string",
+                  "const": "linux"
+                },
+                {
+                  "description": "The machine has Xcode installed.",
+                  "type": "string",
+                  "const": "xcode"
+                }
+              ]
+            }
           },
           "permission_mode": {
             "description": "What the child may do without asking; at most your own mode. Defaults to yours.",

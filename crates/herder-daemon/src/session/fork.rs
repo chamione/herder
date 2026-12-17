@@ -481,7 +481,7 @@ impl SessionManager {
                     SessionStatus::NeedsYou,
                 ),
             };
-            actor::close_abandoned_turn(journal, &inner.tasks, &session, why, then)
+            actor::close_abandoned_turn(journal, &inner.tasks, &inner.remote, &session, why, then)
                 .await
                 .map_err(internal)?;
         }
