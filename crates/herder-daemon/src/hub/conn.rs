@@ -455,6 +455,8 @@ async fn receive(
     let mut asked: HashMap<u64, tokio::sync::oneshot::Sender<herder_protocol::PasskeyChallenge>> =
         HashMap::new();
     let mut requests: u64 = 0;
+    // The host's owners, as its latest facts say; none until it sends them.
+    let mut owners: Vec<herder_protocol::PersonId> = Vec::new();
     loop {
         let frame = tokio::select! {
             listed = next_logins(&mut logins) => {
@@ -710,9 +712,18 @@ async fn receive(
                 }
                 continue;
             }
+            Ok(HostMessage::HostFacts(facts)) => {
+                // Kept here too, for the schedule commands the host carries.
+                owners.clone_from(&facts.owners);
+                let facts = HostMessage::HostFacts(facts);
+                shared.schedules.host_message(host, facts).await?;
+                continue;
+            }
+            Ok(HostMessage::ScheduleCommand(command)) => HubMessage::ScheduleCommandResult(
+                super::schedule_commands::answer(shared, &owners, command).await,
+            ),
             Ok(
-                message @ (HostMessage::HostFacts(_)
-                | HostMessage::AcceptRun { .. }
+                message @ (HostMessage::AcceptRun { .. }
                 | HostMessage::DeclineRun { .. }
                 | HostMessage::RenewRunLease { .. }
                 | HostMessage::RunUpdate { .. }

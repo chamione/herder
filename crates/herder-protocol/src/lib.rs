@@ -88,7 +88,8 @@ pub use replication::{
 pub use resources::{Constraint, Container, ContainerState, HostResources, Pressure, SessionUsage};
 pub use schedules::{
     AccountHeadroom, DEFAULT_SCHEDULE_DEADLINE_SECS, HostFacts, ReleaseReason, RunOffer, RunState,
-    RunUpdate, Schedule, ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime,
+    RunUpdate, Schedule, ScheduleCommand, ScheduleCommandBody, ScheduleCommandOutcome,
+    ScheduleCommandResult, ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime,
 };
 pub use secrets::{
     FetchedSecret, HostSecretsState, MAX_SECRET_AUDIT_ENTRIES, MAX_SECRET_DESCRIPTION_CHARS,

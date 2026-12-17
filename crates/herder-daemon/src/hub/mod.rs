@@ -68,6 +68,7 @@ pub mod remote_access;
 mod replicator;
 mod retention;
 pub mod route;
+mod schedule_commands;
 pub(crate) mod schedules;
 mod secrets;
 mod sign_in;

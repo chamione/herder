@@ -122,6 +122,16 @@ impl Fleet {
         wireguard.enrollment(address).await.ok_or_else(off)
     }
 
+    /// Applies a schedule command for `user_id`, whom it is authorized for: from their own
+    /// client, or carried by one of their hosts.
+    pub(super) async fn schedule_command(
+        &self,
+        user_id: &UserId,
+        command: CommandBody,
+    ) -> Result<CommandResult, ErrorInfo> {
+        self.schedules.command(user_id, command).await
+    }
+
     /// Answers web artifact commands with `web`; once.
     pub(crate) fn use_web(&self, web: Arc<super::web_admin::WebAdmin>) {
         let _ = self.web.set(web);
@@ -611,7 +621,7 @@ impl Backend for Fleet {
             | CommandBody::PauseSchedule { .. }
             | CommandBody::RunSchedule { .. }
             | CommandBody::DeleteSchedule { .. } => {
-                return self.schedules.command(by, command).await;
+                return self.schedule_command(by, command).await;
             }
             CommandBody::ListProviderLogins
             | CommandBody::StartProviderLogin { .. }
