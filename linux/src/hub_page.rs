@@ -300,6 +300,8 @@ struct PageState {
     sender: Option<Sender>,
     /// Hub's Remote access card for this hub, drawn by Hub.
     remote: Option<Rc<dyn Fn() -> gtk::Widget>>,
+    /// Opens the hub's Jobs list.
+    open_jobs: Rc<dyn Fn()>,
     machine: Option<Machine>,
     list: Load<(Vec<SecretSet>, Vec<SecretInfo>)>,
     audit: Load<Vec<SecretAccess>>,
@@ -311,7 +313,12 @@ struct PageState {
 }
 
 impl HubPage {
-    pub fn new(hub: HostId, sender: Option<Sender>, remote: Rc<dyn Fn() -> gtk::Widget>) -> Self {
+    pub fn new(
+        hub: HostId,
+        sender: Option<Sender>,
+        remote: Rc<dyn Fn() -> gtk::Widget>,
+        open_jobs: Rc<dyn Fn()>,
+    ) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 18);
         root.set_margin_top(18);
         root.set_margin_bottom(24);
@@ -321,6 +328,7 @@ impl HubPage {
                 hub,
                 sender,
                 remote: Some(remote),
+                open_jobs,
                 machine: None,
                 list: Load::Asking,
                 audit: Load::Asking,
@@ -461,7 +469,18 @@ impl HubPage {
         for host in &stats.hosts {
             hosts.add(&host_row(host, stats.now));
         }
-        let mut widgets: Vec<gtk::Widget> = vec![chips.upcast(), hosts.upcast()];
+        let jobs = design::group("Jobs", None);
+        let row = design::data_row(
+            "Jobs",
+            "Prompts the hub runs on a schedule, on your machines",
+            &design::mark(Some("alarm-symbolic"), ""),
+            &[],
+            true,
+        );
+        let open = Rc::clone(&self.state.borrow().open_jobs);
+        row.connect_activated(move |_| open());
+        jobs.add(&row);
+        let mut widgets: Vec<gtk::Widget> = vec![chips.upcast(), hosts.upcast(), jobs.upcast()];
         if stats.owned
             && let Some(remote) = self.state.borrow().remote.clone()
         {

@@ -1,0 +1,469 @@
+import Herder
+import SwiftUI
+
+/// A hub's Jobs, like Claude's scheduled tasks: a row per job with its schedule in words, its
+/// next run and how its last run went, each opening its page. Owners add jobs with New Job;
+/// members see the same list without it. Opened from the hub's page.
+// screen: jobs
+struct JobsPage: View {
+    let fleet: Fleet
+    let hub: HostId
+    @State private var jobs: HubJobs
+    @State private var editing: JobEditing?
+    @Environment(\.pages) private var pages
+
+    init(fleet: Fleet, hub: HostId) {
+        self.init(fleet: fleet, jobs: HubJobs(fleet: fleet, hub: hub))
+    }
+
+    /// The page over `jobs`, for previews and tests.
+    init(fleet: Fleet, jobs: HubJobs) {
+        self.fleet = fleet
+        self.hub = jobs.hub
+        _jobs = State(initialValue: jobs)
+    }
+
+    var body: some View {
+        let machine = fleet.machines.first { $0.hostId == hub }
+        let name = machine?.name ?? hub
+        let owned = machine?.role == .owner
+        DetailPage(title: "Jobs", status: status(on: name)) {
+            IconButton(symbol: "arrow.clockwise", help: "Reload") { Task { await jobs.reload() } }
+            if owned {
+                Button("New Job…") { editing = JobEditing(scheduleId: nil, form: JobForm(project: JobSheet.projects(fleet).first?.id)) }
+                    .buttonStyle(.primary)
+                    .accessibilityIdentifier("jobs-new")
+            }
+        } content: {
+            switch jobs.jobs {
+            case .asking:
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
+            case .failed(let why):
+                Callout(tone: .danger, title: "Couldn’t load the jobs on \(name)", message: why) {
+                    Button("Try Again") { Task { await jobs.reload() } }.buttonStyle(.secondary)
+                }
+            case .loaded(let list) where list.isEmpty:
+                EmptyState(symbol: "alarm", title: "No jobs yet",
+                           message: owned
+                               ? "A job runs a prompt on a project on a schedule, on one of your machines with Run work from hub on."
+                               : "The hub’s owners schedule them.") {
+                    if owned {
+                        Button("New Job…") { editing = JobEditing(scheduleId: nil, form: JobForm(project: JobSheet.projects(fleet).first?.id)) }
+                            .buttonStyle(.primary)
+                    }
+                }
+                .surface()
+            case .loaded(let list):
+                SettingsList(title: "Scheduled",
+                             caption: owned ? "" : "Only the hub’s owners create and change jobs; you can see them and their runs.") {
+                    ForEach(Array(list.enumerated()), id: \.element.schedule.scheduleId) { index, job in
+                        if index > 0 { RowDivider() }
+                        row(job)
+                    }
+                }
+            }
+        }
+        .task {
+            await jobs.reload()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                await jobs.reload()
+            }
+        }
+        .sheet(item: $editing) { editing in
+            JobSheet(fleet: fleet, jobs: jobs, hubName: name, editing: editing)
+        }
+    }
+
+    /// "3 jobs · 1 paused · on home-hub".
+    private func status(on name: String) -> String {
+        guard case .loaded(let list) = jobs.jobs else { return "on \(name)" }
+        let paused = list.filter(\.schedule.paused).count
+        return [list.count == 1 ? "1 job" : "\(list.count) jobs", paused > 0 ? "\(paused) paused" : nil, "on \(name)"]
+            .compactMap(\.self).joined(separator: " · ")
+    }
+
+    private func row(_ job: ScheduleSummary) -> some View {
+        let spec = job.schedule.spec
+        let summary = [JobWords.when(spec), fleet.projectName(spec.projectId), JobWords.next(job, now: .now)]
+            .joined(separator: " · ")
+        return SummaryRow(title: spec.name, summary: summary, open: { pages.open(.job(hub, job.schedule.scheduleId)) }) {
+            Image(systemName: "alarm").foregroundStyle(Theme.secondary).frame(width: 20)
+        } accessory: {
+            HStack(spacing: Space.p8) {
+                if job.schedule.paused { Badge("Paused") }
+                if let run = job.lastRun {
+                    let outcome = JobWords.outcome(run.state)
+                    Badge(String(outcome.text.split(separator: ":").first ?? ""), tone: outcome.tone, dot: true)
+                } else {
+                    Text("No runs yet").font(Theme.meta).foregroundStyle(Theme.tertiary)
+                }
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.tertiary)
+            }
+        }
+        .accessibilityIdentifier("job-\(job.schedule.scheduleId)")
+    }
+}
+
+/// A job's page: its schedule, next run and prompt, then its runs, newest first, each with when
+/// it fired, the machine, its outcome, and its session to open. Owners run it now, pause or
+/// resume it, edit it and delete it.
+// screen: job-page
+struct JobPage: View {
+    let fleet: Fleet
+    let hub: HostId
+    let id: ScheduleId
+    @State private var jobs: HubJobs
+    @State private var editing: JobEditing?
+    @State private var deleting: DestructiveAction?
+    @State private var refusal: String?
+    @Environment(\.pages) private var pages
+    @Environment(\.openURL) private var openURL
+
+    init(fleet: Fleet, hub: HostId, id: ScheduleId) {
+        self.init(fleet: fleet, jobs: HubJobs(fleet: fleet, hub: hub), id: id)
+    }
+
+    /// The page over `jobs`, for previews and tests.
+    init(fleet: Fleet, jobs: HubJobs, id: ScheduleId) {
+        self.fleet = fleet
+        self.hub = jobs.hub
+        self.id = id
+        _jobs = State(initialValue: jobs)
+    }
+
+    var body: some View {
+        let machine = fleet.machines.first { $0.hostId == hub }
+        let name = machine?.name ?? hub
+        let owned = machine?.role == .owner
+        let loaded: (summary: ScheduleSummary, runs: [ScheduleRun])? = if case .loaded(let job)? = jobs.job[id] { job } else { nil }
+        DetailPage(title: loaded?.summary.schedule.spec.name ?? "Job",
+                   chip: loaded?.summary.schedule.paused == true ? StatusChip(text: "Paused") : nil,
+                   status: loaded.map { JobWords.when($0.summary.schedule.spec) } ?? "",
+                   leading: { EmptyView() }) {
+            IconButton(symbol: "arrow.clockwise", help: "Reload") { Task { await jobs.reload(id) } }
+        } content: {
+            switch jobs.job[id] ?? .asking {
+            case .asking:
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
+            case .failed(let why):
+                Callout(tone: .danger, title: "Couldn’t load the job on \(name)", message: why) {
+                    Button("Try Again") { Task { await jobs.reload(id) } }.buttonStyle(.secondary)
+                }
+            case .loaded(let job):
+                if owned { actions(job.summary, hub: name) }
+                if let refusal { Callout(.danger, title: "The hub refused", message: refusal) }
+                history(job.runs, timezone: job.summary.schedule.spec.timezone)
+                schedule(job.summary)
+                prompt(job.summary.schedule.spec.prompt)
+            }
+        }
+        .task {
+            await jobs.reload(id)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                await jobs.reload(id)
+            }
+        }
+        .sheet(item: $editing) { editing in
+            JobSheet(fleet: fleet, jobs: jobs, hubName: name, editing: editing)
+        }
+        .destructiveConfirmation($deleting)
+    }
+
+    private func attempt(_ action: @escaping () async throws -> Void) {
+        Task {
+            do {
+                try await action()
+                refusal = nil
+            } catch {
+                refusal = describe(error)
+            }
+        }
+    }
+
+    private func actions(_ job: ScheduleSummary, hub name: String) -> some View {
+        let paused = job.schedule.paused
+        return HStack(spacing: Space.p8) {
+            Button("Run Now") { attempt { try await jobs.runNow(id) } }
+                .buttonStyle(.primary)
+                .accessibilityIdentifier("job-run")
+            Button(paused ? "Resume" : "Pause") { attempt { try await jobs.setPaused(id, !paused) } }
+                .buttonStyle(.secondary)
+                .accessibilityIdentifier("job-pause")
+            Button("Edit…") { editing = JobEditing(scheduleId: id, form: JobForm(job.schedule.spec)) }
+                .buttonStyle(.secondary)
+                .accessibilityIdentifier("job-edit")
+            Spacer(minLength: 0)
+            DangerButton(title: "Delete…") { deleting = removal(job, hub: name) }
+                .accessibilityIdentifier("job-delete")
+        }
+    }
+
+    /// Deleting the job, stated in full.
+    private func removal(_ job: ScheduleSummary, hub name: String) -> DestructiveAction {
+        DestructiveAction(
+            verb: "Delete", object: "job", identity: job.schedule.spec.name, scope: .hub(name),
+            consequences: ["It no longer runs.", "Its run history is deleted with it.",
+                           "A run going now carries on as any other session."],
+            recovery: nil, irreversible: "The run history cannot be brought back; add the job again to run it.") {
+                do {
+                    try await jobs.delete(id)
+                    pages.close()
+                    return nil
+                } catch {
+                    return describe(error)
+                }
+            }
+    }
+
+    private func schedule(_ job: ScheduleSummary) -> some View {
+        let spec = job.schedule.spec
+        let provider = switch (spec.provider, spec.model) {
+        case (nil, nil): "The project’s"
+        case (let p?, nil): ModelCatalog.providerName(p)
+        case (nil, let model?): "The project’s, with \(model)"
+        case (let p?, let model?): "\(ModelCatalog.providerName(p)) · \(model)"
+        }
+        let needs = JobWords.needs.filter { spec.needs.contains($0.need) }.map(\.name)
+        return VStack(alignment: .leading, spacing: Space.p8) {
+            SectionHeader("Schedule")
+            KeyValueList(keyWidth: 150) {
+                KeyValueRow("Runs", JobWords.when(spec))
+                KeyValueRow("Next run", String(JobWords.next(job, now: .now).trimmingPrefix("Next ")))
+                KeyValueRow("Project", fleet.projectName(spec.projectId))
+                KeyValueRow("Provider", provider)
+                KeyValueRow("Needs", needs.isEmpty ? "Any of your machines with the project"
+                                                   : ListFormatter.localizedString(byJoining: needs))
+                KeyValueRow("Waits for a machine", "Up to \(JobWords.span(Int(spec.deadlineSecs))), then it is missed")
+            }
+            .padding(Theme.cellPadding)
+            .surface()
+        }
+    }
+
+    private func prompt(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: Space.p8) {
+            SectionHeader("Prompt")
+            Text(text).font(Theme.body).foregroundStyle(Theme.text)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Theme.cellPadding)
+                .surface()
+        }
+    }
+
+    private func history(_ runs: [ScheduleRun], timezone: String) -> some View {
+        SettingsList(title: "Runs") {
+            if runs.isEmpty { EmptyRow(text: "No runs yet.") }
+            ForEach(Array(runs.enumerated()), id: \.element.runId) { index, run in
+                if index > 0 { RowDivider() }
+                JobRunRow(run: run, timezone: timezone, machine: run.hostId.map(hostName)) {
+                    guard let host = run.hostId, let session = run.sessionId else { return }
+                    open(host: host, session: session)
+                }
+            }
+        }
+    }
+
+    /// A machine's name, as the fleet or the hub lists it.
+    private func hostName(_ id: HostId) -> String {
+        fleet.machines.first { $0.hostId == id }?.name
+            ?? fleet.machines.flatMap(\.hosts).first { $0.hostId == id }?.hostName
+            ?? id
+    }
+
+    /// Opens a run's session: on its machine, or the hub's copy of it when this device does not
+    /// reach that machine.
+    private func open(host: HostId, session: SessionId) {
+        let lists = fleet.machines.filter { $0.sessions.contains { $0.sessionId == session } }
+        let machine = lists.first { $0.hostId == host } ?? lists.first
+        let key = SessionKey(hostId: machine?.hostId ?? host, sessionId: session)
+        if let url = URL(string: ShortcutActions.link(key)) { openURL(url) }
+    }
+}
+
+/// A run in a job's history: when it fired, its outcome, the machine and how long it took.
+struct JobRunRow: View {
+    let run: ScheduleRun
+    let timezone: String
+    let machine: String?
+    let open: () -> Void
+
+    var body: some View {
+        let outcome = JobWords.outcome(run.state)
+        let opens = run.hostId != nil && run.sessionId != nil
+        Button(action: open) {
+            HStack(spacing: Space.p12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(JobWords.local(run.firedAt, timezone: timezone)).font(Theme.label).foregroundStyle(Theme.text)
+                    HStack(spacing: Space.p6) {
+                        Circle().fill(outcome.tone.foreground).frame(width: 6, height: 6)
+                        Text(detail(outcome.text)).font(Theme.meta).foregroundStyle(Theme.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: Space.p8)
+                if opens {
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.tertiary)
+                }
+            }
+            .padding(.horizontal, Theme.cellPadding)
+            .padding(.vertical, 8)
+            .frame(minHeight: Theme.tallRowHeight)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(!opens)
+        .help(opens ? "Open the run’s session" : "")
+        .accessibilityIdentifier("job-run-\(run.runId)")
+    }
+
+    /// "Done · on work-mbp · took 42 min".
+    private func detail(_ outcome: String) -> String {
+        var parts = [outcome]
+        if let machine { parts.append("on \(machine)") }
+        if [.done, .failed].contains(run.state), let ended = run.endedAt.flatMap(Timestamp.date),
+           let fired = Timestamp.date(run.firedAt) {
+            parts.append("took \(JobWords.span(max(0, Int(ended.timeIntervalSince(fired)))))")
+        }
+        if let message = run.message { parts.append(message) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// The job being created (no id) or edited, as a sheet item.
+struct JobEditing: Identifiable {
+    let id = UUID()
+    /// The job edited; nil for a new one.
+    let scheduleId: ScheduleId?
+    var form: JobForm
+}
+
+/// Creates a job or edits one: its name, prompt and project, when it runs (on a cron schedule
+/// or once, in a timezone), and optionally its provider, model and what its machine needs.
+// screen: job-editor
+struct JobSheet: View {
+    let fleet: Fleet
+    let jobs: HubJobs
+    let hubName: String
+    let editing: JobEditing
+    @State private var form: JobForm
+    @State private var problem = ""
+    @Environment(\.dismiss) private var dismiss
+
+    init(fleet: Fleet, jobs: HubJobs, hubName: String, editing: JobEditing) {
+        self.fleet = fleet
+        self.jobs = jobs
+        self.hubName = hubName
+        self.editing = editing
+        _form = State(initialValue: editing.form)
+    }
+
+    /// Every project the fleet lists, by name.
+    static func projects(_ fleet: Fleet) -> [(id: ProjectId, name: String)] {
+        var seen = Set<ProjectId>()
+        return fleet.machines.flatMap(\.projects)
+            .filter { seen.insert($0.projectId).inserted }
+            .map { ($0.projectId, fleet.projectName($0.projectId)) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    var body: some View {
+        SheetScaffold(title: editing.scheduleId == nil ? "New Job" : "Edit Job", subtitle: "On \(hubName)", height: 720,
+                      hint: "Runs on one of your machines with Run work from hub on.") {
+            JobFormFields(form: $form, projects: Self.projects(fleet))
+            if !problem.isEmpty { Callout(.danger, title: "Can’t save the job", message: problem) }
+        } footer: {
+            Spacer()
+            ActionButton(title: editing.scheduleId == nil ? "Create" : "Save", style: .primary) { await save() }
+                .frame(maxWidth: 160)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("job-save")
+        }
+    }
+
+    private func save() async {
+        switch form.spec() {
+        case .failure(let error):
+            problem = describe(error)
+        case .success(let spec):
+            do {
+                if let id = editing.scheduleId { try await jobs.edit(id, spec) } else { try await jobs.add(spec) }
+                dismiss()
+            } catch {
+                problem = describe(error)
+            }
+        }
+    }
+}
+
+/// The sheet's fields.
+struct JobFormFields: View {
+    @Binding var form: JobForm
+    let projects: [(id: ProjectId, name: String)]
+
+    var body: some View {
+        FormField(label: "Name") {
+            TextInput(placeholder: "Nightly fixes", text: $form.name).accessibilityIdentifier("job-name")
+        }
+        FormField(label: "Prompt", help: "Each run is a new session that starts with this.") {
+            TextInput(placeholder: "Find improvements and fixes, and open a PR for each one.", text: $form.prompt,
+                      lines: 4...10)
+                .accessibilityIdentifier("job-prompt")
+        }
+        FormField(label: "Project") {
+            Picker("Project", selection: $form.project) {
+                ForEach(projects, id: \.id) { Text($0.name).tag(Optional($0.id)) }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        FormField(label: "Runs") {
+            Picker("Runs", selection: $form.repeats) {
+                Text("On a schedule").tag(true)
+                Text("Once").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+        }
+        if form.repeats {
+            FormField(label: "Cron", help: "Minute, hour, day of month, month, day of week: \(JobWords.cron(form.cron)).") {
+                TextInput(placeholder: "0 3 * * *", text: $form.cron, mono: true).accessibilityIdentifier("job-cron")
+            }
+        } else {
+            FormField(label: "At", help: "Such as 2026-12-24 09:00.") {
+                TextInput(placeholder: "2026-12-24 09:00", text: $form.at, mono: true).accessibilityIdentifier("job-at")
+            }
+        }
+        FormField(label: "Timezone", help: "An IANA name, such as Europe/Vilnius.") {
+            TextInput(placeholder: "Europe/Vilnius", text: $form.timezone)
+        }
+        FormField(label: "Provider", optional: true) {
+            Picker("Provider", selection: $form.provider) {
+                Text("The project’s").tag(Provider?.none)
+                ForEach(JobWords.providers, id: \.self) { Text(ModelCatalog.providerName($0)).tag(Optional($0)) }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        FormField(label: "Model", optional: true) {
+            TextInput(placeholder: "The provider’s default", text: $form.model, mono: true)
+        }
+        SettingsList(title: "Needs", caption: "What the machine that runs it must have, beyond the project and provider.") {
+            ForEach(Array(JobWords.needs.enumerated()), id: \.offset) { index, item in
+                if index > 0 { RowDivider() }
+                SwitchRow(title: item.name, isOn: Binding(
+                    get: { form.needs.contains(item.need) },
+                    set: { on in
+                        form.needs.removeAll { $0 == item.need }
+                        if on { form.needs.append(item.need) }
+                    }))
+                    .padding(.horizontal, Theme.cellPadding)
+                    .padding(.vertical, Space.p8)
+            }
+        }
+    }
+}

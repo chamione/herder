@@ -517,6 +517,11 @@ impl MainWindow {
         let opener = this.clone();
         this.session_view
             .set_opener(Rc::new(move |key| opener.open(&key)));
+        let opener = this.clone();
+        this.hub
+            .set_open_session(Rc::new(move |host_id, session_id| {
+                opener.open_run(host_id, session_id);
+            }));
         let compact = this.clone();
         narrow.connect_apply(move |_| compact.session_view.set_compact(true));
         let wide = this.clone();
@@ -850,6 +855,27 @@ impl MainWindow {
         }
         self.split.set_show_content(true);
         self.show_lists();
+    }
+
+    /// Opens a job's run: its session on its machine, or the hub's copy of it when this
+    /// device does not reach that machine.
+    fn open_run(&self, host_id: &HostId, session_id: &SessionId) {
+        let key = {
+            let state = self.state.borrow();
+            let lists = |m: &Machine| m.sessions.iter().any(|h| &h.session_id == session_id);
+            state
+                .machines
+                .iter()
+                .filter(|m| lists(m))
+                .min_by_key(|m| &m.host_id != host_id)
+                .map(|m| SessionKey {
+                    host_id: m.host_id.clone(),
+                    session_id: session_id.clone(),
+                })
+        };
+        if let Some(key) = key {
+            self.open(&key);
+        }
     }
 
     /// Shows `key`'s session in the session view as it stands; whether it is listed.
@@ -2085,6 +2111,11 @@ impl MainWindow {
     /// Whether the session pane shows a session.
     pub fn shows_session(&self) -> bool {
         self.split.content().as_ref() == Some(self.session_view.page())
+    }
+
+    /// Opens the Jobs list of `hub` on Hub, as its page's Jobs row does.
+    pub fn open_jobs_for_test(&self, hub: &HostId) {
+        self.hub.open_jobs(hub);
     }
 
     /// Every label's text on Hub, or the machine's page it shows, in order.

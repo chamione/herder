@@ -2852,3 +2852,61 @@ fn remote_setup_screenshots() {
     settle(Duration::from_millis(500));
     shot("setup-on");
 }
+
+/// A hub's Jobs, as its owner and as a member sees them, a job's page with its run history,
+/// the New Job sheet, and the hub's page with its Jobs row:
+/// `cargo test -p herder-gtk jobs_screenshots -- --ignored` writes them to
+/// `docs/screenshots/linux-jobs/`.
+#[gtk::test]
+#[ignore = "writes the PR's screenshots; needs a display"]
+fn jobs_screenshots() {
+    crate::theme::load();
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
+    let dir = out_dir("linux-jobs");
+    let (window, _) = crate::view_tests::jobs_window();
+    window.set_size(1280, 860);
+    settle(Duration::from_millis(800));
+    let style = adw::StyleManager::default();
+    let hub = herder_protocol::HostId::new("home-hub");
+    for (scheme, name) in [
+        (adw::ColorScheme::ForceDark, "dark"),
+        (adw::ColorScheme::ForceLight, "light"),
+    ] {
+        style.set_color_scheme(scheme);
+        window.hub_pop_to_root_for_test();
+        window.open_jobs_for_test(&hub);
+        settle(Duration::from_millis(1000));
+        capture(&window.root(), &dir.join(format!("jobs-{name}.png")));
+        crate::view_tests::activate_hub_row(&window, "Nightly fixes");
+        settle(Duration::from_millis(1000));
+        capture(&window.root(), &dir.join(format!("job-{name}.png")));
+    }
+    style.set_color_scheme(adw::ColorScheme::ForceDark);
+    window.hub_pop_to_root_for_test();
+    window.open_jobs_for_test(&hub);
+    settle(Duration::from_millis(800));
+    crate::view_tests::press(&window, "New Job…");
+    settle(Duration::from_millis(1000));
+    let mut dialogs: Vec<adw::Dialog> = Vec::new();
+    crate::window::find_all_for_test(window.root().upcast_ref(), &mut dialogs);
+    if let Some(dialog) = dialogs.into_iter().rfind(|dialog| dialog.is_mapped()) {
+        capture(&dialog, &dir.join("new-job.png"));
+        dialog.close();
+        settle(Duration::from_millis(300));
+    }
+    window.hub_pop_to_root_for_test();
+    window.open_jobs_for_test(&herder_protocol::HostId::new("office-hub"));
+    settle(Duration::from_millis(1000));
+    capture(&window.root(), &dir.join("jobs-member.png"));
+    window.hub_pop_to_root_for_test();
+    window
+        .hub_rows()
+        .into_iter()
+        .find(|row| row.title() == "home-hub")
+        .expect("the hub's row")
+        .emit_activate();
+    settle(Duration::from_millis(1000));
+    capture(&window.root(), &dir.join("hub-page.png"));
+}

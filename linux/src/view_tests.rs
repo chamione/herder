@@ -1819,7 +1819,7 @@ fn the_go_and_view_shortcuts_pick_their_section_and_fold_the_sidebar() {
 }
 
 /// The commands a window sent, with their machines.
-type Sent = Rc<RefCell<Vec<(HostId, CommandBody)>>>;
+pub(crate) type Sent = Rc<RefCell<Vec<(HostId, CommandBody)>>>;
 
 /// A window over the skills fleet, and the commands it sends with their machines.
 fn skills_window() -> (MainWindow, Sent) {
@@ -4638,4 +4638,150 @@ fn web_artifacts_from_the_config_file_show_read_only_and_say_how_to_set_them_her
             .iter()
             .any(|b| b.label().as_deref() == Some("Apply"))
     );
+}
+
+/// `two_hubs` with the jobs' project on devbox and the nightly job's running run's session
+/// on it.
+fn jobs_fleet() -> Vec<herder_client_core::Machine> {
+    let mut machines = two_hubs();
+    for machine in &mut machines {
+        if machine.name == "devbox" {
+            machine.projects = vec![
+                serde_json::from_value(serde_json::json!({
+                    "project_id": crate::jobs::fixtures::PROJECT, "name": "herder",
+                    "paths": ["/home/me/herder"],
+                }))
+                .expect("a project"),
+            ];
+            machine.sessions = vec![crate::lists::tests::head(
+                "s-r5",
+                Some(crate::jobs::fixtures::PROJECT),
+            )];
+        }
+    }
+    machines
+}
+
+/// The window over `jobs_fleet`, answering the hubs' job commands from the fixtures, and
+/// the commands it sent.
+pub(crate) fn jobs_window() -> (MainWindow, Sent) {
+    adw::init().expect("libadwaita initializes");
+    let window = MainWindow::new(None);
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&sent);
+    window.set_sender(Rc::new(move |host_id: HostId, command| {
+        let answer = crate::jobs::fixtures::answer(&command);
+        if answer.is_some() {
+            log.borrow_mut().push((host_id, command));
+        }
+        Box::pin(async move { answer.ok_or_else(|| "unsupported".to_owned()) })
+    }));
+    window.set_ops(Rc::new(FakeOps(Rc::default(), Rc::default())));
+    window.show_machines(&jobs_fleet());
+    window.pick_for_test(crate::lists::Section::Hub);
+    window.root().present();
+    (window, sent)
+}
+
+/// Activates the row of Hub's open page that is named `name`, by the first text it draws.
+pub(crate) fn activate_hub_row(window: &MainWindow, name: &str) {
+    window
+        .hub_rows()
+        .into_iter()
+        .find(|row| {
+            let mut texts = Vec::new();
+            crate::window::collect_labels_for_test(row.upcast_ref(), &mut texts);
+            row.title() == name || texts.first().is_some_and(|first| first == name)
+        })
+        .unwrap_or_else(|| panic!("the row {name}"))
+        .emit_by_name::<()>("activated", &[]);
+}
+
+/// Presses the button labelled `label` on Hub's open page.
+pub(crate) fn press(window: &MainWindow, label: &str) {
+    let page = window.hub_page_for_test().expect("Hub's open page");
+    let mut buttons: Vec<gtk::Button> = Vec::new();
+    crate::window::find_all_for_test(page.upcast_ref(), &mut buttons);
+    buttons
+        .iter()
+        .find(|button| button.label().as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("a {label} button"))
+        .emit_clicked();
+}
+
+#[gtk::test]
+fn an_owner_sees_the_hubs_jobs_opens_one_and_runs_pauses_and_opens_its_runs() {
+    let (window, sent) = jobs_window();
+    let hub = HostId::new("home-hub");
+    window.open_jobs_for_test(&hub);
+    until("the jobs", || {
+        settle(Duration::from_millis(10));
+        has(&window.hub_texts(), "Nightly fixes")
+    });
+    let texts = window.hub_texts();
+    for wanted in [
+        "3 jobs · 1 paused · on home-hub",
+        "Every day at 03:00 · Europe/Vilnius · herder · Next",
+        "Every Monday at 09:00 · Europe/Vilnius · herder · Paused",
+        "Once, 16 Dec 2026, 10:00 · Europe/Vilnius",
+        "Running",
+        "New Job…",
+    ] {
+        assert!(has(&texts, wanted), "{wanted} in {texts:?}");
+    }
+    activate_hub_row(&window, "Nightly fixes");
+    until("the job's runs", || {
+        settle(Duration::from_millis(10));
+        has(&window.hub_texts(), "cargo test failed")
+    });
+    let texts = window.hub_texts();
+    for wanted in [
+        "Done · on work-mbp · took 42 min",
+        "Failed · on devbox · took 5 min · cargo test failed in herder-daemon",
+        "Missed: no machine took it in time",
+        "Skipped: the previous run was still going",
+        "Claude",
+        "macOS",
+    ] {
+        assert!(has(&texts, wanted), "{wanted} in {texts:?}");
+    }
+    press(&window, "Pause");
+    press(&window, "Run Now");
+    until("the changes", || {
+        settle(Duration::from_millis(10));
+        sent.borrow().len() >= 4
+    });
+    let id = herder_protocol::ScheduleId::new("j-nightly");
+    let sent: Vec<CommandBody> = sent.borrow().iter().map(|(_, c)| c.clone()).collect();
+    assert!(sent.contains(&CommandBody::PauseSchedule {
+        schedule_id: id.clone(),
+        paused: true
+    }));
+    assert!(sent.contains(&CommandBody::RunSchedule { schedule_id: id }));
+    // The running run opens its session on devbox.
+    activate_hub_row(&window, "17 Dec 2026, 03:00");
+    settle(Duration::from_millis(50));
+    assert!(window.shows_session());
+}
+
+#[gtk::test]
+fn a_member_sees_the_jobs_without_changing_them() {
+    let (window, _) = jobs_window();
+    window.open_jobs_for_test(&HostId::new("office-hub"));
+    until("the jobs", || {
+        settle(Duration::from_millis(10));
+        has(&window.hub_texts(), "Nightly fixes")
+    });
+    let texts = window.hub_texts();
+    assert!(has(&texts, "Only the hub's owners create and change jobs"));
+    assert!(!has(&texts, "New Job…"), "{texts:?}");
+    activate_hub_row(&window, "Nightly fixes");
+    until("the job's runs", || {
+        settle(Duration::from_millis(10));
+        has(&window.hub_texts(), "cargo test failed")
+    });
+    let texts = window.hub_texts();
+    for absent in ["Run Now", "Pause", "Edit…", "Delete…"] {
+        assert!(!texts.iter().any(|t| t == absent), "{absent} in {texts:?}");
+    }
 }

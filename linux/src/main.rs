@@ -69,6 +69,8 @@ mod inspector;
 #[cfg(target_os = "linux")]
 mod integrations;
 #[cfg(target_os = "linux")]
+mod jobs;
+#[cfg(target_os = "linux")]
 mod lists;
 #[cfg(target_os = "linux")]
 mod machine_page;
