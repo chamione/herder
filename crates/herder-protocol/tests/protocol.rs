@@ -4492,6 +4492,7 @@ fn host_fixtures() -> Vec<HostMessage> {
         },
         data: Bytes(b"notes".to_vec()),
     }));
+    messages.extend(child_traffic().into_iter().map(ChildTraffic::into_host));
     messages
 }
 
@@ -4670,7 +4671,270 @@ fn hub_fixtures() -> Vec<HubMessage> {
             message: "detail".into(),
         },
     }));
+    messages.extend(child_traffic().into_iter().map(ChildTraffic::into_hub));
     messages
+}
+
+/// A message the hub carries between a primary's host and its child's host, in the same
+/// shape each way.
+#[derive(Clone)]
+enum ChildTraffic {
+    Spawn(ChildSpawn),
+    SpawnResult(ChildSpawnResult),
+    Command(ChildCommand),
+    CommandResult(ChildCommandResult),
+    Update(ChildUpdate),
+    UpdateAck(Cursor),
+}
+
+impl ChildTraffic {
+    fn into_host(self) -> HostMessage {
+        match self {
+            Self::Spawn(m) => HostMessage::SpawnChild(m),
+            Self::SpawnResult(m) => HostMessage::ChildSpawnResult(m),
+            Self::Command(m) => HostMessage::ChildCommand(m),
+            Self::CommandResult(m) => HostMessage::ChildCommandResult(m),
+            Self::Update(m) => HostMessage::ChildUpdate(m),
+            Self::UpdateAck(m) => HostMessage::ChildUpdateAck(m),
+        }
+    }
+
+    fn into_hub(self) -> HubMessage {
+        match self {
+            Self::Spawn(m) => HubMessage::SpawnChild(m),
+            Self::SpawnResult(m) => HubMessage::ChildSpawnResult(m),
+            Self::Command(m) => HubMessage::ChildCommand(m),
+            Self::CommandResult(m) => HubMessage::ChildCommandResult(m),
+            Self::Update(m) => HubMessage::ChildUpdate(m),
+            Self::UpdateAck(m) => HubMessage::ChildUpdateAck(m),
+        }
+    }
+}
+
+fn child_spawn() -> ChildSpawn {
+    ChildSpawn {
+        child_session_id: SessionId::new("01J9CHILD"),
+        parent_session_id: SessionId::new("01J9PRIMARY"),
+        parent_host: HostId::new("01J9LINUX"),
+        project_id: ProjectId::new("github.com/herder-sh/herder"),
+        checkpoint: "4b825dc642cb6eb9a060e54bf8d69288fbee4904".into(),
+        task: "Build the Mac app".into(),
+        prompt: "Build and test the Apple apps".into(),
+        provider: Provider::Claude,
+        model: Some("opus".into()),
+        permission_ceiling: PermissionMode::AutoEdit,
+        hop_count: 1,
+        needs: vec![Need::Macos, Need::Linux, Need::Xcode],
+    }
+}
+
+/// Every variant of the children-on-other-machines traffic and its enums.
+fn child_traffic() -> Vec<ChildTraffic> {
+    let child = || SessionId::new("01J9CHILD");
+    let primary = || SessionId::new("01J9PRIMARY");
+    let question = || ChildRequestRef::Question {
+        question_id: QuestionId::new("01J9QUESTION"),
+    };
+    let approval = || ChildRequestRef::Approval {
+        approval_id: ApprovalId::new("01J9APPROVAL"),
+    };
+    let mut traffic = vec![
+        ChildTraffic::Spawn(child_spawn()),
+        ChildTraffic::SpawnResult(ChildSpawnResult {
+            child_session_id: child(),
+            parent_session_id: primary(),
+            outcome: ChildSpawnOutcome::Created {
+                host_id: HostId::new("01J9MAC"),
+                branch: Some("herder/01J9CHILD".into()),
+            },
+        }),
+        ChildTraffic::UpdateAck(Cursor {
+            session_id: child(),
+            after_seq: 12,
+        }),
+    ];
+    let refusals = [
+        ChildRefusal::NotAllowed,
+        ChildRefusal::HostBusy {
+            retry_after_secs: 30,
+        },
+        ChildRefusal::NotFound,
+        ChildRefusal::AlreadyResolved,
+    ];
+    for reason in refusals {
+        traffic.push(ChildTraffic::SpawnResult(ChildSpawnResult {
+            child_session_id: child(),
+            parent_session_id: primary(),
+            outcome: ChildSpawnOutcome::Refused {
+                reason,
+                message: "no".into(),
+            },
+        }));
+        traffic.push(ChildTraffic::CommandResult(ChildCommandResult {
+            request_id: 3,
+            child_session_id: child(),
+            outcome: ChildCommandOutcome::Refused {
+                reason,
+                message: "no".into(),
+            },
+        }));
+    }
+    traffic.push(ChildTraffic::CommandResult(ChildCommandResult {
+        request_id: 4,
+        child_session_id: child(),
+        outcome: ChildCommandOutcome::Done { queued: true },
+    }));
+    let commands = [
+        ChildCommandBody::Send {
+            text: "Also run the iOS tests".into(),
+            hop_count: 1,
+            permission_ceiling: PermissionMode::AutoEdit,
+        },
+        ChildCommandBody::AnswerQuestion {
+            question_id: QuestionId::new("01J9QUESTION"),
+            answer: Answer::Text { text: "yes".into() },
+        },
+        ChildCommandBody::DecideApproval {
+            approval_id: ApprovalId::new("01J9APPROVAL"),
+            decision: ApprovalDecision::Allow,
+        },
+        ChildCommandBody::AnswerQuestion {
+            question_id: QuestionId::new("01J9QUESTION"),
+            answer: Answer::Choice { index: 0 },
+        },
+        ChildCommandBody::AnswerQuestion {
+            question_id: QuestionId::new("01J9QUESTION"),
+            answer: Answer::Choices {
+                indices: vec![0, 1],
+            },
+        },
+        ChildCommandBody::DecideApproval {
+            approval_id: ApprovalId::new("01J9APPROVAL"),
+            decision: ApprovalDecision::Deny,
+        },
+        ChildCommandBody::Escalate {
+            request: question(),
+            note: Some("Your call".into()),
+        },
+        ChildCommandBody::Escalate {
+            request: approval(),
+            note: None,
+        },
+    ];
+    let ceilings = [
+        PermissionMode::ReadOnly,
+        PermissionMode::Ask,
+        PermissionMode::FullAccess,
+    ];
+    let commands = commands
+        .into_iter()
+        .chain(ceilings.map(|permission_ceiling| ChildCommandBody::Send {
+            text: "Go on".into(),
+            hop_count: 2,
+            permission_ceiling,
+        }));
+    traffic.extend(commands.enumerate().map(|(i, body)| {
+        ChildTraffic::Command(ChildCommand {
+            request_id: i as u64,
+            child_session_id: child(),
+            parent_session_id: primary(),
+            body,
+        })
+    }));
+    let updates = [
+        ChildUpdateBody::Reported {
+            turn_id: TurnId::new("01J9TURN"),
+            summary: "Built and tested".into(),
+            status: SessionStatus::Idle,
+        },
+        ChildUpdateBody::Status {
+            status: SessionStatus::Running,
+        },
+        ChildUpdateBody::Requested {
+            request: ChildRequest::Question {
+                question_id: QuestionId::new("01J9QUESTION"),
+                text: "Sign the build?".into(),
+                choices: vec!["Yes".into(), "No".into()],
+                multi_select: true,
+            },
+        },
+        ChildUpdateBody::Requested {
+            request: ChildRequest::Approval {
+                approval_id: ApprovalId::new("01J9APPROVAL"),
+                summary: "Run xcodebuild".into(),
+            },
+        },
+        ChildUpdateBody::Withdrawn {
+            request: question(),
+        },
+        ChildUpdateBody::Withdrawn {
+            request: approval(),
+        },
+    ];
+    let statuses = [
+        SessionStatus::WaitingForCapacity,
+        SessionStatus::NeedsYou,
+        SessionStatus::NeedsLogin,
+        SessionStatus::Error,
+        SessionStatus::Archived,
+        SessionStatus::Moved,
+    ];
+    let updates = updates
+        .into_iter()
+        .chain(statuses.map(|status| ChildUpdateBody::Status { status }));
+    traffic.extend(updates.enumerate().map(|(i, body)| {
+        ChildTraffic::Update(ChildUpdate {
+            child_session_id: child(),
+            parent_session_id: primary(),
+            parent_host: HostId::new("01J9LINUX"),
+            seq: i as u64 + 1,
+            body,
+        })
+    }));
+    traffic
+}
+
+/// The hub forwards child traffic as it got it: the host's message and the hub's of the same
+/// name have one wire shape.
+#[test]
+fn child_traffic_has_one_shape_each_way() {
+    for message in child_traffic() {
+        let host = serde_json::to_value(message.clone().into_host()).unwrap();
+        let hub = serde_json::to_value(message.into_hub()).unwrap();
+        assert_eq!(host, hub);
+    }
+    assert_eq!(
+        serde_json::to_value(HostMessage::SpawnChild(child_spawn())).unwrap(),
+        json!({
+            "type": "spawn_child",
+            "child_session_id": "01J9CHILD",
+            "parent_session_id": "01J9PRIMARY",
+            "parent_host": "01J9LINUX",
+            "project_id": "github.com/herder-sh/herder",
+            "checkpoint": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+            "task": "Build the Mac app",
+            "prompt": "Build and test the Apple apps",
+            "provider": "claude",
+            "model": "opus",
+            "permission_ceiling": "auto_edit",
+            "hop_count": 1,
+            "needs": ["macos", "linux", "xcode"],
+        })
+    );
+    let bare: ChildSpawn = serde_json::from_value(json!({
+        "child_session_id": "01J9CHILD",
+        "parent_session_id": "01J9PRIMARY",
+        "parent_host": "01J9LINUX",
+        "project_id": "github.com/herder-sh/herder",
+        "checkpoint": "4b825dc6",
+        "task": "t",
+        "prompt": "p",
+        "provider": "codex",
+        "permission_ceiling": "read_only",
+        "hop_count": 0,
+    }))
+    .unwrap();
+    assert_eq!((bare.model, bare.needs), (None, Vec::new()));
 }
 
 #[test]

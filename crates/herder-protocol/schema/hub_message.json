@@ -309,9 +309,178 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "Start a child on this host for a primary session on another machine; answered with\n[`HostMessage::ChildSpawnResult`].",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "spawn_child"
+        }
+      },
+      "$ref": "#/$defs/ChildSpawn",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "Whether the child a [`HostMessage::SpawnChild`] asked for started.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "child_spawn_result"
+        }
+      },
+      "$ref": "#/$defs/ChildSpawnResult",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "A task command from a primary on another machine on its child on this host; answered\nwith [`HostMessage::ChildCommandResult`].",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "child_command"
+        }
+      },
+      "$ref": "#/$defs/ChildCommand",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "The answer to a [`HostMessage::ChildCommand`].",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "child_command_result"
+        }
+      },
+      "$ref": "#/$defs/ChildCommandResult",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "What a child on another machine tells its primary on this host; acknowledged with\n[`HostMessage::ChildUpdateAck`].",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "child_update"
+        }
+      },
+      "$ref": "#/$defs/ChildUpdate",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "The primary's host took every [`HostMessage::ChildUpdate`] of the child up to and\nincluding `after_seq`; on reconnect send again only those after it.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "child_update_ack"
+        }
+      },
+      "$ref": "#/$defs/Cursor",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
+    "Answer": {
+      "description": "An answer to a question.",
+      "oneOf": [
+        {
+          "description": "A free-text answer.",
+          "type": "object",
+          "properties": {
+            "text": {
+              "description": "Answer text.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "text"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "description": "One of the question's choices.",
+          "type": "object",
+          "properties": {
+            "index": {
+              "description": "Position of the choice in the question's `choices`, from 0.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "choice"
+            }
+          },
+          "required": [
+            "type",
+            "index"
+          ]
+        },
+        {
+          "description": "Several of a multi-select question's choices.",
+          "type": "object",
+          "properties": {
+            "indices": {
+              "description": "Positions of the choices in the question's `choices`, from 0, in the order picked.",
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "choices"
+            }
+          },
+          "required": [
+            "type",
+            "indices"
+          ]
+        }
+      ]
+    },
+    "ApprovalDecision": {
+      "description": "An answer to an approval request.",
+      "oneOf": [
+        {
+          "description": "Run the tool call once.",
+          "type": "string",
+          "const": "allow"
+        },
+        {
+          "description": "Refuse the tool call.",
+          "type": "string",
+          "const": "deny"
+        }
+      ]
+    },
+    "ApprovalId": {
+      "description": "Identifies an approval request within a session; a ULID string, opaque to receivers.",
+      "type": "string"
+    },
     "ArtifactEdit": {
       "description": "A person's request to edit an artifact, as the hub sends it to the host that runs it.\n\nThe host checks again that the person is one of its owners, then creates a chat session\nas them, on its own accounts, with the source in the session's folder, and asks the agent\nto publish the result with `publish`, which carries [`Self::edit_id`]. Nothing of the\nsessions that published earlier versions is included.",
       "type": "object",
@@ -441,6 +610,652 @@
       "type": "string",
       "contentEncoding": "base64"
     },
+    "ChildCommand": {
+      "description": "A task command from the primary on its child.",
+      "type": "object",
+      "properties": {
+        "body": {
+          "description": "What to do.",
+          "$ref": "#/$defs/ChildCommandBody"
+        },
+        "child_session_id": {
+          "description": "The child.",
+          "$ref": "#/$defs/SessionId"
+        },
+        "parent_session_id": {
+          "description": "The primary session sending it; the child's host refuses a command from any session\nbut the child's parent.",
+          "$ref": "#/$defs/SessionId"
+        },
+        "request_id": {
+          "description": "Chosen by the primary's host to match the result; unique among its pending commands.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "request_id",
+        "child_session_id",
+        "parent_session_id",
+        "body"
+      ]
+    },
+    "ChildCommandBody": {
+      "description": "What a [`ChildCommand`] does.",
+      "oneOf": [
+        {
+          "description": "`send`: prompt the child, or queue the prompt behind its running turn.",
+          "type": "object",
+          "properties": {
+            "hop_count": {
+              "description": "Relay depth of the primary's turn that sent it.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "permission_ceiling": {
+              "description": "Most the prompt may do.",
+              "$ref": "#/$defs/PermissionMode"
+            },
+            "text": {
+              "description": "The message.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "send"
+            }
+          },
+          "required": [
+            "type",
+            "text",
+            "hop_count",
+            "permission_ceiling"
+          ]
+        },
+        {
+          "description": "`answer` on a question.",
+          "type": "object",
+          "properties": {
+            "answer": {
+              "description": "The answer.",
+              "$ref": "#/$defs/Answer"
+            },
+            "question_id": {
+              "description": "The question.",
+              "$ref": "#/$defs/QuestionId"
+            },
+            "type": {
+              "type": "string",
+              "const": "answer_question"
+            }
+          },
+          "required": [
+            "type",
+            "question_id",
+            "answer"
+          ]
+        },
+        {
+          "description": "`answer` on an approval request.",
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "description": "The request.",
+              "$ref": "#/$defs/ApprovalId"
+            },
+            "decision": {
+              "description": "The decision.",
+              "$ref": "#/$defs/ApprovalDecision"
+            },
+            "type": {
+              "type": "string",
+              "const": "decide_approval"
+            }
+          },
+          "required": [
+            "type",
+            "approval_id",
+            "decision"
+          ]
+        },
+        {
+          "description": "`escalate`: hand a request to the user.",
+          "type": "object",
+          "properties": {
+            "note": {
+              "description": "What the primary tells the user about it, as Markdown.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "request": {
+              "description": "The request.",
+              "$ref": "#/$defs/ChildRequestRef"
+            },
+            "type": {
+              "type": "string",
+              "const": "escalate"
+            }
+          },
+          "required": [
+            "type",
+            "request"
+          ]
+        }
+      ]
+    },
+    "ChildCommandOutcome": {
+      "description": "How a [`ChildCommand`] went.",
+      "oneOf": [
+        {
+          "description": "The child took it.",
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "done"
+            },
+            "queued": {
+              "description": "For a `send`, whether the prompt waits behind the child's running turn; false for\nevery other command.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "outcome"
+          ]
+        },
+        {
+          "description": "It was not carried out.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "description": "What happened, for the agent.",
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "refused"
+            },
+            "reason": {
+              "description": "Why.",
+              "$ref": "#/$defs/ChildRefusal"
+            }
+          },
+          "required": [
+            "outcome",
+            "reason",
+            "message"
+          ]
+        }
+      ]
+    },
+    "ChildCommandResult": {
+      "description": "The child's host's answer to a [`ChildCommand`]; the hub sends one itself, refused as\n`host_busy`, when the child's host is not connected.",
+      "type": "object",
+      "properties": {
+        "child_session_id": {
+          "description": "The child.",
+          "$ref": "#/$defs/SessionId"
+        },
+        "outcome": {
+          "description": "How it went.",
+          "$ref": "#/$defs/ChildCommandOutcome"
+        },
+        "request_id": {
+          "description": "The command's `request_id`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "request_id",
+        "child_session_id",
+        "outcome"
+      ]
+    },
+    "ChildRefusal": {
+      "description": "Why a child was not started or a command on it not carried out.",
+      "oneOf": [
+        {
+          "description": "The hub found no connected machine that has the project, meets the needs and has an\naccount for the provider, or the chosen machine refused the spawn as not allowed.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "not_allowed"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The child's machine is busy or unreachable; retry later.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "host_busy"
+            },
+            "retry_after_secs": {
+              "description": "Seconds to wait before retrying.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "reason",
+            "retry_after_secs"
+          ]
+        },
+        {
+          "description": "No such child, question or approval request on the child's host.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "not_found"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The question or approval request was already answered.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "already_resolved"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        }
+      ]
+    },
+    "ChildRequest": {
+      "description": "A child's open question or approval request for its primary.",
+      "oneOf": [
+        {
+          "description": "A question.",
+          "type": "object",
+          "properties": {
+            "choices": {
+              "description": "Answers to pick from; empty for a free-text answer.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "question"
+            },
+            "multi_select": {
+              "description": "Whether several choices may be picked.",
+              "type": "boolean"
+            },
+            "question_id": {
+              "description": "The question.",
+              "$ref": "#/$defs/QuestionId"
+            },
+            "text": {
+              "description": "The question, as Markdown.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "question_id",
+            "text",
+            "choices"
+          ]
+        },
+        {
+          "description": "A tool call the child may not run unasked.",
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "description": "The request.",
+              "$ref": "#/$defs/ApprovalId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "approval"
+            },
+            "summary": {
+              "description": "What the child wants to do.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "approval_id",
+            "summary"
+          ]
+        }
+      ]
+    },
+    "ChildRequestRef": {
+      "description": "A child's question or approval request, by id.",
+      "oneOf": [
+        {
+          "description": "A question.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "question"
+            },
+            "question_id": {
+              "description": "The question.",
+              "$ref": "#/$defs/QuestionId"
+            }
+          },
+          "required": [
+            "kind",
+            "question_id"
+          ]
+        },
+        {
+          "description": "An approval request.",
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "description": "The request.",
+              "$ref": "#/$defs/ApprovalId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "approval"
+            }
+          },
+          "required": [
+            "kind",
+            "approval_id"
+          ]
+        }
+      ]
+    },
+    "ChildSpawn": {
+      "description": "A primary session's request to start a child on another machine.",
+      "type": "object",
+      "properties": {
+        "checkpoint": {
+          "description": "The checkpoint of the primary's worktree taken at the spawn and pushed to `origin`:\nits commit, which the child's worktree starts from.",
+          "type": "string"
+        },
+        "child_session_id": {
+          "description": "The child's session id, a new ULID chosen by the primary's host, so every later\nmessage names the child before it exists, and a re-sent spawn starts no second child.",
+          "$ref": "#/$defs/SessionId"
+        },
+        "hop_count": {
+          "description": "Relay depth of the primary's turn that spawned it, as agent messages carry it.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "model": {
+          "description": "Model, in the provider's own naming; absent for the provider's default on the\nchild's host.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "needs": {
+          "description": "What the child's machine must have; empty when any eligible machine will do.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Need"
+          }
+        },
+        "parent_host": {
+          "description": "The primary's host; the hub refuses a spawn naming any host but the sender.",
+          "$ref": "#/$defs/HostId"
+        },
+        "parent_session_id": {
+          "description": "The primary session of the task.",
+          "$ref": "#/$defs/SessionId"
+        },
+        "permission_ceiling": {
+          "description": "Most the child may do; the child's host lowers it to its own cap for hub work.",
+          "$ref": "#/$defs/PermissionMode"
+        },
+        "project_id": {
+          "description": "The primary's project, the same id on every host that has it.",
+          "$ref": "#/$defs/ProjectId"
+        },
+        "prompt": {
+          "description": "The child's first prompt.",
+          "type": "string"
+        },
+        "provider": {
+          "description": "Vendor CLI that runs the child.",
+          "$ref": "#/$defs/Provider"
+        },
+        "task": {
+          "description": "Short label of the child's task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "child_session_id",
+        "parent_session_id",
+        "parent_host",
+        "project_id",
+        "checkpoint",
+        "task",
+        "prompt",
+        "provider",
+        "permission_ceiling",
+        "hop_count"
+      ]
+    },
+    "ChildSpawnOutcome": {
+      "description": "Whether a child started.",
+      "oneOf": [
+        {
+          "description": "The child's session exists on `host_id` and its first turn started or is queued.",
+          "type": "object",
+          "properties": {
+            "branch": {
+              "description": "Branch the child works on, in its host's clone of the project; absent when it\nworks in the folder itself.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "host_id": {
+              "description": "The host that runs the child.",
+              "$ref": "#/$defs/HostId"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "created"
+            }
+          },
+          "required": [
+            "outcome",
+            "host_id"
+          ]
+        },
+        {
+          "description": "No child was started.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "description": "What happened, for the agent.",
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "refused"
+            },
+            "reason": {
+              "description": "Why.",
+              "$ref": "#/$defs/ChildRefusal"
+            }
+          },
+          "required": [
+            "outcome",
+            "reason",
+            "message"
+          ]
+        }
+      ]
+    },
+    "ChildSpawnResult": {
+      "description": "How a [`ChildSpawn`] ended.",
+      "type": "object",
+      "properties": {
+        "child_session_id": {
+          "description": "The child the spawn named.",
+          "$ref": "#/$defs/SessionId"
+        },
+        "outcome": {
+          "description": "Whether it started.",
+          "$ref": "#/$defs/ChildSpawnOutcome"
+        },
+        "parent_session_id": {
+          "description": "The primary session the spawn named.",
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "child_session_id",
+        "parent_session_id",
+        "outcome"
+      ]
+    },
+    "ChildUpdate": {
+      "description": "What a child tells its primary.",
+      "type": "object",
+      "properties": {
+        "body": {
+          "description": "What happened.",
+          "$ref": "#/$defs/ChildUpdateBody"
+        },
+        "child_session_id": {
+          "description": "The child.",
+          "$ref": "#/$defs/SessionId"
+        },
+        "parent_host": {
+          "description": "Its primary's host, where the hub delivers it.",
+          "$ref": "#/$defs/HostId"
+        },
+        "parent_session_id": {
+          "description": "Its primary session.",
+          "$ref": "#/$defs/SessionId"
+        },
+        "seq": {
+          "description": "Seq of the child's journal event this update comes from; updates of one child go in\nincreasing seq, and the primary's host acknowledges them by it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "child_session_id",
+        "parent_session_id",
+        "parent_host",
+        "seq",
+        "body"
+      ]
+    },
+    "ChildUpdateBody": {
+      "description": "What happened to a child.",
+      "oneOf": [
+        {
+          "description": "A turn ended: the primary's host writes `child_reported` into the primary's journal.",
+          "type": "object",
+          "properties": {
+            "status": {
+              "description": "The child's status now.",
+              "$ref": "#/$defs/SessionStatus"
+            },
+            "summary": {
+              "description": "The child's final message of that turn, or a short status when it failed.",
+              "type": "string"
+            },
+            "turn_id": {
+              "description": "The turn that ended.",
+              "$ref": "#/$defs/TurnId"
+            },
+            "type": {
+              "type": "string",
+              "const": "reported"
+            }
+          },
+          "required": [
+            "type",
+            "turn_id",
+            "summary",
+            "status"
+          ]
+        },
+        {
+          "description": "The child's status changed.",
+          "type": "object",
+          "properties": {
+            "status": {
+              "description": "Its status now.",
+              "$ref": "#/$defs/SessionStatus"
+            },
+            "type": {
+              "type": "string",
+              "const": "status"
+            }
+          },
+          "required": [
+            "type",
+            "status"
+          ]
+        },
+        {
+          "description": "The child asks the primary a question or for an approval.",
+          "type": "object",
+          "properties": {
+            "request": {
+              "description": "What it asks.",
+              "$ref": "#/$defs/ChildRequest"
+            },
+            "type": {
+              "type": "string",
+              "const": "requested"
+            }
+          },
+          "required": [
+            "type",
+            "request"
+          ]
+        },
+        {
+          "description": "A request is no longer open: answered, escalated to the user, or closed with its turn.",
+          "type": "object",
+          "properties": {
+            "request": {
+              "description": "The request.",
+              "$ref": "#/$defs/ChildRequestRef"
+            },
+            "type": {
+              "type": "string",
+              "const": "withdrawn"
+            }
+          },
+          "required": [
+            "type",
+            "request"
+          ]
+        }
+      ]
+    },
     "Cursor": {
       "description": "A position in a session's journal.",
       "type": "object",
@@ -487,6 +1302,10 @@
         "set",
         "value"
       ]
+    },
+    "HostId": {
+      "description": "Identifies a host running a daemon; a ULID string, opaque to receivers.",
+      "type": "string"
     },
     "HubHello": {
       "description": "The hub's answer to a host's hello.",
@@ -553,8 +1372,57 @@
         "acked"
       ]
     },
+    "Need": {
+      "description": "A fact about a machine that work can require. The project and the provider are always\nrequired besides.",
+      "oneOf": [
+        {
+          "description": "The machine runs macOS.",
+          "type": "string",
+          "const": "macos"
+        },
+        {
+          "description": "The machine runs Linux.",
+          "type": "string",
+          "const": "linux"
+        },
+        {
+          "description": "The machine has Xcode installed.",
+          "type": "string",
+          "const": "xcode"
+        }
+      ]
+    },
+    "PermissionMode": {
+      "description": "How much the agent may do without asking.",
+      "oneOf": [
+        {
+          "description": "Reads only; every write or command is refused.",
+          "type": "string",
+          "const": "read_only"
+        },
+        {
+          "description": "Asks before every write or command.",
+          "type": "string",
+          "const": "ask"
+        },
+        {
+          "description": "Edits files freely; asks before commands.",
+          "type": "string",
+          "const": "auto_edit"
+        },
+        {
+          "description": "Does anything without asking.",
+          "type": "string",
+          "const": "full_access"
+        }
+      ]
+    },
     "PersonId": {
       "description": "Identifies a person across every daemon that knows them; a UUID string, opaque to receivers.",
+      "type": "string"
+    },
+    "ProjectId": {
+      "description": "Identifies a project across hosts.\n\nFrom a remote, it is the host and repository path, as in `github.com/org/repo`. For a\nrepository without one, it is the host id and absolute path, as in\n`01J9HOST:/home/dev/scratch`.",
       "type": "string"
     },
     "PromptFile": {
@@ -686,6 +1554,10 @@
           "const": "disabled"
         }
       ]
+    },
+    "QuestionId": {
+      "description": "Identifies a question within a session; a ULID string, opaque to receivers.",
+      "type": "string"
     },
     "RejectReason": {
       "description": "Why the hub refused a batch.",
@@ -870,6 +1742,55 @@
     },
     "SessionId": {
       "description": "Identifies a session; a ULID string, opaque to receivers.",
+      "type": "string"
+    },
+    "SessionStatus": {
+      "description": "Where a session stands, as shown in lists.",
+      "oneOf": [
+        {
+          "description": "Waiting for a prompt.",
+          "type": "string",
+          "const": "idle"
+        },
+        {
+          "description": "The agent is working, or waiting for its primary session to answer an approval or question.",
+          "type": "string",
+          "const": "running"
+        },
+        {
+          "description": "A prompt waits for host capacity or its reported usage reset (retry_at); the turn starts, and the\nstatus becomes `running`, once it does. Survives a daemon restart, and the prompt keeps\nits place in the host's queue.",
+          "type": "string",
+          "const": "waiting_for_capacity"
+        },
+        {
+          "description": "Blocked on a user: an approval or question routed or escalated to the user, or a failed turn to act on.",
+          "type": "string",
+          "const": "needs_you"
+        },
+        {
+          "description": "Its account needs logging in again (`Account.needs_login`): prompts sent meanwhile are\nheld in the queue instead of starting turns that would fail, and run in order once the\naccount is logged in again or the session switches to another account.",
+          "type": "string",
+          "const": "needs_login"
+        },
+        {
+          "description": "Cannot continue without intervention.",
+          "type": "string",
+          "const": "error"
+        },
+        {
+          "description": "Put away by a user; read-only.",
+          "type": "string",
+          "const": "archived"
+        },
+        {
+          "description": "Handed off to another host; read-only here.",
+          "type": "string",
+          "const": "moved"
+        }
+      ]
+    },
+    "TurnId": {
+      "description": "Identifies a turn within a session; a ULID string, opaque to receivers.",
       "type": "string"
     },
     "UsageWindow": {

@@ -149,6 +149,13 @@ impl Host {
             | HubMessage::ArtifactPublished { .. }
             | HubMessage::ArtifactPublishRefused { .. }
             | HubMessage::EditArtifact(_)
+            // Child traffic is forwarded between hosts and never touches the journals here.
+            | HubMessage::SpawnChild(_)
+            | HubMessage::ChildSpawnResult(_)
+            | HubMessage::ChildCommand(_)
+            | HubMessage::ChildCommandResult(_)
+            | HubMessage::ChildUpdate(_)
+            | HubMessage::ChildUpdateAck(_)
             | HubMessage::Unknown => Vec::new(),
         }
     }
@@ -274,6 +281,12 @@ impl Hub {
             | HostMessage::ArtifactEditors { .. }
             | HostMessage::ArtifactEditStatus { .. }
             | HostMessage::SignInChallenge { .. }
+            | HostMessage::SpawnChild(_)
+            | HostMessage::ChildSpawnResult(_)
+            | HostMessage::ChildCommand(_)
+            | HostMessage::ChildCommandResult(_)
+            | HostMessage::ChildUpdate(_)
+            | HostMessage::ChildUpdateAck(_)
             | HostMessage::Unknown => Vec::new(),
         }
     }

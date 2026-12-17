@@ -7,6 +7,19 @@
 > this document still holds, with the hub in place of the peer connection: the child is the
 > target's session (decision 4), the parent's host writes the task events (decision 5), the
 > target caps permissions (decision 6), and the accounts and checkpoint rules in §4 and §7.
+>
+> **Contract: [#1165](https://github.com/herder-sh/herder/issues/1165) (P36.4)** replaces
+> layers 1–3 and the §5 table. `parent_host` on `session_created`, `host_id` on
+> `child_spawned`, the store's relaxed parent check and `sessions.parent_host` landed earlier
+> (#235). The hub-carried traffic is in `herder-protocol`'s `remote_child` module, sent as
+> `HostMessage` and forwarded as the `HubMessage` of the same name: `spawn_child`
+> (`ChildSpawn`: checkpoint commit, primary session and host, project, task, prompt,
+> provider, model, permission ceiling, hop count, `needs`) answered by `child_spawn_result`;
+> `child_command` (`send`, `answer`, `escalate`) answered by `child_command_result`; and
+> `child_update` (reports, status, requests and their withdrawal) acknowledged by
+> `child_update_ack`. The primary's host picks the child's session id, so a re-sent spawn
+> starts no second child. There is no peer hello, `create_child` client command,
+> `pair_peer` or `revoke_peer`.
 
 Status: accepted by the owner (§7). This document adds no code. Each layer in §6 is its own
 todo; the contract changes are their own `[CONTRACT]` todos.

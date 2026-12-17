@@ -25,6 +25,7 @@ mod provider_logins;
 pub mod push;
 pub mod relay;
 pub mod remote;
+pub mod remote_child;
 pub mod replication;
 mod resources;
 mod secrets;
@@ -71,6 +72,11 @@ pub use remote::{
     CloudflareSettings, DEFAULT_WIREGUARD_PORT, RelayGrant, RemoteAccess, RemoteAccessSettings,
     RouteState, RouteStatus, SIGN_IN_PASS_TTL_SECONDS, SignInPass, WireGuardEnrollment,
     WireGuardOffer, WireGuardPass, WireGuardSettings,
+};
+pub use remote_child::{
+    ChildCommand, ChildCommandBody, ChildCommandOutcome, ChildCommandResult, ChildRefusal,
+    ChildRequest, ChildRequestRef, ChildSpawn, ChildSpawnOutcome, ChildSpawnResult, ChildUpdate,
+    ChildUpdateBody, Need,
 };
 pub use replication::{
     ArtifactEdit, ArtifactEditStatus, ArtifactEditVersion, ArtifactPublishRefusal, AttachmentData,

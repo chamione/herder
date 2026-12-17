@@ -42,9 +42,11 @@
 //!
 //! The hub never writes to a host's sessions: [`HubMessage`] carries no events and no
 //! commands, only acknowledgements, errors, answers to the host's secret requests, requests
-//! to open a relay stream, whose bytes the hub cannot read, and artifact edit requests, each
-//! of which the host runs in a new session of its own, if it takes it at all. Only durable journal events and the images
-//! they name are replicated; deltas, snapshots, terminals and resource usage never are.
+//! to open a relay stream, whose bytes the hub cannot read, artifact edit requests, each
+//! of which the host runs in a new session of its own, if it takes it at all, and the task
+//! traffic of children on other machines (see [`crate::remote_child`]), which the hub only
+//! forwards between its owner's hosts. Only durable journal events and the images they name
+//! are replicated; deltas, snapshots, terminals and resource usage never are.
 //!
 //! Events travel as stored ([`JournalRecord`]), with the body as raw JSON, so the hub keeps
 //! event types newer than its own build intact instead of decoding them to
@@ -78,10 +80,10 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Map, Value};
 
 use crate::{
-    ArtifactEditId, ArtifactId, ArtifactVersion, ArtifactVersionId, Attachment, Bytes, Cursor,
-    DeviceId, Event, EventBody, FetchedSecret, HostId, PersonId, ProjectId, PromptFile,
-    PullRequest, SecretError, SecretInfo, SecretRef, Seq, SessionId, SessionStatus, Timestamp,
-    UserId,
+    ArtifactEditId, ArtifactId, ArtifactVersion, ArtifactVersionId, Attachment, Bytes,
+    ChildCommand, ChildCommandResult, ChildSpawn, ChildSpawnResult, ChildUpdate, Cursor, DeviceId,
+    Event, EventBody, FetchedSecret, HostId, PersonId, ProjectId, PromptFile, PullRequest,
+    SecretError, SecretInfo, SecretRef, Seq, SessionId, SessionStatus, Timestamp, UserId,
 };
 
 /// Replication protocol version, exchanged in both hellos; peers with different versions
@@ -164,6 +166,22 @@ pub enum HostMessage {
     /// answered as [`HostMessage::FetchSecrets`] is. A hub older than this message skips it,
     /// so the host hears nothing back.
     FetchHostSecrets(HostSecretFetch),
+    // Children on other machines (#1165); see `crate::remote_child`.
+    /// Start a child of one of this host's sessions on another machine; the hub answers with
+    /// [`HubMessage::ChildSpawnResult`].
+    SpawnChild(ChildSpawn),
+    /// Whether this host started the child a [`HubMessage::SpawnChild`] asked for.
+    ChildSpawnResult(ChildSpawnResult),
+    /// A task command from one of this host's sessions on its child on another machine; the
+    /// hub answers with [`HubMessage::ChildCommandResult`].
+    ChildCommand(ChildCommand),
+    /// This host's answer to a [`HubMessage::ChildCommand`].
+    ChildCommandResult(ChildCommandResult),
+    /// What a child on this host tells its primary on another machine.
+    ChildUpdate(ChildUpdate),
+    /// This host took every [`HubMessage::ChildUpdate`] of the child up to and including
+    /// `after_seq`. Cumulative.
+    ChildUpdateAck(Cursor),
     /// A message type newer than this build; skip it.
     #[serde(other, skip_serializing)]
     #[schemars(skip)]
@@ -519,6 +537,23 @@ pub enum HubMessage {
         /// The relay and the token.
         grant: Option<crate::RelayGrant>,
     },
+    // Children on other machines (#1165); see `crate::remote_child`.
+    /// Start a child on this host for a primary session on another machine; answered with
+    /// [`HostMessage::ChildSpawnResult`].
+    SpawnChild(ChildSpawn),
+    /// Whether the child a [`HostMessage::SpawnChild`] asked for started.
+    ChildSpawnResult(ChildSpawnResult),
+    /// A task command from a primary on another machine on its child on this host; answered
+    /// with [`HostMessage::ChildCommandResult`].
+    ChildCommand(ChildCommand),
+    /// The answer to a [`HostMessage::ChildCommand`].
+    ChildCommandResult(ChildCommandResult),
+    /// What a child on another machine tells its primary on this host; acknowledged with
+    /// [`HostMessage::ChildUpdateAck`].
+    ChildUpdate(ChildUpdate),
+    /// The primary's host took every [`HostMessage::ChildUpdate`] of the child up to and
+    /// including `after_seq`; on reconnect send again only those after it.
+    ChildUpdateAck(Cursor),
     /// A message type newer than this build; skip it.
     #[serde(other, skip_serializing)]
     #[schemars(skip)]

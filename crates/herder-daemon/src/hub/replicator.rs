@@ -756,6 +756,13 @@ impl Link {
             | HubMessage::Hello(_)
             | HubMessage::EditArtifact(_)
             | HubMessage::Unknown => {}
+            // Children on other machines are not run yet (P36.5); no hub sends these.
+            HubMessage::SpawnChild(_)
+            | HubMessage::ChildSpawnResult(_)
+            | HubMessage::ChildCommand(_)
+            | HubMessage::ChildCommandResult(_)
+            | HubMessage::ChildUpdate(_)
+            | HubMessage::ChildUpdateAck(_) => {}
         }
         Ok(())
     }
