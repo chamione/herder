@@ -57,6 +57,7 @@ mod conn;
 pub(crate) mod edits;
 mod fleet;
 mod host_secrets;
+mod hub_commands;
 mod icons;
 pub mod install;
 mod link;
@@ -90,6 +91,8 @@ use tracing::{debug, info, warn};
 
 pub use cliproxyapi::ClientKeys;
 pub use host_secrets::{CACHE_TTL as SECRETS_CACHE_TTL, Held, HeldSecrets, HostSecrets};
+pub use hub_commands::HubCommands;
+pub(crate) use link::no_hub;
 pub use link::{Link, Setup as LinkSetup};
 pub use push::{
     Apns, ApnsKey, Delivery, KEY_ENV as APNS_KEY_ENV, KEY_ID_ENV as APNS_KEY_ID_ENV, Notification,
@@ -1583,6 +1586,7 @@ mod tests {
                     sessions: sessions.clone(),
                     changed: Arc::clone(&changed),
                     secrets: Arc::new(HostSecrets::default()),
+                    commands: Arc::default(),
                     relayed: Arc::default(),
                     route: route::HubRoute::new(host_dir.clone(), None),
                 }
@@ -1905,6 +1909,7 @@ mod tests {
                 sessions: sessions.clone(),
                 changed,
                 secrets: Arc::new(HostSecrets::default()),
+                commands: Arc::default(),
                 relayed: Arc::default(),
                 route: route::HubRoute::new(root.to_path_buf(), None),
             }

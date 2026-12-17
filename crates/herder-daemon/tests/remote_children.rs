@@ -373,6 +373,7 @@ impl Daemon {
             sessions: sessions.clone(),
             changed,
             secrets: Arc::default(),
+            commands: Arc::default(),
             relayed: Arc::default(),
             route: HubRoute::new(dir.to_owned(), None),
         };

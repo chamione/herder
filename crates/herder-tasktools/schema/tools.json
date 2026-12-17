@@ -1682,6 +1682,891 @@
       }
     },
     {
+      "name": "schedule",
+      "description": "Schedule an agent to run a prompt on a project, on a cron schedule or once at a time, and manage the jobs: `create`, `list`, `show`, `edit`, `pause`, `resume`, `run` (fire now) and `delete`. Use it when the user asks for recurring or later work, e.g. \"every night at 3, look for fixes in this repo and open a PR for each\". Jobs live on this machine's hub, which keeps the clock and sends each run to one of its owner's machines that has the project and meets `needs`; each run is a new session on a fresh worktree from the project's default branch, with full permission capped by that machine. It acts as the person who sent the prompt of your current turn: only the hub's owners create and change jobs, members may `list` and `show` them, so other actions fail with `not_allowed` for a member. Act only on what the user asked for: a job keeps running agents until it is paused or deleted. `edit` changes only the fields given. Returns the job with its next fire and run history, the list, or the fired run. Fails with `unavailable` when this machine has no hub, as scheduling needs one, or cannot reach it now.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "description": "What to do.",
+            "oneOf": [
+              {
+                "description": "Schedule a new job: `name`, `prompt`, and `cron` or `at`.",
+                "type": "string",
+                "const": "create"
+              },
+              {
+                "description": "Every job on the hub, with its next fire and latest run.",
+                "type": "string",
+                "const": "list"
+              },
+              {
+                "description": "A job with its run history.",
+                "type": "string",
+                "const": "show"
+              },
+              {
+                "description": "Change a job: only the fields given change.",
+                "type": "string",
+                "const": "edit"
+              },
+              {
+                "description": "Stop a job firing until it is resumed.",
+                "type": "string",
+                "const": "pause"
+              },
+              {
+                "description": "Let a paused job fire again; fires it missed are not caught up.",
+                "type": "string",
+                "const": "resume"
+              },
+              {
+                "description": "Fire a job now, paused or not.",
+                "type": "string",
+                "const": "run"
+              },
+              {
+                "description": "Delete a job and its run history; a run in progress carries on.",
+                "type": "string",
+                "const": "delete"
+              }
+            ]
+          },
+          "at": {
+            "description": "Run once, at this time (RFC 3339, e.g. `2027-01-15T09:30:00+02:00`). `create` takes\nthis or `cron`.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "cron": {
+            "description": "A standard 5-field cron expression (minute, hour, day of month, month, day of week)\nread in `timezone`, e.g. `0 3 * * *` for 03:00 every day. `create` takes this or `at`.",
+            "type": "string"
+          },
+          "deadline_secs": {
+            "description": "Seconds a run waits for a machine to take it before it is recorded as missed.\nDefaults to 12 hours.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "model": {
+            "description": "Model each run uses, in the provider's own naming. Defaults to the provider's default.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The job's name, on one line, e.g. \"Nightly fixes\". Required by `create`.",
+            "type": "string"
+          },
+          "needs": {
+            "description": "What the machine that runs it must have, beyond the project and provider, e.g.\n`[\"macos\"]`. Defaults to nothing more.",
+            "type": "array",
+            "items": {
+              "description": "A fact about a machine that work can require. The project and the provider are always\nrequired besides.",
+              "oneOf": [
+                {
+                  "description": "The machine runs macOS.",
+                  "type": "string",
+                  "const": "macos"
+                },
+                {
+                  "description": "The machine runs Linux.",
+                  "type": "string",
+                  "const": "linux"
+                },
+                {
+                  "description": "The machine has Xcode installed.",
+                  "type": "string",
+                  "const": "xcode"
+                }
+              ]
+            }
+          },
+          "project_id": {
+            "description": "The project each run works on, as `overview` lists it. Defaults to your session's.",
+            "type": "string"
+          },
+          "prompt": {
+            "description": "The prompt each run's session starts with. Each run is a new session on a fresh\nworktree from the project's default branch that sees nothing of your conversation, so\nsay everything it needs. Required by `create`.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Vendor CLI each run uses, e.g. \"claude\". Defaults to the project's.",
+            "type": "string",
+            "examples": [
+              "claude",
+              "codex",
+              "cursor",
+              "grok",
+              "opencode",
+              "gemini"
+            ]
+          },
+          "schedule_id": {
+            "description": "The job, from `list` or `create`; required by every action but `create` and `list`.",
+            "type": "string"
+          },
+          "timezone": {
+            "description": "IANA timezone `cron` is read in, e.g. `Europe/Vilnius`. Defaults to this machine's.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "oneOf": [
+          {
+            "description": "Every job, answering `list`.",
+            "type": "object",
+            "properties": {
+              "schedules": {
+                "description": "Every job, ordered by name, then id.",
+                "type": "array",
+                "items": {
+                  "description": "A job as the job list shows it.",
+                  "type": "object",
+                  "properties": {
+                    "created_at": {
+                      "description": "When it was created.",
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "created_by": {
+                      "description": "The user on the hub who created it.",
+                      "type": "string"
+                    },
+                    "deadline_secs": {
+                      "description": "Seconds a run waits for a host before it is recorded as missed;\n[`DEFAULT_SCHEDULE_DEADLINE_SECS`] when absent.",
+                      "type": "integer",
+                      "format": "uint64",
+                      "default": 43200,
+                      "minimum": 0
+                    },
+                    "last_run": {
+                      "description": "Its latest run; absent before its first.",
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "ended_at": {
+                          "description": "When it ended; absent while pending or running.",
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "fired_at": {
+                          "description": "When it fired: the cron time it stands for, or when `run_schedule` asked for it.",
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "host_id": {
+                          "description": "The host running it, or that ran it last; absent until one takes it.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "lease_until": {
+                          "description": "When the host's lease on it runs out unless renewed; absent while no host holds it.",
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "message": {
+                          "description": "Why it failed, for its owner; absent otherwise.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "run_id": {
+                          "description": "The run.",
+                          "type": "string"
+                        },
+                        "schedule_id": {
+                          "description": "Its job.",
+                          "type": "string"
+                        },
+                        "session_id": {
+                          "description": "Its session on that host; absent until the host starts it.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "state": {
+                          "description": "Where it stands.",
+                          "oneOf": [
+                            {
+                              "description": "Fired, and waiting for a host to take it.",
+                              "type": "string",
+                              "const": "pending"
+                            },
+                            {
+                              "description": "A host took it and runs its session.",
+                              "type": "string",
+                              "const": "running"
+                            },
+                            {
+                              "description": "Its session finished.",
+                              "type": "string",
+                              "const": "done"
+                            },
+                            {
+                              "description": "Its session failed.",
+                              "type": "string",
+                              "const": "failed"
+                            },
+                            {
+                              "description": "Fired while the job's previous run was still active, so it did not run.",
+                              "type": "string",
+                              "const": "skipped"
+                            },
+                            {
+                              "description": "No host took it before the job's deadline.",
+                              "type": "string",
+                              "const": "missed"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "run_id",
+                        "schedule_id",
+                        "fired_at",
+                        "state"
+                      ]
+                    },
+                    "model": {
+                      "description": "The model each run uses; absent uses the provider's default.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "name": {
+                      "description": "The job's name, on one line.",
+                      "type": "string"
+                    },
+                    "needs": {
+                      "description": "What the host that runs it must have, beyond the project and provider.",
+                      "type": "array",
+                      "items": {
+                        "description": "A fact about a machine that work can require. The project and the provider are always\nrequired besides.",
+                        "oneOf": [
+                          {
+                            "description": "The machine runs macOS.",
+                            "type": "string",
+                            "const": "macos"
+                          },
+                          {
+                            "description": "The machine runs Linux.",
+                            "type": "string",
+                            "const": "linux"
+                          },
+                          {
+                            "description": "The machine has Xcode installed.",
+                            "type": "string",
+                            "const": "xcode"
+                          }
+                        ]
+                      }
+                    },
+                    "next_fire": {
+                      "description": "When it fires next; absent when paused, or a one-shot job that fired.",
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    },
+                    "paused": {
+                      "description": "Whether it is paused: a paused job does not fire, though `run_schedule` still runs it.",
+                      "type": "boolean"
+                    },
+                    "project_id": {
+                      "description": "The project each run works on, in a fresh worktree from its default branch.",
+                      "type": "string"
+                    },
+                    "prompt": {
+                      "description": "The prompt each run's session starts with.",
+                      "type": "string"
+                    },
+                    "provider": {
+                      "description": "The provider each run uses; absent uses the project's.",
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "examples": [
+                        "claude",
+                        "codex",
+                        "cursor",
+                        "grok",
+                        "opencode",
+                        "gemini"
+                      ]
+                    },
+                    "schedule_id": {
+                      "description": "The job.",
+                      "type": "string"
+                    },
+                    "timezone": {
+                      "description": "IANA timezone the cron expression is read in, such as `Europe/Vilnius`; clients give\nthe creator's own.",
+                      "type": "string"
+                    },
+                    "when": {
+                      "description": "When it fires.",
+                      "oneOf": [
+                        {
+                          "description": "On a standard 5-field cron expression (minute, hour, day of month, month, day of\nweek), read in the job's timezone, such as `0 3 * * *`.",
+                          "type": "object",
+                          "properties": {
+                            "cron": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false,
+                          "required": [
+                            "cron"
+                          ]
+                        },
+                        {
+                          "description": "Once, at this time.",
+                          "type": "object",
+                          "properties": {
+                            "at": {
+                              "type": "string",
+                              "format": "date-time"
+                            }
+                          },
+                          "additionalProperties": false,
+                          "required": [
+                            "at"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "schedule_id",
+                    "name",
+                    "prompt",
+                    "when",
+                    "timezone",
+                    "project_id",
+                    "created_by",
+                    "created_at"
+                  ]
+                }
+              },
+              "type": {
+                "type": "string",
+                "const": "schedules"
+              }
+            },
+            "required": [
+              "type",
+              "schedules"
+            ]
+          },
+          {
+            "description": "A job and its run history, answering `create`, `show`, `edit`, `pause` and `resume`.",
+            "type": "object",
+            "properties": {
+              "runs": {
+                "description": "Its runs, newest first.",
+                "type": "array",
+                "items": {
+                  "description": "One run of a job.",
+                  "type": "object",
+                  "properties": {
+                    "ended_at": {
+                      "description": "When it ended; absent while pending or running.",
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    },
+                    "fired_at": {
+                      "description": "When it fired: the cron time it stands for, or when `run_schedule` asked for it.",
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "host_id": {
+                      "description": "The host running it, or that ran it last; absent until one takes it.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "lease_until": {
+                      "description": "When the host's lease on it runs out unless renewed; absent while no host holds it.",
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    },
+                    "message": {
+                      "description": "Why it failed, for its owner; absent otherwise.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "run_id": {
+                      "description": "The run.",
+                      "type": "string"
+                    },
+                    "schedule_id": {
+                      "description": "Its job.",
+                      "type": "string"
+                    },
+                    "session_id": {
+                      "description": "Its session on that host; absent until the host starts it.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "state": {
+                      "description": "Where it stands.",
+                      "oneOf": [
+                        {
+                          "description": "Fired, and waiting for a host to take it.",
+                          "type": "string",
+                          "const": "pending"
+                        },
+                        {
+                          "description": "A host took it and runs its session.",
+                          "type": "string",
+                          "const": "running"
+                        },
+                        {
+                          "description": "Its session finished.",
+                          "type": "string",
+                          "const": "done"
+                        },
+                        {
+                          "description": "Its session failed.",
+                          "type": "string",
+                          "const": "failed"
+                        },
+                        {
+                          "description": "Fired while the job's previous run was still active, so it did not run.",
+                          "type": "string",
+                          "const": "skipped"
+                        },
+                        {
+                          "description": "No host took it before the job's deadline.",
+                          "type": "string",
+                          "const": "missed"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "run_id",
+                    "schedule_id",
+                    "fired_at",
+                    "state"
+                  ]
+                }
+              },
+              "schedule": {
+                "description": "The job, with its next fire.",
+                "type": "object",
+                "properties": {
+                  "created_at": {
+                    "description": "When it was created.",
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "created_by": {
+                    "description": "The user on the hub who created it.",
+                    "type": "string"
+                  },
+                  "deadline_secs": {
+                    "description": "Seconds a run waits for a host before it is recorded as missed;\n[`DEFAULT_SCHEDULE_DEADLINE_SECS`] when absent.",
+                    "type": "integer",
+                    "format": "uint64",
+                    "default": 43200,
+                    "minimum": 0
+                  },
+                  "last_run": {
+                    "description": "Its latest run; absent before its first.",
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "ended_at": {
+                        "description": "When it ended; absent while pending or running.",
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "format": "date-time"
+                      },
+                      "fired_at": {
+                        "description": "When it fired: the cron time it stands for, or when `run_schedule` asked for it.",
+                        "type": "string",
+                        "format": "date-time"
+                      },
+                      "host_id": {
+                        "description": "The host running it, or that ran it last; absent until one takes it.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "lease_until": {
+                        "description": "When the host's lease on it runs out unless renewed; absent while no host holds it.",
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "format": "date-time"
+                      },
+                      "message": {
+                        "description": "Why it failed, for its owner; absent otherwise.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "run_id": {
+                        "description": "The run.",
+                        "type": "string"
+                      },
+                      "schedule_id": {
+                        "description": "Its job.",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "description": "Its session on that host; absent until the host starts it.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "state": {
+                        "description": "Where it stands.",
+                        "oneOf": [
+                          {
+                            "description": "Fired, and waiting for a host to take it.",
+                            "type": "string",
+                            "const": "pending"
+                          },
+                          {
+                            "description": "A host took it and runs its session.",
+                            "type": "string",
+                            "const": "running"
+                          },
+                          {
+                            "description": "Its session finished.",
+                            "type": "string",
+                            "const": "done"
+                          },
+                          {
+                            "description": "Its session failed.",
+                            "type": "string",
+                            "const": "failed"
+                          },
+                          {
+                            "description": "Fired while the job's previous run was still active, so it did not run.",
+                            "type": "string",
+                            "const": "skipped"
+                          },
+                          {
+                            "description": "No host took it before the job's deadline.",
+                            "type": "string",
+                            "const": "missed"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "run_id",
+                      "schedule_id",
+                      "fired_at",
+                      "state"
+                    ]
+                  },
+                  "model": {
+                    "description": "The model each run uses; absent uses the provider's default.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "description": "The job's name, on one line.",
+                    "type": "string"
+                  },
+                  "needs": {
+                    "description": "What the host that runs it must have, beyond the project and provider.",
+                    "type": "array",
+                    "items": {
+                      "description": "A fact about a machine that work can require. The project and the provider are always\nrequired besides.",
+                      "oneOf": [
+                        {
+                          "description": "The machine runs macOS.",
+                          "type": "string",
+                          "const": "macos"
+                        },
+                        {
+                          "description": "The machine runs Linux.",
+                          "type": "string",
+                          "const": "linux"
+                        },
+                        {
+                          "description": "The machine has Xcode installed.",
+                          "type": "string",
+                          "const": "xcode"
+                        }
+                      ]
+                    }
+                  },
+                  "next_fire": {
+                    "description": "When it fires next; absent when paused, or a one-shot job that fired.",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  },
+                  "paused": {
+                    "description": "Whether it is paused: a paused job does not fire, though `run_schedule` still runs it.",
+                    "type": "boolean"
+                  },
+                  "project_id": {
+                    "description": "The project each run works on, in a fresh worktree from its default branch.",
+                    "type": "string"
+                  },
+                  "prompt": {
+                    "description": "The prompt each run's session starts with.",
+                    "type": "string"
+                  },
+                  "provider": {
+                    "description": "The provider each run uses; absent uses the project's.",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "examples": [
+                      "claude",
+                      "codex",
+                      "cursor",
+                      "grok",
+                      "opencode",
+                      "gemini"
+                    ]
+                  },
+                  "schedule_id": {
+                    "description": "The job.",
+                    "type": "string"
+                  },
+                  "timezone": {
+                    "description": "IANA timezone the cron expression is read in, such as `Europe/Vilnius`; clients give\nthe creator's own.",
+                    "type": "string"
+                  },
+                  "when": {
+                    "description": "When it fires.",
+                    "oneOf": [
+                      {
+                        "description": "On a standard 5-field cron expression (minute, hour, day of month, month, day of\nweek), read in the job's timezone, such as `0 3 * * *`.",
+                        "type": "object",
+                        "properties": {
+                          "cron": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false,
+                        "required": [
+                          "cron"
+                        ]
+                      },
+                      {
+                        "description": "Once, at this time.",
+                        "type": "object",
+                        "properties": {
+                          "at": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        },
+                        "additionalProperties": false,
+                        "required": [
+                          "at"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "schedule_id",
+                  "name",
+                  "prompt",
+                  "when",
+                  "timezone",
+                  "project_id",
+                  "created_by",
+                  "created_at"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "const": "schedule"
+              }
+            },
+            "required": [
+              "type",
+              "schedule",
+              "runs"
+            ]
+          },
+          {
+            "description": "The run `run` fired; `skipped` while the job's previous run is active.",
+            "type": "object",
+            "properties": {
+              "run": {
+                "description": "The run.",
+                "type": "object",
+                "properties": {
+                  "ended_at": {
+                    "description": "When it ended; absent while pending or running.",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  },
+                  "fired_at": {
+                    "description": "When it fired: the cron time it stands for, or when `run_schedule` asked for it.",
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "host_id": {
+                    "description": "The host running it, or that ran it last; absent until one takes it.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "lease_until": {
+                    "description": "When the host's lease on it runs out unless renewed; absent while no host holds it.",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  },
+                  "message": {
+                    "description": "Why it failed, for its owner; absent otherwise.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "run_id": {
+                    "description": "The run.",
+                    "type": "string"
+                  },
+                  "schedule_id": {
+                    "description": "Its job.",
+                    "type": "string"
+                  },
+                  "session_id": {
+                    "description": "Its session on that host; absent until the host starts it.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "state": {
+                    "description": "Where it stands.",
+                    "oneOf": [
+                      {
+                        "description": "Fired, and waiting for a host to take it.",
+                        "type": "string",
+                        "const": "pending"
+                      },
+                      {
+                        "description": "A host took it and runs its session.",
+                        "type": "string",
+                        "const": "running"
+                      },
+                      {
+                        "description": "Its session finished.",
+                        "type": "string",
+                        "const": "done"
+                      },
+                      {
+                        "description": "Its session failed.",
+                        "type": "string",
+                        "const": "failed"
+                      },
+                      {
+                        "description": "Fired while the job's previous run was still active, so it did not run.",
+                        "type": "string",
+                        "const": "skipped"
+                      },
+                      {
+                        "description": "No host took it before the job's deadline.",
+                        "type": "string",
+                        "const": "missed"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "run_id",
+                  "schedule_id",
+                  "fired_at",
+                  "state"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "const": "run"
+              }
+            },
+            "required": [
+              "type",
+              "run"
+            ]
+          },
+          {
+            "description": "The job is gone, answering `delete`.",
+            "type": "object",
+            "properties": {
+              "schedule_id": {
+                "description": "The job.",
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "const": "deleted"
+              }
+            },
+            "required": [
+              "type",
+              "schedule_id"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "remember",
       "description": "Save a fact to the chat bot's memory, which every future conversation with the bot is told. Save only durable facts a future conversation needs: people's roles, project conventions, recurring requests, preferences. Never save secrets, tokens, credentials or passwords, nor one-off task details. Prefer updating an existing fact, with `replaces`, to adding one. Keep each fact to one line under about 150 characters. When someone says \"remember …\", save it here. The memory holds at most 40 facts of 4 KB together: when it is full, the call fails with `invalid_arguments`; merge facts with `replaces`, or forget the least useful, then try again. Text that looks like a secret is refused. Once the bot has owners, only a turn one of them prompted changes the memory; any other fails with `not_allowed`, which says whom to ask: tell the person so. Returns the fact's id and the whole memory.",
       "inputSchema": {

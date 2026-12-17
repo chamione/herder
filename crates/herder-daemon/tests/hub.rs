@@ -20,8 +20,8 @@ use herder_daemon::auth::authenticator::{Authenticator, Join};
 use herder_daemon::auth::{Auth, DeviceRole, PAIRING_TTL};
 use herder_daemon::config::{HubConfig, Retention};
 use herder_daemon::hub::{
-    Admin, ClientKeys, Delivery, Held, HeldSecrets, HostSecrets, HubStore, LIVENESS_TIMEOUT,
-    Notification, Replicator, SecretsKey, Server, Transport, WakeOnEvent,
+    Admin, ClientKeys, Delivery, Held, HeldSecrets, HostSecrets, HubCommands, HubStore,
+    LIVENESS_TIMEOUT, Notification, Replicator, SecretsKey, Server, Transport, WakeOnEvent,
 };
 use herder_daemon::session::{Accounts, Adapters, EventSink, SessionManager, Setup};
 use herder_daemon::worktree::Worktrees;
@@ -235,6 +235,8 @@ struct HostDaemon {
     runtime: Runtime,
     sessions: SessionManager,
     secrets: Arc<HostSecrets>,
+    /// Where the host's schedule commands go to its hub.
+    commands: Arc<HubCommands>,
 }
 
 impl HostDaemon {
@@ -254,6 +256,8 @@ impl HostDaemon {
         let secrets = Arc::new(secrets);
         secrets.set_linked(hub.secrets);
         let host_secrets = Arc::clone(&secrets);
+        let commands = Arc::new(HubCommands::default());
+        let host_commands = Arc::clone(&commands);
         let sessions = runtime
             .handle()
             .spawn(async move {
@@ -289,6 +293,7 @@ impl HostDaemon {
                     sessions: sessions.clone(),
                     changed,
                     secrets: host_secrets,
+                    commands: host_commands,
                     relayed: Arc::default(),
                     route: herder_daemon::hub::route::HubRoute::new(dir.to_path_buf(), None),
                 };
@@ -301,6 +306,7 @@ impl HostDaemon {
             runtime,
             sessions,
             secrets,
+            commands,
         }
     }
 
@@ -3615,5 +3621,55 @@ async fn a_host_carries_schedule_commands_for_its_people_as_their_role_allows() 
         ErrorCode::Forbidden,
     );
     assert!(message.contains("not on the hub"), "{message}");
+    hub.runtime.kill().await;
+}
+
+/// A host carries an agent's schedule command to its hub and brings back the hub's answer:
+/// here the hub's refusal, as the host has not told it its owners. A host not connected to
+/// its hub says it cannot reach it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hosts_schedule_command_reaches_its_hub_and_brings_back_the_answer() {
+    use herder_protocol::{PersonId, ScheduleCommandBody};
+    let tmp = tempfile::tempdir().unwrap();
+    let person = || PersonId::new("ada");
+    let unconnected = HubCommands::default();
+    let error = unconnected
+        .schedule(person(), ScheduleCommandBody::ListSchedules)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(error.message.contains("cannot reach"), "{error:?}");
+
+    let host_dir = tmp.path().join("host");
+    std::fs::create_dir_all(&host_dir).unwrap();
+    let hub = Hub::start(&tmp.path().join("hub"), 0).await;
+    let host = HostDaemon::start(&host_dir, hub.config()).await;
+    let commands = Arc::clone(&host.commands);
+    let answer = host
+        .runtime
+        .handle()
+        .spawn(async move {
+            tokio::time::timeout(TIMEOUT, async {
+                loop {
+                    let answer = commands
+                        .schedule(person(), ScheduleCommandBody::ListSchedules)
+                        .await;
+                    match &answer {
+                        Err(error) if error.message.contains("cannot reach") => {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                        _ => return answer,
+                    }
+                }
+            })
+            .await
+            .unwrap()
+        })
+        .await
+        .unwrap();
+    let error = answer.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden, "{error:?}");
+    assert!(error.message.contains("hub owner's machines"), "{error:?}");
+    host.runtime.kill().await;
     hub.runtime.kill().await;
 }

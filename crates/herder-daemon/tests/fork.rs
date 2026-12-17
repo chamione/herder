@@ -270,6 +270,7 @@ impl HostDaemon {
                     sessions: sessions.clone(),
                     changed,
                     secrets: Default::default(),
+                    commands: Arc::default(),
                     relayed: Arc::default(),
                     route: herder_daemon::hub::route::HubRoute::new(dir.to_path_buf(), None),
                 };

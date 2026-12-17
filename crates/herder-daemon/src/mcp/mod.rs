@@ -56,8 +56,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use herder_adapters::McpServer;
 use herder_protocol::{
-    Account, CommandBody, CommandResult, ErrorInfo, FetchedSecret, Project, SecretError, SecretRef,
-    SessionHead, SessionId, UserId,
+    Account, CommandBody, CommandResult, ErrorInfo, FetchedSecret, Project, ScheduleCommandBody,
+    SecretError, SecretRef, SessionHead, SessionId, UserId,
 };
 use herder_tasktools::{CallToolResult, ToolCall};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -140,6 +140,17 @@ pub trait Control: Send + Sync + 'static {
         session_id: SessionId,
         user_id: UserId,
         command: CommandBody,
+    ) -> ControlFuture<CommandResult>;
+
+    /// Runs the schedule command `command` on this host's hub as `user_id`, whom the agent of
+    /// `session_id` acts for: authorized by their role here, as `command` is, then carried to
+    /// the hub for the person they are, which authorizes it again. Refused with
+    /// `unsupported` when the host has no hub or cannot reach it.
+    fn schedule(
+        &self,
+        session_id: SessionId,
+        user_id: UserId,
+        command: ScheduleCommandBody,
     ) -> ControlFuture<CommandResult>;
 }
 

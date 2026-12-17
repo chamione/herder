@@ -2490,6 +2490,19 @@ impl mcp::Control for Commands {
             Ok(CommandResult::Applied)
         })
     }
+
+    fn schedule(
+        &self,
+        _: SessionId,
+        _: UserId,
+        _: herder_protocol::ScheduleCommandBody,
+    ) -> mcp::ControlFuture<CommandResult> {
+        Box::pin(async {
+            Ok(CommandResult::Schedules {
+                schedules: Vec::new(),
+            })
+        })
+    }
 }
 
 #[tokio::test]
@@ -3065,4 +3078,301 @@ async fn request_secret_is_unavailable_on_a_host_without_a_hub() {
 
 fn command_id() -> herder_protocol::CommandId {
     herder_protocol::CommandId::new("take-1")
+}
+
+/// A daemon's [`mcp::Control`] whose hub keeps jobs in memory, as the hub would: changes are
+/// for owners only, as the real control authorizes them, and every command is recorded with
+/// the user it ran for.
+#[derive(Default)]
+struct FakeHub {
+    jobs: Mutex<Vec<herder_protocol::Schedule>>,
+    ran: Mutex<Vec<(UserId, herder_protocol::ScheduleCommandBody)>>,
+    /// Users who are members, not owners.
+    members: Vec<UserId>,
+    /// Refuses every command as a host without a hub does.
+    no_hub: bool,
+}
+
+impl FakeHub {
+    fn summary(job: &herder_protocol::Schedule) -> herder_protocol::ScheduleSummary {
+        herder_protocol::ScheduleSummary {
+            schedule: job.clone(),
+            next_fire: None,
+            last_run: None,
+        }
+    }
+
+    fn apply(
+        &self,
+        user_id: &UserId,
+        command: herder_protocol::ScheduleCommandBody,
+    ) -> Result<CommandResult, ErrorInfo> {
+        use herder_protocol::{
+            RunId, RunState, Schedule, ScheduleCommandBody as Body, ScheduleId, ScheduleRun,
+        };
+        let refuse = |code, message: &str| ErrorInfo {
+            code,
+            message: message.into(),
+        };
+        if self.no_hub {
+            return Err(refuse(ErrorCode::Unsupported, "scheduling needs a hub"));
+        }
+        let reads = matches!(command, Body::ListSchedules | Body::GetSchedule { .. });
+        if !reads && self.members.contains(user_id) {
+            return Err(refuse(
+                ErrorCode::Forbidden,
+                "changing the hub's scheduled jobs is for its owners only",
+            ));
+        }
+        let mut jobs = self.jobs.lock().unwrap();
+        let found =
+            |jobs: &[Schedule], id: &ScheduleId| jobs.iter().position(|job| &job.schedule_id == id);
+        let shown = |job: &Schedule| CommandResult::Schedule {
+            schedule: Box::new(Self::summary(job)),
+            runs: Vec::new(),
+        };
+        let unknown = || refuse(ErrorCode::NotFound, "no such job");
+        Ok(match command {
+            Body::AddSchedule { spec } => {
+                if spec.timezone == "Mars/Olympus" {
+                    return Err(refuse(
+                        ErrorCode::BadRequest,
+                        "unknown timezone Mars/Olympus",
+                    ));
+                }
+                let job = Schedule {
+                    schedule_id: ScheduleId::new(format!("job-{}", jobs.len() + 1)),
+                    spec,
+                    paused: false,
+                    created_by: user_id.clone(),
+                    created_at: Timestamp::now(),
+                };
+                jobs.push(job.clone());
+                shown(&job)
+            }
+            Body::ListSchedules => CommandResult::Schedules {
+                schedules: jobs.iter().map(Self::summary).collect(),
+            },
+            Body::GetSchedule { schedule_id } => {
+                let at = found(&jobs, &schedule_id).ok_or_else(unknown)?;
+                shown(&jobs[at])
+            }
+            Body::EditSchedule { schedule_id, spec } => {
+                let at = found(&jobs, &schedule_id).ok_or_else(unknown)?;
+                jobs[at].spec = spec;
+                shown(&jobs[at])
+            }
+            Body::PauseSchedule {
+                schedule_id,
+                paused,
+            } => {
+                let at = found(&jobs, &schedule_id).ok_or_else(unknown)?;
+                jobs[at].paused = paused;
+                shown(&jobs[at])
+            }
+            Body::RunSchedule { schedule_id } => {
+                found(&jobs, &schedule_id).ok_or_else(unknown)?;
+                CommandResult::ScheduleRun {
+                    run: ScheduleRun {
+                        run_id: RunId::new("run-1"),
+                        schedule_id,
+                        fired_at: Timestamp::now(),
+                        state: RunState::Pending,
+                        host_id: None,
+                        session_id: None,
+                        lease_until: None,
+                        ended_at: None,
+                        message: None,
+                    },
+                }
+            }
+            Body::DeleteSchedule { schedule_id } => {
+                let at = found(&jobs, &schedule_id).ok_or_else(unknown)?;
+                jobs.remove(at);
+                CommandResult::Applied
+            }
+        })
+    }
+}
+
+impl mcp::Control for FakeHub {
+    fn overview(&self) -> mcp::ControlFuture<mcp::Overview> {
+        Box::pin(async {
+            Ok(mcp::Overview {
+                sessions: Vec::new(),
+                projects: Vec::new(),
+                accounts: Vec::new(),
+            })
+        })
+    }
+
+    fn command(
+        &self,
+        _: SessionId,
+        _: UserId,
+        _: CommandBody,
+    ) -> mcp::ControlFuture<CommandResult> {
+        Box::pin(async { Ok(CommandResult::Applied) })
+    }
+
+    fn schedule(
+        &self,
+        _: SessionId,
+        user_id: UserId,
+        command: herder_protocol::ScheduleCommandBody,
+    ) -> mcp::ControlFuture<CommandResult> {
+        self.ran
+            .lock()
+            .unwrap()
+            .push((user_id.clone(), command.clone()));
+        let result = self.apply(&user_id, command);
+        Box::pin(async move { result })
+    }
+}
+
+/// An agent schedules a job for the person who prompted it, as the CLI would, and manages it
+/// with every action; what it leaves out is defaulted, and `edit` keeps what it does not name.
+#[tokio::test]
+async fn an_agent_schedules_and_manages_a_job_for_the_user_who_prompted_it() {
+    use herder_protocol::{ScheduleCommandBody as Body, ScheduleTime};
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::open(dir.path()).await;
+    let hub = Arc::new(FakeHub::default());
+    daemon.manager.serve_control(hub.clone()).unwrap();
+    let primary = daemon.primary(PermissionMode::Ask).await;
+    let mut tools = daemon.connect(&primary);
+
+    let created = tools
+        .ok(
+            "schedule",
+            json!({
+                "action": "create",
+                "name": "Nightly fixes",
+                "prompt": "Find fixes and open a PR for each.",
+                "cron": "0 3 * * *",
+                "project_id": "github.com/herder-sh/herder",
+                "needs": ["macos"],
+            }),
+        )
+        .await;
+    assert_eq!(created["type"], "schedule");
+    assert_eq!(created["schedule"]["schedule_id"], "job-1");
+    let (by, Body::AddSchedule { spec }) = hub.ran.lock().unwrap()[0].clone() else {
+        panic!("not an add_schedule");
+    };
+    assert_eq!(by, alice());
+    assert_eq!(spec.when, ScheduleTime::Cron("0 3 * * *".into()));
+    let system = jiff::tz::TimeZone::system();
+    assert_eq!(spec.timezone, system.iana_name().unwrap_or("UTC"));
+    assert_eq!(spec.deadline_secs, 12 * 60 * 60);
+    assert_eq!(spec.needs, vec![herder_protocol::Need::Macos]);
+
+    // `edit` changes the fields it names and keeps the rest.
+    let edited = tools
+        .ok(
+            "schedule",
+            json!({ "action": "edit", "schedule_id": "job-1", "cron": "30 4 * * 1-5", "timezone": "Europe/Vilnius" }),
+        )
+        .await;
+    assert_eq!(
+        edited["schedule"]["when"],
+        json!({ "cron": "30 4 * * 1-5" })
+    );
+    assert_eq!(edited["schedule"]["timezone"], "Europe/Vilnius");
+    assert_eq!(edited["schedule"]["name"], "Nightly fixes");
+    assert_eq!(edited["schedule"]["needs"], json!(["macos"]));
+
+    let job = || json!({ "schedule_id": "job-1" });
+    let with = |action: &str| {
+        let mut call = job();
+        call["action"] = action.into();
+        call
+    };
+    let paused = tools.ok("schedule", with("pause")).await;
+    assert_eq!(paused["schedule"]["paused"], true);
+    let resumed = tools.ok("schedule", with("resume")).await;
+    assert!(resumed["schedule"].get("paused").is_none(), "{resumed}");
+    let shown = tools.ok("schedule", with("show")).await;
+    assert_eq!(
+        shown["schedule"]["prompt"],
+        "Find fixes and open a PR for each."
+    );
+    let fired = tools.ok("schedule", with("run")).await;
+    assert_eq!(fired["type"], "run");
+    assert_eq!(fired["run"]["state"], "pending");
+    let listed = tools.ok("schedule", json!({ "action": "list" })).await;
+    assert_eq!(listed["schedules"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        tools.ok("schedule", with("delete")).await,
+        json!({ "type": "deleted", "schedule_id": "job-1" })
+    );
+    assert_eq!(tools.fails("schedule", with("show")).await, "not_found");
+
+    // What the agent gets wrong is its to fix, before the hub is asked or as the hub says.
+    let before = hub.ran.lock().unwrap().len();
+    for wrong in [
+        json!({ "action": "create", "name": "N", "prompt": "P" }),
+        json!({ "action": "create", "name": "N", "cron": "0 3 * * *", "project_id": "p" }),
+        json!({ "action": "create", "name": "N", "prompt": "P", "cron": "0 3 * * *", "at": "2027-01-15T07:30:00Z", "project_id": "p" }),
+        json!({ "action": "show" }),
+        json!({ "action": "pause", "schedule_id": "job-1", "name": "N" }),
+        json!({ "action": "list", "schedule_id": "job-1" }),
+        // A session with no project names one.
+        json!({ "action": "create", "name": "N", "prompt": "P", "cron": "0 3 * * *" }),
+    ] {
+        assert_eq!(
+            tools.fails("schedule", wrong.clone()).await,
+            "invalid_arguments",
+            "{wrong}"
+        );
+    }
+    assert_eq!(hub.ran.lock().unwrap().len(), before);
+    let mars = json!({ "action": "create", "name": "N", "prompt": "P", "cron": "0 3 * * *", "project_id": "p", "timezone": "Mars/Olympus" });
+    assert_eq!(tools.fails("schedule", mars).await, "invalid_arguments");
+}
+
+/// A member's session reads the jobs but changes none, and a host without a hub tells its
+/// agent scheduling needs one.
+#[tokio::test]
+async fn a_members_session_is_refused_and_a_host_without_a_hub_says_scheduling_needs_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::open(dir.path()).await;
+    let primary = daemon.primary(PermissionMode::Ask).await;
+    let mut tools = daemon.connect(&primary);
+    let create = json!({
+        "action": "create",
+        "name": "Nightly fixes",
+        "prompt": "Fix things.",
+        "cron": "0 3 * * *",
+        "project_id": "github.com/herder-sh/herder",
+    });
+    // Without control, agents drive nothing.
+    assert_eq!(tools.fails("schedule", create.clone()).await, "not_allowed");
+    let hub = Arc::new(FakeHub {
+        members: vec![alice()],
+        ..FakeHub::default()
+    });
+    daemon.manager.serve_control(hub.clone()).unwrap();
+    assert_eq!(tools.fails("schedule", create.clone()).await, "not_allowed");
+    let listed = tools.ok("schedule", json!({ "action": "list" })).await;
+    assert_eq!(listed, json!({ "type": "schedules", "schedules": [] }));
+    assert!(hub.jobs.lock().unwrap().is_empty());
+
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::open(dir.path()).await;
+    let hubless = Arc::new(FakeHub {
+        no_hub: true,
+        ..FakeHub::default()
+    });
+    daemon.manager.serve_control(hubless).unwrap();
+    let primary = daemon.primary(PermissionMode::Ask).await;
+    let mut tools = daemon.connect(&primary);
+    let result = tools.call("schedule", create).await;
+    assert!(result.is_error);
+    let error: Value = serde_json::from_str(&result.content[0].text).unwrap();
+    assert_eq!(error["code"], "unavailable");
+    assert!(
+        error["message"].as_str().unwrap().contains("needs a hub"),
+        "{error}"
+    );
 }

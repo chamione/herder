@@ -4764,3 +4764,66 @@ async fn the_gateway_carries_every_route_through_an_imported_config() {
     let refused = through_gateway(&daemon, &daemon.owner, None, &through).await;
     assert!(matches!(refused, Err((403, _))), "{refused:?}");
 }
+
+/// An agent's schedule command runs as its user within their role here, then needs the hub
+/// this daemon links to: a member's that changes a job is refused before it leaves the host,
+/// and on a host with no hub the owner's is refused saying scheduling needs one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agents_schedule_as_their_user_within_its_role_and_only_through_a_hub() {
+    use herder_protocol::{ProjectId, ScheduleCommandBody, ScheduleId, ScheduleSpec, ScheduleTime};
+    let daemon = Daemon::start().await;
+    let owner = daemon.client().await.hello(Vec::new()).await.user_id;
+    let device = daemon.member("bob");
+    let member = daemon
+        .client_on(&device, None)
+        .await
+        .hello(Vec::new())
+        .await
+        .user_id;
+    let control = &daemon.control;
+    let add = || ScheduleCommandBody::AddSchedule {
+        spec: ScheduleSpec {
+            name: "Nightly fixes".into(),
+            prompt: "Fix things.".into(),
+            when: ScheduleTime::Cron("0 3 * * *".into()),
+            timezone: "Europe/Vilnius".into(),
+            project_id: ProjectId::new("github.com/herder-sh/herder"),
+            provider: None,
+            model: None,
+            needs: Vec::new(),
+            deadline_secs: 3600,
+        },
+    };
+    let delete = || ScheduleCommandBody::DeleteSchedule {
+        schedule_id: ScheduleId::new("01J9JOB"),
+    };
+    for command in [add(), delete()] {
+        let error = control
+            .schedule(SessionId::new("s1"), member.clone(), command)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden, "{error:?}");
+        assert!(error.message.contains("owners only"), "{error:?}");
+    }
+    // A member may read the jobs, as far as the hub goes; this host has none.
+    let error = control
+        .schedule(
+            SessionId::new("s1"),
+            member,
+            ScheduleCommandBody::ListSchedules,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unsupported, "{error:?}");
+    let error = control
+        .schedule(SessionId::new("s1"), owner, add())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unsupported, "{error:?}");
+    assert!(error.message.contains("needs a hub"), "{error:?}");
+    let gone = control
+        .schedule(SessionId::new("s1"), UserId::new("gone"), add())
+        .await
+        .unwrap_err();
+    assert_eq!(gone.code, ErrorCode::Forbidden);
+}

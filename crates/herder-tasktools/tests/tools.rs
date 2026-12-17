@@ -51,6 +51,7 @@ fn tools_list_is_the_mcp_shape() {
             "secrets",
             "store_secret",
             "request_secret",
+            "schedule",
             "remember",
             "forget"
         ]
@@ -366,6 +367,7 @@ fn calls_parse_validate_and_round_trip() {
             ToolCall::Secrets(input) => serde_json::to_value(input),
             ToolCall::StoreSecret(input) => serde_json::to_value(input),
             ToolCall::RequestSecret(input) => serde_json::to_value(input),
+            ToolCall::Schedule(input) => serde_json::to_value(input),
             ToolCall::Remember(input) => serde_json::to_value(input),
             ToolCall::Forget(input) => serde_json::to_value(input),
         };
@@ -822,4 +824,160 @@ fn only_a_bots_sessions_get_the_memory_tools() {
             .any(|name| name == "remember" || name == "forget")
     );
     assert_eq!(names(true).len(), names(false).len() + 2);
+}
+
+fn schedule_input(action: ScheduleAction) -> ScheduleInput {
+    ScheduleInput {
+        action,
+        schedule_id: None,
+        name: None,
+        prompt: None,
+        cron: None,
+        at: None,
+        timezone: None,
+        project_id: None,
+        provider: None,
+        model: None,
+        needs: None,
+        deadline_secs: None,
+    }
+}
+
+/// `schedule` takes one flat object for every action; each parses, validates and round-trips.
+#[test]
+fn schedule_calls_parse_validate_and_round_trip() {
+    use herder_protocol::{Need, ProjectId, ScheduleId};
+    let create = ScheduleInput {
+        name: Some("Nightly fixes".into()),
+        prompt: Some("Find fixes and open a PR for each.".into()),
+        cron: Some("0 3 * * *".into()),
+        timezone: Some("Europe/Vilnius".into()),
+        project_id: Some(ProjectId::new("github.com/herder-sh/herder")),
+        provider: Some(Provider::Claude),
+        model: Some("opus".into()),
+        needs: Some(vec![Need::Macos]),
+        deadline_secs: Some(3600),
+        ..schedule_input(ScheduleAction::Create)
+    };
+    let once = ScheduleInput {
+        name: Some("Once".into()),
+        prompt: Some("Do it.".into()),
+        at: Some("2027-01-15T07:30:00Z".parse().unwrap()),
+        ..schedule_input(ScheduleAction::Create)
+    };
+    let mut cases = vec![
+        (
+            json!({
+                "action": "create",
+                "name": "Nightly fixes",
+                "prompt": "Find fixes and open a PR for each.",
+                "cron": "0 3 * * *",
+                "timezone": "Europe/Vilnius",
+                "project_id": "github.com/herder-sh/herder",
+                "provider": "claude",
+                "model": "opus",
+                "needs": ["macos"],
+                "deadline_secs": 3600,
+            }),
+            create,
+        ),
+        (
+            json!({ "action": "create", "name": "Once", "prompt": "Do it.", "at": "2027-01-15T07:30:00Z" }),
+            once,
+        ),
+        (
+            json!({ "action": "list" }),
+            schedule_input(ScheduleAction::List),
+        ),
+    ];
+    for (name, action) in [
+        ("show", ScheduleAction::Show),
+        ("edit", ScheduleAction::Edit),
+        ("pause", ScheduleAction::Pause),
+        ("resume", ScheduleAction::Resume),
+        ("run", ScheduleAction::Run),
+        ("delete", ScheduleAction::Delete),
+    ] {
+        cases.push((
+            json!({ "action": name, "schedule_id": "01J9JOB" }),
+            ScheduleInput {
+                schedule_id: Some(ScheduleId::new("01J9JOB")),
+                ..schedule_input(action)
+            },
+        ));
+    }
+    for (arguments, expected) in cases {
+        assert_valid(&Tool::Schedule.input_schema(), &arguments);
+        let parsed = call(Tool::Schedule, arguments.clone()).unwrap();
+        assert_eq!(parsed, ToolCall::Schedule(expected.clone()));
+        assert_eq!(serde_json::to_value(expected).unwrap(), arguments);
+    }
+    for bad in [
+        json!({}),
+        json!({ "action": "snooze" }),
+        json!({ "action": "list", "when": "nightly" }),
+        json!({ "action": "create", "needs": ["windows"] }),
+    ] {
+        let error = call(Tool::Schedule, bad).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArguments);
+    }
+}
+
+#[test]
+fn schedule_outputs_match_their_schema() {
+    use herder_protocol::{
+        ProjectId, RunId, RunState, Schedule, ScheduleId, ScheduleRun, ScheduleSpec,
+        ScheduleSummary, ScheduleTime, UserId,
+    };
+    let at = |time: &str| time.parse::<herder_protocol::Timestamp>().unwrap();
+    let run = ScheduleRun {
+        run_id: RunId::new("01J9RUN"),
+        schedule_id: ScheduleId::new("01J9JOB"),
+        fired_at: at("2027-01-15T01:00:00Z"),
+        state: RunState::Skipped,
+        host_id: None,
+        session_id: None,
+        lease_until: None,
+        ended_at: Some(at("2027-01-15T01:00:00Z")),
+        message: None,
+    };
+    let summary = ScheduleSummary {
+        schedule: Schedule {
+            schedule_id: ScheduleId::new("01J9JOB"),
+            spec: ScheduleSpec {
+                name: "Nightly fixes".into(),
+                prompt: "Fix things.".into(),
+                when: ScheduleTime::Cron("0 3 * * *".into()),
+                timezone: "Europe/Vilnius".into(),
+                project_id: ProjectId::new("github.com/herder-sh/herder"),
+                provider: None,
+                model: None,
+                needs: Vec::new(),
+                deadline_secs: 43200,
+            },
+            paused: false,
+            created_by: UserId::new("01J9OWNER"),
+            created_at: at("2027-01-14T12:00:00Z"),
+        },
+        next_fire: Some(at("2027-01-16T01:00:00Z")),
+        last_run: Some(run.clone()),
+    };
+    for output in [
+        ScheduleOutput::Schedules {
+            schedules: vec![summary.clone()],
+        },
+        ScheduleOutput::Schedule {
+            schedule: Box::new(summary),
+            runs: vec![run.clone()],
+        },
+        ScheduleOutput::Run { run },
+        ScheduleOutput::Deleted {
+            schedule_id: ScheduleId::new("01J9JOB"),
+        },
+    ] {
+        assert_valid(
+            &Tool::Schedule.output_schema(),
+            &serde_json::to_value(output).unwrap(),
+        );
+    }
 }

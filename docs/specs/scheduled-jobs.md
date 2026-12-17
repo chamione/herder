@@ -188,6 +188,18 @@ The owner has not reviewed these yet. Change them here before they are built:
   host's owners. It then authorizes the command by the person's role on the hub, as for
   their own client, and answers it as it would that client.
 
+### Decided in P36.3
+
+- The `schedule` tool takes one flat object with an `action` (`create`, `list`, `show`,
+  `edit`, `pause`, `resume`, `run`, `delete`). `edit` changes only the fields given: the
+  host reads the job and sends the whole of it with `edit_schedule`.
+- A job an agent creates without a timezone gets the host's IANA timezone: the host does
+  not know the creator's own. Without a project it gets the calling session's.
+- The host authorizes the command by the user's role on the host first, as the `command`
+  tool does, so a member's session is refused before anything reaches the hub. The hub
+  then authorizes it again for the person.
+- No hub, or a hub the host cannot reach now, fails the call as `unavailable`.
+
 ### Decided in P36.5
 
 - `spawn` goes through the hub only when this machine lacks one of its `needs`; a child

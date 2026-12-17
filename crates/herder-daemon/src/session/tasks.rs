@@ -271,6 +271,7 @@ impl ToolHandler for TaskTools {
                 ToolCall::RequestSecret(input) => {
                     success(manager.request_secret(caller, input).await)
                 }
+                ToolCall::Schedule(input) => success(manager.schedule(caller, input).await),
                 ToolCall::Remember(input) => success(manager.remember(caller, input).await),
                 ToolCall::Forget(input) => success(manager.forget(caller, input).await),
             };
@@ -445,7 +446,7 @@ impl SessionManager {
         })
     }
 
-    fn control(&self) -> Result<Arc<dyn Control>, ToolError> {
+    pub(super) fn control(&self) -> Result<Arc<dyn Control>, ToolError> {
         self.inner.control.get().cloned().ok_or_else(|| {
             ToolError::new(
                 ErrorCode::NotAllowed,

@@ -8,7 +8,7 @@
 //! unreachable it retries with a backoff of up to [`BACKOFF_CAP`]. When the host backs up
 //! images (`[hub] attachments`), every image a batch's prompts carried goes just ahead of
 //! the batch; otherwise none does. While connected, it carries the host's secret requests
-//! too ([`HostSecrets`]), and, unless `[hub] relay` is off, opens this host's end of every
+//! too ([`HostSecrets`]) and its schedule commands ([`HubCommands`]), and, unless `[hub] relay` is off, opens this host's end of every
 //! relay stream the hub asks for, so clients reach the host through the hub
 //! (`docs/hub-relay.md`).
 //!
@@ -27,8 +27,8 @@ use herder_protocol::{
     Account, ArtifactEditId, ArtifactEditStatus, Attachment, AttachmentData, Batch, Cursor,
     DeviceId, Event, FetchedSecret, HostFacts, HostHello, HostMessage, HostSecretFetch, HubMessage,
     Item, ItemId, JournalRecord, MAX_BATCH_EVENTS, PersonId, REPLICATION_VERSION, RejectReason,
-    RelayGrant, SecretError, SecretFetch, SecretInfo, Seq, SessionHead, SessionId, SessionStatus,
-    SessionSummary,
+    RelayGrant, ScheduleCommand, ScheduleCommandOutcome, SecretError, SecretFetch, SecretInfo, Seq,
+    SessionHead, SessionId, SessionStatus, SessionSummary,
 };
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
@@ -39,6 +39,7 @@ use tracing::{debug, info, warn};
 
 use super::client::{self, Ws};
 use super::host_secrets::{Ask, HostSecrets};
+use super::hub_commands::{self, HubCommands};
 use super::pin;
 use super::route::HubRoute;
 use super::store::SecretUse;
@@ -122,6 +123,8 @@ pub struct Replicator {
     pub changed: Arc<Notify>,
     /// The host's secret requests, sent while connected.
     pub secrets: Arc<HostSecrets>,
+    /// The host's schedule commands, sent while connected.
+    pub commands: Arc<HubCommands>,
     /// Serves the clients the hub relays to this host, once the daemon's server is up;
     /// until then, and for a host that runs none, the hub's requests go unanswered.
     pub relayed: Arc<OnceLock<Relayed>>,
@@ -246,6 +249,8 @@ impl Replicator {
         } else {
             (None, tokio::sync::mpsc::unbounded_channel().1)
         };
+        // Schedule commands go whatever the switches say: the hub authorizes each.
+        let (_attached_commands, mut commands) = self.commands.attach();
         // A host that publishes artifacts runs its owners' edits too, if it runs any.
         let mut editing = if artifact_publication && self.hub.backup {
             self.sessions.artifact_edits().cloned().map(Editing::new)
@@ -285,6 +290,7 @@ impl Replicator {
                 tokio::select! {
                     () = self.changed.notified() => {}
                     Some(ask) = asks.recv() => send(&mut ws, link.ask(ask)).await?,
+                    Some(ask) = commands.recv() => send(&mut ws, link.schedule(ask)).await?,
                     Some(upload) = uploads.recv() => send(&mut ws, link.upload(upload)).await?,
                     () = Editing::changed(&mut editing) => {
                         if let Some(editing) = &mut editing {
@@ -747,6 +753,7 @@ enum Pending {
     Artifact(tokio::sync::oneshot::Sender<Result<String, herder_protocol::ArtifactPublishRefusal>>),
     List(oneshot::Sender<Vec<SecretInfo>>),
     Fetch(oneshot::Sender<Result<Vec<FetchedSecret>, SecretError>>),
+    Schedule(oneshot::Sender<ScheduleCommandOutcome>),
 }
 
 impl Pending {
@@ -756,6 +763,7 @@ impl Pending {
             Self::Artifact(answer) => answer.is_closed(),
             Self::List(answer) => answer.is_closed(),
             Self::Fetch(answer) => answer.is_closed(),
+            Self::Schedule(answer) => answer.is_closed(),
         }
     }
 }
@@ -812,6 +820,16 @@ impl Link {
                 }
             }
         }
+    }
+
+    /// The message carrying `ask` to the hub, whose answer goes where `ask` says.
+    fn schedule(&mut self, ask: hub_commands::Ask) -> HostMessage {
+        let request_id = self.request(Pending::Schedule(ask.answer));
+        HostMessage::ScheduleCommand(ScheduleCommand {
+            request_id,
+            person: ask.person,
+            command: ask.command,
+        })
     }
 
     fn upload(&mut self, upload: super::artifacts::Upload) -> HostMessage {
@@ -883,6 +901,11 @@ impl Link {
                     let _ = answer.send(Err(reason));
                 }
             }
+            HubMessage::ScheduleCommandResult(result) => {
+                if let Some(Pending::Schedule(answer)) = self.pending.remove(&result.request_id) {
+                    let _ = answer.send(result.outcome);
+                }
+            }
             // Taken by the connection's loop, for the host's secrets and its relayed clients.
             HubMessage::ProviderLogins { .. }
             | HubMessage::RelayOpen { .. }
@@ -893,8 +916,6 @@ impl Link {
             | HubMessage::OfferRun(_)
             | HubMessage::RunLease { .. }
             | HubMessage::RunWithdrawn { .. }
-            // This host carries no schedule commands yet (P36.3).
-            | HubMessage::ScheduleCommandResult(_)
             | HubMessage::Unknown => {}
             // Children on other machines are taken before.
             HubMessage::SpawnChild(_)

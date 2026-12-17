@@ -6,7 +6,8 @@
 //! prefers the host whose accounts have the most room. Leases: a run whose daemon stops is
 //! taken over by another from its last pushed checkpoint; a run whose host runs out of
 //! accounts is released and finishes on another; and a host that lost its lease stops its
-//! session before the run moves, and does not take it back when it returns.
+//! session before the run moves, and does not take it back when it returns. A job an agent
+//! schedules with the `schedule` tool runs.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -21,7 +22,9 @@ use herder_client_core::auth::{DeviceKey, client_config};
 use herder_daemon::Fanout;
 use herder_daemon::auth::{Auth, PAIRING_TTL, authenticator};
 use herder_daemon::config::{HubConfig, HubWorkConfig, Retention};
-use herder_daemon::hub::{HubStore, LIVENESS_TIMEOUT, Replicator, Server, WakeOnEvent};
+use herder_daemon::hub::{
+    HubCommands, HubStore, LIVENESS_TIMEOUT, Replicator, Server, WakeOnEvent,
+};
 use herder_daemon::session::hub_work::HubWork;
 use herder_daemon::session::{AccountConfig, Accounts, Adapters, EventSink, SessionManager, Setup};
 use herder_daemon::worktree::Worktrees;
@@ -30,7 +33,7 @@ use herder_protocol::{
     AccountHeadroom, AccountId, CommandBody, CommandResult, ErrorCode, HostFacts, HostHello,
     HostId, HostMessage, HubMessage, PermissionMode, Project, ProjectId, Provider,
     REPLICATION_VERSION, Role, RunState, RunUpdate, ScheduleId, ScheduleRun, ScheduleSpec,
-    ScheduleTime, SessionId, SessionStatus, Timestamp, TurnId,
+    ScheduleTime, SessionId, SessionStatus, Timestamp, TurnId, UserId,
 };
 use herder_store::Store;
 use rustls::pki_types::ServerName;
@@ -308,6 +311,12 @@ fn git(dir: &Path, args: &[&str]) {
 struct HostDaemon {
     runtime: Runtime,
     sessions: SessionManager,
+    /// The host's data dir, where agents' MCP shims reach it.
+    dir: PathBuf,
+    /// The project's clone.
+    repo: PathBuf,
+    /// The owner's user on the host.
+    owner: UserId,
 }
 
 /// How a [`HostDaemon`] differs from the plain one.
@@ -368,7 +377,13 @@ impl HostDaemon {
             }
         }
         let auth = Arc::new(Auth::open(&dir).unwrap());
-        authenticator::enroll_known(&auth, owner, Role::Owner, &format!("fp-{owner}-{host}"));
+        let (_, identity) =
+            authenticator::enroll_known(&auth, owner, Role::Owner, &format!("fp-{owner}-{host}"));
+        let (data_dir, clone) = (dir.clone(), repo.clone());
+        let control = HubControl {
+            auth: Arc::clone(&auth),
+            commands: Arc::new(HubCommands::default()),
+        };
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("fixtures/session")
             .join(options.script);
@@ -433,6 +448,14 @@ impl HostDaemon {
                         private_artifacts: false,
                     }])
                     .await;
+                let commands = Arc::clone(&control.commands);
+                sessions.serve_control(Arc::new(control)).unwrap();
+                sessions
+                    .serve_mcp(herder_daemon::mcp::Config {
+                        data_dir: dir.clone(),
+                        herder: PathBuf::from("/opt/herder"),
+                    })
+                    .unwrap();
                 sessions.run_hub_work(Arc::new(hub_work)).unwrap();
                 let replicator = Replicator {
                     hub,
@@ -444,6 +467,7 @@ impl HostDaemon {
                     sessions: sessions.clone(),
                     changed,
                     secrets: Arc::default(),
+                    commands,
                     relayed: Arc::default(),
                     route: herder_daemon::hub::route::HubRoute::new(dir.clone(), None),
                 };
@@ -451,7 +475,13 @@ impl HostDaemon {
                 sessions
             })
             .await;
-        Self { runtime, sessions }
+        Self {
+            runtime,
+            sessions,
+            dir: data_dir,
+            repo: clone,
+            owner: identity.user_id,
+        }
     }
 
     /// The host's sessions.
@@ -1285,4 +1315,206 @@ async fn a_stale_holder_is_withdrawn_and_cannot_finish_the_run() {
     let runs = hub.runs(&job_id).await;
     assert_eq!(runs[0].state, RunState::Running);
     assert_eq!(runs[0].host_id, Some(HostId::new("fresh")));
+}
+
+/// The daemon as an agent drives it, for `schedule` only: a schedule command goes to the
+/// hub for the person the agent's user is, as the daemon's own control sends it once it has
+/// authorized it.
+struct HubControl {
+    auth: Arc<Auth>,
+    commands: Arc<HubCommands>,
+}
+
+impl herder_daemon::mcp::Control for HubControl {
+    fn overview(&self) -> herder_daemon::mcp::ControlFuture<herder_daemon::mcp::Overview> {
+        Box::pin(async {
+            Ok(herder_daemon::mcp::Overview {
+                sessions: Vec::new(),
+                projects: Vec::new(),
+                accounts: Vec::new(),
+            })
+        })
+    }
+
+    fn command(
+        &self,
+        _: SessionId,
+        _: UserId,
+        _: CommandBody,
+    ) -> herder_daemon::mcp::ControlFuture<CommandResult> {
+        Box::pin(async { Ok(CommandResult::Applied) })
+    }
+
+    fn schedule(
+        &self,
+        _: SessionId,
+        user_id: UserId,
+        command: herder_protocol::ScheduleCommandBody,
+    ) -> herder_daemon::mcp::ControlFuture<CommandResult> {
+        let person = self
+            .auth
+            .person_of(&user_id)
+            .expect("the owner is a person");
+        let commands = Arc::clone(&self.commands);
+        Box::pin(async move { commands.schedule(person, command).await })
+    }
+}
+
+/// Calls the task tool `name` as the agent of `session` on `host`: its `structuredContent`.
+async fn call_tool(
+    host: &HostDaemon,
+    session: &SessionId,
+    name: &str,
+    arguments: serde_json::Value,
+) -> serde_json::Value {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (dir, session) = (host.dir.clone(), session.clone());
+    let request = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": name, "arguments": arguments },
+    });
+    host.runtime
+        .run(async move {
+            let (mut input, shim_input) = tokio::io::duplex(1 << 16);
+            let (shim_output, output) = tokio::io::duplex(1 << 16);
+            let shim = tokio::spawn(async move {
+                herder_daemon::mcp::shim(&dir, &session, shim_input, shim_output).await
+            });
+            input
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut line = String::new();
+            tokio::time::timeout(TIMEOUT, BufReader::new(output).read_line(&mut line))
+                .await
+                .expect("no answer in time")
+                .unwrap();
+            if line.is_empty() {
+                panic!("the shim ended: {:?}", shim.await);
+            }
+            shim.abort();
+            let response: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let result = &response["result"];
+            assert_ne!(result["isError"], true, "{response}");
+            result["structuredContent"].clone()
+        })
+        .await
+}
+
+/// An agent on a host schedules a job with the `schedule` tool, as the owner who prompted it,
+/// and the hub then runs it on an eligible host when it fires.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_an_agent_schedules_runs_on_schedule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2027-01-15T02:59:00Z");
+    let hub = Hub::start(&tmp.path().join("hub"), 0, &clock).await;
+    let devbox = HostDaemon::start(
+        &tmp.path().join("devbox"),
+        "devbox",
+        "alice",
+        on(),
+        hub.host_config("devbox"),
+    )
+    .await;
+    hub.online(&["devbox"]).await;
+
+    // Alice prompts an agent on the devbox; its turn ends with its MCP token granted.
+    let (sessions, repo, owner) = (
+        devbox.sessions.clone(),
+        devbox.repo.clone(),
+        devbox.owner.clone(),
+    );
+    let agent = devbox
+        .runtime
+        .run(async move {
+            let create = CommandBody::CreateSession {
+                repo: Some(repo.to_str().unwrap().to_owned()),
+                project_id: None,
+                branch: None,
+                account_id: Some(AccountId::new("main")),
+                provider: None,
+                model: None,
+                permission_mode: Some(PermissionMode::Ask),
+                failover_pin: None,
+                chat: false,
+            };
+            let CommandResult::SessionCreated { session_id } =
+                sessions.handle(owner.clone(), create).await.unwrap()
+            else {
+                panic!("no session");
+            };
+            let prompt = CommandBody::SendPrompt {
+                session_id: session_id.clone(),
+                text: PROMPT.into(),
+                images: Vec::new(),
+                files: Vec::new(),
+            };
+            sessions.handle(owner.clone(), prompt).await.unwrap();
+            // Its turn started its CLI, which got its MCP token, and ended.
+            let deadline = tokio::time::Instant::now() + TIMEOUT;
+            loop {
+                let events = sessions.read_since(&session_id, 0, 1000).await.unwrap();
+                let ended = events.iter().any(|event| {
+                    matches!(event.body, herder_protocol::EventBody::TurnCompleted { .. })
+                });
+                if ended {
+                    return session_id;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the turn never ended"
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+
+    let created = call_tool(
+        &devbox,
+        &agent,
+        "schedule",
+        serde_json::json!({
+            "action": "create",
+            "name": "Nightly",
+            "prompt": PROMPT,
+            "cron": "0 3 * * *",
+            "timezone": "UTC",
+            "project_id": project(),
+        }),
+    )
+    .await;
+    let nightly = ScheduleId::new(created["schedule"]["schedule_id"].as_str().unwrap());
+    let CommandResult::Schedules { schedules } = hub.send(CommandBody::ListSchedules).await else {
+        panic!("no job list");
+    };
+    assert_eq!(schedules.len(), 1);
+    assert_eq!(schedules[0].schedule.schedule_id, nightly);
+    assert_eq!(schedules[0].next_fire, Some(at("2027-01-15T03:00:00Z")));
+    let listed = call_tool(
+        &devbox,
+        &agent,
+        "schedule",
+        serde_json::json!({ "action": "list" }),
+    )
+    .await;
+    assert_eq!(listed["schedules"][0]["schedule_id"], nightly.as_str());
+
+    clock.set("2027-01-15T03:00:01Z");
+    let runs = hub
+        .runs_when(&nightly, |runs| {
+            runs.first().is_some_and(|r| r.state == RunState::Done)
+        })
+        .await;
+    assert_eq!(runs[0].host_id, Some(HostId::new("devbox")));
+    let run = runs[0]
+        .session_id
+        .clone()
+        .expect("the run names its session");
+    let on_devbox = devbox.sessions().await;
+    assert!(
+        on_devbox.contains(&run) && on_devbox.contains(&agent),
+        "{on_devbox:?}"
+    );
 }

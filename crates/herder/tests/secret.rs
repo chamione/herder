@@ -207,6 +207,7 @@ async fn host(dir: &Path, hub: &Hub, shell: Shell, shutdown: CancellationToken) 
         sessions: sessions.clone(),
         changed,
         secrets,
+        commands: Arc::default(),
         relayed: Arc::default(),
         route: herder_daemon::hub::route::HubRoute::new(dir.to_path_buf(), None),
     };

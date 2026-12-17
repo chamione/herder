@@ -254,6 +254,7 @@ pub mod publish;
 pub mod remote_children;
 mod request_secret;
 mod routing;
+mod schedule;
 mod setup;
 mod store_secret;
 mod tasks;

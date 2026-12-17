@@ -19,14 +19,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use anyhow::{Context as _, Result};
-use herder_protocol::{CommandBody, CommandResult, ErrorCode, ErrorInfo, LinkedHub};
+use herder_protocol::{
+    CommandBody, CommandResult, ErrorCode, ErrorInfo, LinkedHub, PersonId, ScheduleCommandBody,
+};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+use super::hub_commands::unavailable;
 use super::install::LocalHub;
 use super::route::HubRoute;
-use super::{HostSecrets, Replicator};
+use super::{HostSecrets, HubCommands, Replicator};
 use crate::auth::control::Request;
 use crate::config::{self, HubConfig};
 use crate::session::SessionManager;
@@ -68,6 +71,8 @@ pub struct Link {
     /// The way to the hub through its WireGuard, shared by every replicator: the tunnel
     /// outlives a change of the link.
     route: Arc<HubRoute>,
+    /// Where agents' schedule commands go, through whichever replicator is connected.
+    commands: Arc<HubCommands>,
 }
 
 #[derive(Default)]
@@ -86,6 +91,7 @@ impl Link {
             state: Mutex::new(State::default()),
             relayed: Arc::default(),
             route: HubRoute::new(setup.data_dir.clone(), setup.own_vpn.clone()),
+            commands: Arc::default(),
             setup,
         };
         link.setup.sessions.fork_from(Forks {
@@ -128,6 +134,26 @@ impl Link {
             anyhow::bail!("this machine's hub has its WireGuard at {reached}, not {address}");
         }
         Ok(stream)
+    }
+
+    /// Runs the schedule command `command` on the hub for `person`, an owner or member there
+    /// as here, whom this host authorized for it: an agent's `schedule` tool.
+    pub async fn schedule(
+        &self,
+        person: PersonId,
+        command: ScheduleCommandBody,
+    ) -> Result<CommandResult, ErrorInfo> {
+        let Some(hub) = self.hub() else {
+            return Err(no_hub());
+        };
+        if !hub.backup && !hub.secrets {
+            return Err(unavailable(
+                "this machine's link to its hub has both Back up and Secrets off, so it does \
+                 not connect to the hub that keeps the scheduled jobs; an owner turns one on \
+                 in the herder app, on the machine's page",
+            ));
+        }
+        self.commands.schedule(person, command).await
     }
 
     /// The hub this host replicates to now.
@@ -387,6 +413,7 @@ impl Link {
             secrets: Arc::clone(&self.setup.secrets),
             relayed: Arc::clone(&self.relayed),
             route: Arc::clone(&self.route),
+            commands: Arc::clone(&self.commands),
         })
     }
 
@@ -420,4 +447,13 @@ async fn blocking<T: Send + 'static>(
 fn internal(err: anyhow::Error) -> ErrorInfo {
     warn!("the hub link failed: {err:#}");
     error(ErrorCode::Internal, format!("{err:#}"))
+}
+
+/// Why a host with no hub schedules nothing.
+pub(crate) fn no_hub() -> ErrorInfo {
+    unavailable(
+        "scheduling needs a hub, which keeps the jobs and the clock, and this machine is \
+         linked to none; an owner links it to one in the herder app, or runs one on this \
+         machine with Run a Hub on This Machine",
+    )
 }

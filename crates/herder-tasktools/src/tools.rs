@@ -5,8 +5,8 @@
 
 use herder_protocol::{
     Account, Answer, ApprovalDecision, ApprovalId, CommandBody, FactId, Need, PermissionMode,
-    Project, Provider, QuestionId, SecretRef, SessionHead, SessionId, SessionStatus, Timestamp,
-    TurnId,
+    Project, ProjectId, Provider, QuestionId, ScheduleId, ScheduleRun, ScheduleSummary, SecretRef,
+    SessionHead, SessionId, SessionStatus, Timestamp, TurnId,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -645,4 +645,112 @@ pub struct MemoryFact {
     pub id: FactId,
     /// The fact.
     pub text: String,
+}
+
+/// What `schedule` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleAction {
+    /// Schedule a new job: `name`, `prompt`, and `cron` or `at`.
+    Create,
+    /// Every job on the hub, with its next fire and latest run.
+    List,
+    /// A job with its run history.
+    Show,
+    /// Change a job: only the fields given change.
+    Edit,
+    /// Stop a job firing until it is resumed.
+    Pause,
+    /// Let a paused job fire again; fires it missed are not caught up.
+    Resume,
+    /// Fire a job now, paused or not.
+    Run,
+    /// Delete a job and its run history; a run in progress carries on.
+    Delete,
+}
+
+/// Arguments of `schedule`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleInput {
+    /// What to do.
+    pub action: ScheduleAction,
+    /// The job, from `list` or `create`; required by every action but `create` and `list`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub schedule_id: Option<ScheduleId>,
+    /// The job's name, on one line, e.g. "Nightly fixes". Required by `create`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub name: Option<String>,
+    /// The prompt each run's session starts with. Each run is a new session on a fresh
+    /// worktree from the project's default branch that sees nothing of your conversation, so
+    /// say everything it needs. Required by `create`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub prompt: Option<String>,
+    /// A standard 5-field cron expression (minute, hour, day of month, month, day of week)
+    /// read in `timezone`, e.g. `0 3 * * *` for 03:00 every day. `create` takes this or `at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub cron: Option<String>,
+    /// Run once, at this time (RFC 3339, e.g. `2027-01-15T09:30:00+02:00`). `create` takes
+    /// this or `cron`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "herder_protocol::TimestampSchema")]
+    pub at: Option<Timestamp>,
+    /// IANA timezone `cron` is read in, e.g. `Europe/Vilnius`. Defaults to this machine's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub timezone: Option<String>,
+    /// The project each run works on, as `overview` lists it. Defaults to your session's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "ProjectId")]
+    pub project_id: Option<ProjectId>,
+    /// Vendor CLI each run uses, e.g. "claude". Defaults to the project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Provider")]
+    pub provider: Option<Provider>,
+    /// Model each run uses, in the provider's own naming. Defaults to the provider's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub model: Option<String>,
+    /// What the machine that runs it must have, beyond the project and provider, e.g.
+    /// `["macos"]`. Defaults to nothing more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<Need>")]
+    pub needs: Option<Vec<Need>>,
+    /// Seconds a run waits for a machine to take it before it is recorded as missed.
+    /// Defaults to 12 hours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub deadline_secs: Option<u64>,
+}
+
+/// Result of `schedule`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ScheduleOutput {
+    /// Every job, answering `list`.
+    Schedules {
+        /// Every job, ordered by name, then id.
+        schedules: Vec<ScheduleSummary>,
+    },
+    /// A job and its run history, answering `create`, `show`, `edit`, `pause` and `resume`.
+    Schedule {
+        /// The job, with its next fire.
+        schedule: Box<ScheduleSummary>,
+        /// Its runs, newest first.
+        runs: Vec<ScheduleRun>,
+    },
+    /// The run `run` fired; `skipped` while the job's previous run is active.
+    Run {
+        /// The run.
+        run: ScheduleRun,
+    },
+    /// The job is gone, answering `delete`.
+    Deleted {
+        /// The job.
+        schedule_id: ScheduleId,
+    },
 }

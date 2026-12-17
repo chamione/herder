@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use herder_protocol::{
     Account, AccountId, CommandBody, CommandId, CommandResult, DeviceId, ErrorCode, ErrorInfo,
-    Event, HostId, LeftoverDecision, PasskeyAssertion, PersonId, RelayGrant, Role, Seq,
-    SessionHead, SessionId, TerminalPurpose, Timestamp, UserId,
+    Event, HostId, LeftoverDecision, PasskeyAssertion, PersonId, RelayGrant, Role,
+    ScheduleCommandBody, Seq, SessionHead, SessionId, TerminalPurpose, Timestamp, UserId,
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -1140,6 +1140,33 @@ impl<B: Backend> Control for AgentControl<B> {
             auth::authorize(role, &command)?;
             let command_id = CommandId::new(ulid::Ulid::generate().to_string());
             shared.run(&user_id, &command_id, command).await
+        })
+    }
+
+    fn schedule(
+        &self,
+        session_id: SessionId,
+        user_id: UserId,
+        command: ScheduleCommandBody,
+    ) -> ControlFuture<CommandResult> {
+        let shared = self.shared();
+        Box::pin(async move {
+            let shared = shared?;
+            let (user_id, role) = shared.sender(user_id, &session_id).await?;
+            auth::authorize(role, &command.clone().into())?;
+            let Some(person) = shared.auth.person_of(&user_id) else {
+                return Err(ErrorInfo {
+                    code: ErrorCode::Forbidden,
+                    message: "the user you act for has not signed in with a passkey on this \
+                              machine, so the hub does not know them; ask them to sign in in \
+                              a herder app"
+                        .to_owned(),
+                });
+            };
+            match shared.link.get() {
+                Some(link) => link.schedule(person, command).await,
+                None => Err(crate::hub::no_hub()),
+            }
         })
     }
 }

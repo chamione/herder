@@ -22,10 +22,10 @@ pub use tools::{
     AnswerArgs, AnswerInput, AnswerOutput, ChildStatus, CommandInput, EscalateArgs, EscalateInput,
     EscalateOutput, ForgetInput, ForgetOutput, MemoryFact, OverviewInput, OverviewOutput,
     PublishInput, PublishOutput, RememberInput, RememberOutput, Request, RequestRef,
-    RequestSecretInput, RequestSecretOutcome, RequestSecretOutput, SecretEntry, SecretsInput,
-    SecretsOutput, SendInput, SendOutput, SendSessionInput, SendSessionOutput, SpawnInput,
-    SpawnOutput, StatusInput, StatusOutput, StoreSecretInput, StoreSecretOutput, WaitForInput,
-    WaitForOutput,
+    RequestSecretInput, RequestSecretOutcome, RequestSecretOutput, ScheduleAction, ScheduleInput,
+    ScheduleOutput, SecretEntry, SecretsInput, SecretsOutput, SendInput, SendOutput,
+    SendSessionInput, SendSessionOutput, SpawnInput, SpawnOutput, StatusInput, StatusOutput,
+    StoreSecretInput, StoreSecretOutput, WaitForInput, WaitForOutput,
 };
 
 /// One of the task tools.
@@ -57,6 +57,8 @@ pub enum Tool {
     StoreSecret,
     /// Ask the user to supply a secret's value on the hub, which the agent never sees.
     RequestSecret,
+    /// Create, list, change and delete the hub's scheduled jobs.
+    Schedule,
     /// Keep a fact in the bot's memory; a bot's sessions only.
     Remember,
     /// Drop a fact from the bot's memory; a bot's sessions only.
@@ -65,7 +67,7 @@ pub enum Tool {
 
 impl Tool {
     /// Every tool, in `tools/list` order.
-    pub const ALL: [Tool; 15] = [
+    pub const ALL: [Tool; 16] = [
         Tool::Spawn,
         Tool::Send,
         Tool::SendSession,
@@ -79,6 +81,7 @@ impl Tool {
         Tool::Secrets,
         Tool::StoreSecret,
         Tool::RequestSecret,
+        Tool::Schedule,
         Tool::Remember,
         Tool::Forget,
     ];
@@ -102,6 +105,7 @@ impl Tool {
             Tool::Secrets => "secrets",
             Tool::StoreSecret => "store_secret",
             Tool::RequestSecret => "request_secret",
+            Tool::Schedule => "schedule",
             Tool::Remember => "remember",
             Tool::Forget => "forget",
         }
@@ -292,6 +296,23 @@ impl Tool {
                  Then run commands with it as `secrets` describes. Fails with `unavailable` \
                  when this machine is not linked to a hub with Secrets on."
             }
+            Tool::Schedule => {
+                "Schedule an agent to run a prompt on a project, on a cron schedule or once at \
+                 a time, and manage the jobs: `create`, `list`, `show`, `edit`, `pause`, \
+                 `resume`, `run` (fire now) and `delete`. Use it when the user asks for \
+                 recurring or later work, e.g. \"every night at 3, look for fixes in this repo \
+                 and open a PR for each\". Jobs live on this machine's hub, which keeps the \
+                 clock and sends each run to one of its owner's machines that has the project \
+                 and meets `needs`; each run is a new session on a fresh worktree from the \
+                 project's default branch, with full permission capped by that machine. It \
+                 acts as the person who sent the prompt of your current turn: only the hub's \
+                 owners create and change jobs, members may `list` and `show` them, so other \
+                 actions fail with `not_allowed` for a member. Act only on what the user \
+                 asked for: a job keeps running agents until it is paused or deleted. `edit` \
+                 changes only the fields given. Returns the job with its next fire and run \
+                 history, the list, or the fired run. Fails with `unavailable` when this \
+                 machine has no hub, as scheduling needs one, or cannot reach it now."
+            }
             Tool::Remember => {
                 "Save a fact to the chat bot's memory, which every future conversation with the \
                  bot is told. Save only durable facts a future conversation needs: people's \
@@ -331,6 +352,7 @@ impl Tool {
             Tool::Secrets => tool_schema::<SecretsInput>(),
             Tool::StoreSecret => tool_schema::<StoreSecretInput>(),
             Tool::RequestSecret => tool_schema::<RequestSecretInput>(),
+            Tool::Schedule => tool_schema::<ScheduleInput>(),
             Tool::Remember => tool_schema::<RememberInput>(),
             Tool::Forget => tool_schema::<ForgetInput>(),
         }
@@ -351,6 +373,7 @@ impl Tool {
             Tool::Secrets => tool_schema::<SecretsOutput>(),
             Tool::StoreSecret => tool_schema::<StoreSecretOutput>(),
             Tool::RequestSecret => tool_schema::<RequestSecretOutput>(),
+            Tool::Schedule => tool_schema::<ScheduleOutput>(),
             Tool::Remember => tool_schema::<RememberOutput>(),
             Tool::Forget => tool_schema::<ForgetOutput>(),
             Tool::Command => json_schema!({
@@ -486,6 +509,8 @@ pub enum ToolCall {
     StoreSecret(StoreSecretInput),
     /// `request_secret`.
     RequestSecret(RequestSecretInput),
+    /// `schedule`.
+    Schedule(ScheduleInput),
     /// `remember`.
     Remember(RememberInput),
     /// `forget`.
@@ -523,6 +548,7 @@ impl ToolCall {
             }
             Tool::StoreSecret => serde_json::from_value(arguments).map(ToolCall::StoreSecret),
             Tool::RequestSecret => serde_json::from_value(arguments).map(ToolCall::RequestSecret),
+            Tool::Schedule => serde_json::from_value(arguments).map(ToolCall::Schedule),
             Tool::Remember => serde_json::from_value(arguments).map(ToolCall::Remember),
             Tool::Forget => serde_json::from_value(arguments).map(ToolCall::Forget),
         };
@@ -554,6 +580,7 @@ impl ToolCall {
             ToolCall::Secrets(_) => Tool::Secrets,
             ToolCall::StoreSecret(_) => Tool::StoreSecret,
             ToolCall::RequestSecret(_) => Tool::RequestSecret,
+            ToolCall::Schedule(_) => Tool::Schedule,
             ToolCall::Remember(_) => Tool::Remember,
             ToolCall::Forget(_) => Tool::Forget,
         }
@@ -583,7 +610,8 @@ pub enum ErrorCode {
     HostBusy,
     /// `publish` could not upload the artifact for its public link.
     UploadFailed,
-    /// `secrets`, `store_secret` or `request_secret` found this host without a hub, or unable to reach it now.
+    /// `secrets`, `store_secret`, `request_secret` or `schedule` found this host without a
+    /// hub, or unable to reach it now.
     Unavailable,
     /// The daemon failed.
     Internal,
