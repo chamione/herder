@@ -3510,3 +3510,108 @@ async fn an_owner_asks_the_hub_what_each_login_used_as_the_host_counts_it() {
     host.runtime.kill().await;
     hub.runtime.kill().await;
 }
+
+/// What `hub` answers the host on `ws` that carries `command` for `person`.
+async fn carry(
+    ws: &mut Ws,
+    person: &str,
+    command: herder_protocol::ScheduleCommandBody,
+) -> herder_protocol::ScheduleCommandOutcome {
+    say(
+        ws,
+        &HostMessage::ScheduleCommand(herder_protocol::ScheduleCommand {
+            request_id: 1,
+            person: herder_protocol::PersonId::new(person),
+            command,
+        }),
+    )
+    .await;
+    loop {
+        if let HubMessage::ScheduleCommandResult(result) = next_message(ws).await {
+            assert_eq!(result.request_id, 1);
+            return result.outcome;
+        }
+    }
+}
+
+/// The facts of a host owned by `owners`.
+fn facts(owners: &[&UserId]) -> HostMessage {
+    HostMessage::HostFacts(herder_protocol::HostFacts {
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        xcode: false,
+        providers: Vec::new(),
+        accounts: Vec::new(),
+        projects: Vec::new(),
+        running_sessions: 0,
+        owners: owners
+            .iter()
+            .map(|owner| herder_protocol::PersonId::new(owner.as_str()))
+            .collect(),
+        run_hub_work: true,
+        max_permission: PermissionMode::FullAccess,
+    })
+}
+
+/// A host carries schedule commands only for the hub owner's machines, each authorized as
+/// the person's own client would be, and the hub answers them as it answers that client.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_carries_schedule_commands_for_its_people_as_their_role_allows() {
+    use herder_protocol::{Role, ScheduleCommandBody, ScheduleCommandOutcome, ScheduleId};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = Hub::start(&tmp.path().join("hub"), 0).await;
+    let owner = hub.auth.legacy_user("ada", Role::Owner, "fp-ada").user_id;
+    let member = hub.auth.legacy_user("sam", Role::Member, "fp-sam").user_id;
+    let refused = |outcome: ScheduleCommandOutcome, code: ErrorCode| match outcome {
+        ScheduleCommandOutcome::Rejected { error } => {
+            assert_eq!(error.code, code, "{error:?}");
+            error.message
+        }
+        other => panic!("expected a refusal: {other:?}"),
+    };
+    let delete = || ScheduleCommandBody::DeleteSchedule {
+        schedule_id: ScheduleId::new("01J9NIGHTLY"),
+    };
+
+    // A host that said nothing of its owners carries nothing.
+    let mut ws = replicating(&hub, &tmp.path().join("laptop"), false).await;
+    let message = refused(
+        carry(&mut ws, owner.as_str(), ScheduleCommandBody::ListSchedules).await,
+        ErrorCode::Forbidden,
+    );
+    assert!(message.contains("hub owner's machines"), "{message}");
+
+    // Nor does a machine only a member owns, even for the hub's owner.
+    say(&mut ws, &facts(&[&member])).await;
+    refused(
+        carry(&mut ws, owner.as_str(), ScheduleCommandBody::ListSchedules).await,
+        ErrorCode::Forbidden,
+    );
+
+    // On the owner's machine, the owner's command reaches the hub's jobs, which this hub
+    // does not run yet.
+    say(&mut ws, &facts(&[&owner])).await;
+    let message = refused(
+        carry(&mut ws, owner.as_str(), delete()).await,
+        ErrorCode::Unsupported,
+    );
+    assert!(message.contains("scheduled jobs"), "{message}");
+    // A member may read them, but not change them.
+    refused(
+        carry(&mut ws, member.as_str(), ScheduleCommandBody::ListSchedules).await,
+        ErrorCode::Unsupported,
+    );
+    let message = refused(
+        carry(&mut ws, member.as_str(), delete()).await,
+        ErrorCode::Forbidden,
+    );
+    assert!(message.contains("owners only"), "{message}");
+    // Someone not on the hub gets nothing.
+    let message = refused(
+        carry(&mut ws, "stranger", ScheduleCommandBody::ListSchedules).await,
+        ErrorCode::Forbidden,
+    );
+    assert!(message.contains("not on the hub"), "{message}");
+    hub.runtime.kill().await;
+}

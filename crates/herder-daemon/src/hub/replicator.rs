@@ -759,6 +759,8 @@ impl Link {
             | HubMessage::OfferRun(_)
             | HubMessage::RunLease { .. }
             | HubMessage::RunWithdrawn { .. }
+            // This host carries no schedule commands yet (P36.3).
+            | HubMessage::ScheduleCommandResult(_)
             | HubMessage::Unknown => {}
             // Children on other machines are not run yet (P36.5); no hub sends these.
             HubMessage::SpawnChild(_)

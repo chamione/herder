@@ -63,6 +63,7 @@ pub mod remote_access;
 mod replicator;
 mod retention;
 pub mod route;
+mod schedule_commands;
 mod secrets;
 mod sign_in;
 mod store;

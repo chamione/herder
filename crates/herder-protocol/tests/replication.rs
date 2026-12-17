@@ -160,6 +160,7 @@ impl Host {
             | HubMessage::OfferRun(_)
             | HubMessage::RunLease { .. }
             | HubMessage::RunWithdrawn { .. }
+            | HubMessage::ScheduleCommandResult(_)
             | HubMessage::Unknown => Vec::new(),
         }
     }
@@ -297,6 +298,7 @@ impl Hub {
             | HostMessage::RenewRunLease { .. }
             | HostMessage::RunUpdate { .. }
             | HostMessage::ReleaseRun { .. }
+            | HostMessage::ScheduleCommand(_)
             | HostMessage::Unknown => Vec::new(),
         }
     }

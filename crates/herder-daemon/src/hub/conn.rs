@@ -448,6 +448,8 @@ async fn receive(
     let mut asked: HashMap<u64, tokio::sync::oneshot::Sender<herder_protocol::PasskeyChallenge>> =
         HashMap::new();
     let mut requests: u64 = 0;
+    // The host's owners, as its latest facts say; none until it sends them.
+    let mut owners: Vec<herder_protocol::PersonId> = Vec::new();
     loop {
         let frame = tokio::select! {
             listed = next_logins(&mut logins) => {
@@ -699,6 +701,13 @@ async fn receive(
                 }
                 continue;
             }
+            Ok(HostMessage::HostFacts(facts)) => {
+                owners = facts.owners;
+                continue;
+            }
+            Ok(HostMessage::ScheduleCommand(command)) => HubMessage::ScheduleCommandResult(
+                super::schedule_commands::answer(shared, &owners, command).await,
+            ),
             // Children on other machines are not carried yet (P36.5): skipped like a message
             // newer than this build. Nor are scheduled runs (P36.2): the hub offers none yet.
             Ok(
@@ -708,7 +717,6 @@ async fn receive(
                 | HostMessage::ChildCommandResult(_)
                 | HostMessage::ChildUpdate(_)
                 | HostMessage::ChildUpdateAck(_)
-                | HostMessage::HostFacts(_)
                 | HostMessage::AcceptRun { .. }
                 | HostMessage::DeclineRun { .. }
                 | HostMessage::RenewRunLease { .. }

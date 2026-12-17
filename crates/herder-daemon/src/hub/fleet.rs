@@ -118,6 +118,19 @@ impl Fleet {
         wireguard.enrollment(address).await.ok_or_else(off)
     }
 
+    /// Applies a schedule command for `user_id`, whom it is authorized for: from their own
+    /// client, or carried by one of their hosts.
+    pub(super) async fn schedule_command(
+        &self,
+        _user_id: &UserId,
+        _command: CommandBody,
+    ) -> Result<CommandResult, ErrorInfo> {
+        Err(error(
+            ErrorCode::Unsupported,
+            "this hub runs no scheduled jobs yet; update it to a newer herder".into(),
+        ))
+    }
+
     /// Answers web artifact commands with `web`; once.
     pub(crate) fn use_web(&self, web: Arc<super::web_admin::WebAdmin>) {
         let _ = self.web.set(web);
@@ -516,7 +529,7 @@ impl Backend for Fleet {
 
     async fn command(
         &self,
-        _: &UserId,
+        user_id: &UserId,
         _: &CommandId,
         command: CommandBody,
     ) -> Result<CommandResult, ErrorInfo> {
@@ -607,10 +620,7 @@ impl Backend for Fleet {
             | CommandBody::PauseSchedule { .. }
             | CommandBody::RunSchedule { .. }
             | CommandBody::DeleteSchedule { .. } => {
-                return Err(error(
-                    ErrorCode::Unsupported,
-                    "this hub runs no scheduled jobs yet; update it to a newer herder".into(),
-                ));
+                return self.schedule_command(user_id, command).await;
             }
             CommandBody::ListProviderLogins
             | CommandBody::StartProviderLogin { .. }
