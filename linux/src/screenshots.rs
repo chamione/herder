@@ -2854,7 +2854,7 @@ fn remote_setup_screenshots() {
 }
 
 /// A hub's Jobs, as its owner and as a member sees them, a job's page with its run history,
-/// the New Job sheet, and the hub's page with its Jobs row:
+/// the New job sheet, and the hub's page with its Jobs row:
 /// `cargo test -p herder-gtk jobs_screenshots -- --ignored` writes them to
 /// `docs/screenshots/linux-jobs/`.
 #[gtk::test]
@@ -2887,7 +2887,7 @@ fn jobs_screenshots() {
     window.hub_pop_to_root_for_test();
     window.open_jobs_for_test(&hub);
     settle(Duration::from_millis(800));
-    crate::view_tests::press(&window, "New Job…");
+    crate::view_tests::press(&window, "New job…");
     settle(Duration::from_millis(1000));
     let mut dialogs: Vec<adw::Dialog> = Vec::new();
     crate::window::find_all_for_test(window.root().upcast_ref(), &mut dialogs);

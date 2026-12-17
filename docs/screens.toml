@@ -294,13 +294,13 @@ linux = "linux/src/jobs.rs:JobsPage"
 
 [[screen]]
 id = "job-page"
-name = "A job's page: Run Now, Pause, Edit, Delete, its runs and its schedule"
+name = "A job's page: Run now, Pause, Edit, Delete, its runs and its schedule"
 apple = "JobPage"
 linux = "linux/src/jobs.rs:JobPage"
 
 [[screen]]
 id = "job-editor"
-name = "New Job and Edit Job"
+name = "New job and Edit job"
 apple = "JobSheet"
 linux = "linux/src/jobs.rs:editor"
 

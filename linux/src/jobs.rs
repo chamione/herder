@@ -494,7 +494,7 @@ impl JobsPage {
         heading.set_hexpand(true);
         top.append(&heading);
         if self.context.owned {
-            let new = design::button("New Job…", Kind::Primary);
+            let new = design::button("New job…", Kind::Primary);
             let page = self.clone();
             new.connect_clicked(move |button| {
                 let (page, context) = (page.clone(), Rc::clone(&page.context));
@@ -525,7 +525,7 @@ impl JobsPage {
             Load::Loaded(jobs) if jobs.is_empty() => {
                 group.set_description(Some(if self.context.owned {
                     "No jobs yet. A job runs a prompt on a project on a schedule, on one of your \
-                     machines with Run work from hub on. Add one with New Job."
+                     machines with Run work from hub on. Add one with New job."
                 } else {
                     "No jobs yet. The hub's owners schedule them."
                 }));
@@ -772,10 +772,10 @@ impl JobPage {
         self.root.append(&prompt);
     }
 
-    /// Run Now, Pause or Resume, Edit and Delete.
+    /// Run now, Pause or Resume, Edit and Delete.
     fn actions(&self, job: &ScheduleSummary) -> gtk::Box {
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let run = design::button("Run Now", Kind::Primary);
+        let run = design::button("Run now", Kind::Primary);
         {
             let (page, id) = (self.clone(), self.id.clone());
             run.connect_clicked(move |_| {
@@ -1044,9 +1044,9 @@ pub fn editor(
         .title_widget(
             &adw::WindowTitle::builder()
                 .title(if editing.is_some() {
-                    "Edit Job"
+                    "Edit job"
                 } else {
-                    "New Job"
+                    "New job"
                 })
                 .subtitle(format!("On {}", context.hub_name))
                 .build(),

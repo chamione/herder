@@ -4725,7 +4725,7 @@ fn an_owner_sees_the_hubs_jobs_opens_one_and_runs_pauses_and_opens_its_runs() {
         "Every Monday at 09:00 · Europe/Vilnius · herder · Paused",
         "Once, 16 Dec 2026, 10:00 · Europe/Vilnius",
         "Running",
-        "New Job…",
+        "New job…",
     ] {
         assert!(has(&texts, wanted), "{wanted} in {texts:?}");
     }
@@ -4746,7 +4746,7 @@ fn an_owner_sees_the_hubs_jobs_opens_one_and_runs_pauses_and_opens_its_runs() {
         assert!(has(&texts, wanted), "{wanted} in {texts:?}");
     }
     press(&window, "Pause");
-    press(&window, "Run Now");
+    press(&window, "Run now");
     until("the changes", || {
         settle(Duration::from_millis(10));
         sent.borrow().len() >= 4
@@ -4774,14 +4774,14 @@ fn a_member_sees_the_jobs_without_changing_them() {
     });
     let texts = window.hub_texts();
     assert!(has(&texts, "Only the hub's owners create and change jobs"));
-    assert!(!has(&texts, "New Job…"), "{texts:?}");
+    assert!(!has(&texts, "New job…"), "{texts:?}");
     activate_hub_row(&window, "Nightly fixes");
     until("the job's runs", || {
         settle(Duration::from_millis(10));
         has(&window.hub_texts(), "cargo test failed")
     });
     let texts = window.hub_texts();
-    for absent in ["Run Now", "Pause", "Edit…", "Delete…"] {
+    for absent in ["Run now", "Pause", "Edit…", "Delete…"] {
         assert!(!texts.iter().any(|t| t == absent), "{absent} in {texts:?}");
     }
 }

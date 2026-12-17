@@ -6,7 +6,7 @@ import Herder
 import SwiftUI
 import Testing
 
-/// Draws a hub's Jobs, a job's page with its runs, the New Job sheet, and Jobs as a member
+/// Draws a hub's Jobs, a job's page with its runs, the New job sheet, and Jobs as a member
 /// sees them, at the Mac's width and at the iPhone's, in light and dark. Attaches each; with
 /// `HERDER_SCREENSHOT_DIR` set, also writes them there as `jobs-<screen>-<device>-<scheme>.png`.
 @MainActor @Suite(.serialized) struct JobsScreenshotTests {

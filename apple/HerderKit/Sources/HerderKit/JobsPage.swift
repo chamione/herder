@@ -2,7 +2,7 @@ import Herder
 import SwiftUI
 
 /// A hub's Jobs, like Claude's scheduled tasks: a row per job with its schedule in words, its
-/// next run and how its last run went, each opening its page. Owners add jobs with New Job;
+/// next run and how its last run went, each opening its page. Owners add jobs with New job;
 /// members see the same list without it. Opened from the hub's page.
 // screen: jobs
 struct JobsPage: View {
@@ -30,7 +30,7 @@ struct JobsPage: View {
         DetailPage(title: "Jobs", status: status(on: name)) {
             IconButton(symbol: "arrow.clockwise", help: "Reload") { Task { await jobs.reload() } }
             if owned {
-                Button("New Job…") { editing = JobEditing(scheduleId: nil, form: JobForm(project: JobSheet.projects(fleet).first?.id)) }
+                Button("New job…") { editing = JobEditing(scheduleId: nil, form: JobForm(project: JobSheet.projects(fleet).first?.id)) }
                     .buttonStyle(.primary)
                     .accessibilityIdentifier("jobs-new")
             }
@@ -40,7 +40,7 @@ struct JobsPage: View {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
             case .failed(let why):
                 Callout(tone: .danger, title: "Couldn’t load the jobs on \(name)", message: why) {
-                    Button("Try Again") { Task { await jobs.reload() } }.buttonStyle(.secondary)
+                    Button("Try again") { Task { await jobs.reload() } }.buttonStyle(.secondary)
                 }
             case .loaded(let list) where list.isEmpty:
                 EmptyState(symbol: "alarm", title: "No jobs yet",
@@ -48,7 +48,7 @@ struct JobsPage: View {
                                ? "A job runs a prompt on a project on a schedule, on one of your machines with Run work from hub on."
                                : "The hub’s owners schedule them.") {
                     if owned {
-                        Button("New Job…") { editing = JobEditing(scheduleId: nil, form: JobForm(project: JobSheet.projects(fleet).first?.id)) }
+                        Button("New job…") { editing = JobEditing(scheduleId: nil, form: JobForm(project: JobSheet.projects(fleet).first?.id)) }
                             .buttonStyle(.primary)
                     }
                 }
@@ -148,7 +148,7 @@ struct JobPage: View {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
             case .failed(let why):
                 Callout(tone: .danger, title: "Couldn’t load the job on \(name)", message: why) {
-                    Button("Try Again") { Task { await jobs.reload(id) } }.buttonStyle(.secondary)
+                    Button("Try again") { Task { await jobs.reload(id) } }.buttonStyle(.secondary)
                 }
             case .loaded(let job):
                 if owned { actions(job.summary, hub: name) }
@@ -185,7 +185,7 @@ struct JobPage: View {
     private func actions(_ job: ScheduleSummary, hub name: String) -> some View {
         let paused = job.schedule.paused
         return HStack(spacing: Space.p8) {
-            Button("Run Now") { attempt { try await jobs.runNow(id) } }
+            Button("Run now") { attempt { try await jobs.runNow(id) } }
                 .buttonStyle(.primary)
                 .accessibilityIdentifier("job-run")
             Button(paused ? "Resume" : "Pause") { attempt { try await jobs.setPaused(id, !paused) } }
@@ -371,7 +371,7 @@ struct JobSheet: View {
     }
 
     var body: some View {
-        SheetScaffold(title: editing.scheduleId == nil ? "New Job" : "Edit Job", subtitle: "On \(hubName)", height: 720,
+        SheetScaffold(title: editing.scheduleId == nil ? "New job" : "Edit job", subtitle: "On \(hubName)", height: 720,
                       hint: "Runs on one of your machines with Run work from hub on.") {
             JobFormFields(form: $form, projects: Self.projects(fleet))
             if !problem.isEmpty { Callout(.danger, title: "Can’t save the job", message: problem) }
