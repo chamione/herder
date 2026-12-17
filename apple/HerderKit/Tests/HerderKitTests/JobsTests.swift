@@ -105,11 +105,17 @@ struct JobsTests {
             return
         }
         #expect(Timestamp.date(at) == Timestamp.date("2026-12-24T07:00:00Z"))
-        for broken in [{ var f = form; f.cron = "0 3 * *"; return f }(),
-                       { var f = form; f.name = " "; return f }(),
-                       { var f = form; f.timezone = "Mars/Olympus"; return f }(),
-                       { var f = form; f.project = nil; return f }()] {
-            #expect((try? broken.spec().get()) == nil)
+        var shortCron = form
+        shortCron.cron = "0 3 * *"
+        var noName = form
+        noName.name = " "
+        var badZone = form
+        badZone.timezone = "Mars/Olympus"
+        var noProject = form
+        noProject.project = nil
+        let broken: [JobForm] = [shortCron, noName, badZone, noProject]
+        for form in broken {
+            #expect((try? form.spec().get()) == nil)
         }
     }
 
