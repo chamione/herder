@@ -21,13 +21,14 @@ use herder_protocol::{
     HistoryPart, HostId, HostNeed, HostReplication, HostResources, HostUsage, HubFailoverTotal,
     HubStatus, HubUsageTotal, HubVolume, Image, Item, ItemBody, ItemId, LeftoverDecision,
     LibrarySkill, LinkedHub, LogFormat, LogSettings, McpServerSettings, McpTransport, Mergeable,
-    NewPerson, PasskeyAssertion, PasskeyChallenge, PasskeyCreation, PasskeyKey,
+    Need, NewPerson, PasskeyAssertion, PasskeyChallenge, PasskeyCreation, PasskeyKey,
     PasskeyRegistration, PermissionMode, PersonCard, PersonId, PersonInfo, PersonPasskey, PrState,
     Pressure, Project, ProjectDiscovery, ProjectId, PromptFile, PromptId, Provider, ProviderBinary,
     ProviderLogin, ProviderLoginState, ProviderReload, ProviderStatus, PublishedArtifact,
     PullRequest, PushEnvironment, PushRegistration, QuestionId, QueuedPrompt, RefusedPasskey,
     RegistrationResponse, Relay, RelayGrant, RemoteAccess, RemoteAccessSettings, ResourceSettings,
-    ReviewStatus, Role, Route, RouteState, RouteStatus, SecretAccess, SecretInfo, SecretRef,
+    ReviewStatus, Role, Route, RouteState, RouteStatus, RunId, RunState, Schedule, ScheduleId,
+    ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, SecretAccess, SecretInfo, SecretRef,
     SecretRequest, SecretSet, SecretStoreRequest, SecretValue, SessionHead, SessionId,
     SessionOrigin, SessionSkill, SessionStatus, SessionUsage, SignIn, SignInPass, SignInRefusal,
     SkillFile, SkillReload, SkillSource, SkillsStatus, TelemetrySettings, Terminal, TerminalId,
@@ -68,6 +69,8 @@ string_ids!(
     PromptId,
     BotId,
     FactId,
+    ScheduleId,
+    RunId,
 );
 
 // A provider is its wire name; unknown names stay verbatim, as on the wire.
@@ -949,6 +952,27 @@ pub enum CommandBody {
     ListSecretAudit {
         before: Option<u64>,
     },
+    AddSchedule {
+        spec: ScheduleSpec,
+    },
+    ListSchedules,
+    GetSchedule {
+        schedule_id: ScheduleId,
+    },
+    EditSchedule {
+        schedule_id: ScheduleId,
+        spec: ScheduleSpec,
+    },
+    PauseSchedule {
+        schedule_id: ScheduleId,
+        paused: bool,
+    },
+    RunSchedule {
+        schedule_id: ScheduleId,
+    },
+    DeleteSchedule {
+        schedule_id: ScheduleId,
+    },
     ListProviderLogins,
     StartProviderLogin {
         provider: Provider,
@@ -1255,6 +1279,16 @@ pub enum CommandResult {
     },
     SecretAudit {
         entries: Vec<SecretAccess>,
+    },
+    Schedules {
+        schedules: Vec<ScheduleSummary>,
+    },
+    Schedule {
+        schedule: Box<ScheduleSummary>,
+        runs: Vec<ScheduleRun>,
+    },
+    ScheduleRun {
+        run: ScheduleRun,
     },
     ProviderLogins {
         logins: Vec<ProviderLogin>,
@@ -2037,6 +2071,71 @@ pub struct ProviderStatus {
     pub binary: Option<String>,
     pub can_install: bool,
     pub can_update: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Need {
+    Macos,
+    Linux,
+    Xcode,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduleTime {
+    Cron(String),
+    At(Timestamp),
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleSpec {
+    pub name: String,
+    pub prompt: String,
+    pub when: ScheduleTime,
+    pub timezone: String,
+    pub project_id: ProjectId,
+    pub provider: Option<Provider>,
+    pub model: Option<String>,
+    pub needs: Vec<Need>,
+    pub deadline_secs: u64,
+}
+
+#[uniffi::remote(Record)]
+pub struct Schedule {
+    pub schedule_id: ScheduleId,
+    pub spec: ScheduleSpec,
+    pub paused: bool,
+    pub created_by: UserId,
+    pub created_at: Timestamp,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RunState {
+    Pending,
+    Running,
+    Done,
+    Failed,
+    Skipped,
+    Missed,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleRun {
+    pub run_id: RunId,
+    pub schedule_id: ScheduleId,
+    pub fired_at: Timestamp,
+    pub state: RunState,
+    pub host_id: Option<HostId>,
+    pub session_id: Option<SessionId>,
+    pub lease_until: Option<Timestamp>,
+    pub ended_at: Option<Timestamp>,
+    pub message: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleSummary {
+    pub schedule: Schedule,
+    pub next_fire: Option<Timestamp>,
+    pub last_run: Option<ScheduleRun>,
 }
 
 #[uniffi::remote(Enum)]

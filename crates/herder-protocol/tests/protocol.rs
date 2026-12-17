@@ -9,6 +9,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+#[path = "protocol/schedules.rs"]
+mod schedules;
+
 fn remote_access_settings() -> RemoteAccessSettings {
     RemoteAccessSettings {
         wireguard: Some(WireGuardSettings {
@@ -1015,6 +1018,7 @@ fn client_fixtures() -> Vec<ClientMessage> {
             decision,
         }));
     }
+    messages.extend(schedules::commands().into_iter().map(command));
     messages
 }
 
@@ -2469,6 +2473,13 @@ fn server_fixtures() -> Vec<ServerMessage> {
         herder_version: None,
         addresses: Vec::new(),
         deflate: false,
+    }));
+    messages.extend(schedules::server());
+    messages.extend(schedules::results().into_iter().map(|result| {
+        ServerMessage::CommandAccepted {
+            command_id: CommandId::new("01J9COMMAND"),
+            result,
+        }
     }));
     messages
 }
@@ -4493,6 +4504,7 @@ fn host_fixtures() -> Vec<HostMessage> {
         data: Bytes(b"notes".to_vec()),
     }));
     messages.extend(child_traffic().into_iter().map(ChildTraffic::into_host));
+    messages.extend(schedules::host());
     messages
 }
 
@@ -4672,6 +4684,7 @@ fn hub_fixtures() -> Vec<HubMessage> {
         },
     }));
     messages.extend(child_traffic().into_iter().map(ChildTraffic::into_hub));
+    messages.extend(schedules::hub());
     messages
 }
 

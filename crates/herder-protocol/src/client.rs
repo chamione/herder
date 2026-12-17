@@ -1105,6 +1105,58 @@ pub enum CommandBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<u64>,
     },
+    /// On a hub, schedule a job; owners only. Answered with `schedule`. Refused with
+    /// `bad_request` for a cron expression that is not 5 fields, an unknown timezone or an
+    /// empty name or prompt, and `unsupported` on a daemon that is not a hub.
+    AddSchedule {
+        /// The job.
+        spec: crate::ScheduleSpec,
+    },
+    /// On a hub, list every job with its next fire and latest run; owners and members.
+    /// Answered with `schedules`. It changes nothing, so a resend is answered afresh. Refused
+    /// with `unsupported` on a daemon that is not a hub.
+    ListSchedules,
+    /// On a hub, a job with its run history, newest first; owners and members. Answered with
+    /// `schedule`. It changes nothing, so a resend is answered afresh. Refused with
+    /// `not_found` for an unknown job, and `unsupported` on a daemon that is not a hub.
+    GetSchedule {
+        /// The job.
+        schedule_id: crate::ScheduleId,
+    },
+    /// On a hub, replace what a job runs and when; owners only. Runs already fired keep what
+    /// they had. Answered with `schedule`. Refused as `add_schedule` is, and with `not_found`
+    /// for an unknown job.
+    EditSchedule {
+        /// The job.
+        schedule_id: crate::ScheduleId,
+        /// Every field of it, as `add_schedule` takes them.
+        spec: crate::ScheduleSpec,
+    },
+    /// On a hub, stop a job firing until it is resumed, or with `paused` false, resume it;
+    /// owners only. Fires a paused job would have had are not caught up. Answered with
+    /// `schedule`. Refused with `not_found` for an unknown job, and `unsupported` on a daemon
+    /// that is not a hub.
+    PauseSchedule {
+        /// The job.
+        schedule_id: crate::ScheduleId,
+        /// Whether it is paused.
+        paused: bool,
+    },
+    /// On a hub, fire a job now, paused or not; owners only. Answered with `schedule_run`,
+    /// the new run, which is recorded `skipped` while the job's previous run is active.
+    /// Refused with `not_found` for an unknown job, and `unsupported` on a daemon that is not
+    /// a hub.
+    RunSchedule {
+        /// The job.
+        schedule_id: crate::ScheduleId,
+    },
+    /// On a hub, delete a job and its run history; owners only. Its running run's session
+    /// carries on as any other. Answered with `applied`. Refused with `not_found` for an
+    /// unknown job, and `unsupported` on a daemon that is not a hub.
+    DeleteSchedule {
+        /// The job.
+        schedule_id: crate::ScheduleId,
+    },
     /// On a hub, list the provider logins its CLIProxyAPI holds, without their tokens;
     /// owners only. Answered with `provider_logins`. It changes nothing, so a resend is
     /// answered afresh. Refused with `unsupported` on a daemon that is not a hub, or a hub

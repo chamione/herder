@@ -1244,6 +1244,18 @@ impl SessionManager {
                      value with request_secret",
                 ));
             }
+            CommandBody::AddSchedule { .. }
+            | CommandBody::ListSchedules
+            | CommandBody::GetSchedule { .. }
+            | CommandBody::EditSchedule { .. }
+            | CommandBody::PauseSchedule { .. }
+            | CommandBody::RunSchedule { .. }
+            | CommandBody::DeleteSchedule { .. } => {
+                return Err(error(
+                    ErrorCode::Unsupported,
+                    "this machine is not a hub: scheduled jobs live on the hub it is linked to",
+                ));
+            }
             // Every user sees every session, children included, so owners and members get
             // the same totals.
             CommandBody::GetUsageSummary { period } => {

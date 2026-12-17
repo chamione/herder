@@ -104,6 +104,21 @@ The owner has not reviewed these yet. Change them here before they are built:
 - `needs` starts with `macos`, `linux` and `xcode` only.
 - Run history is kept as long as the job exists.
 
+### Decided in P36.1
+
+- Jobs and runs live in the hub's own database (`db/hub.db`, `herder-daemon`'s
+  `hub::store`), the tables `schedules` and `schedule_runs`, not in a host's `herder-store`.
+- Run work from hub and the permission cap are the host's own config (`daemon.toml`, built
+  in P36.2). The hub keeps neither: the host reports both in its facts (`run_hub_work`,
+  `max_permission` on `HostFacts`), with its owners' person ids, every time it connects.
+- Pause and resume are one command, `pause_schedule` with `paused`. `edit_schedule`
+  replaces the whole job spec, as `put_bot` does.
+- The work messages are `offer_run`, `accept_run`/`decline_run`, `run_lease` (answering
+  accept and `renew_run_lease`), `run_withdrawn`, `run_update` (started, done, failed) and
+  `release_run` (no account, stopping) with the checkpoint branch. A takeover is an
+  `offer_run` carrying that `checkpoint`.
+- `Need` (`macos`, `linux`, `xcode`) is shared with `spawn`'s `needs` (P36.4).
+
 ## Contract changes
 
 | Contract | Change |

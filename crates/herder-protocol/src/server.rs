@@ -110,6 +110,12 @@ pub enum ServerMessage {
     /// What a hub holds and how each host's replication stands; sent by a hub only, after
     /// hello and whenever it changes, at most once every two seconds.
     HubStatus(HubStatus),
+    /// Every job on a hub, with its next fire and latest run; sent by a hub only, after hello
+    /// and whenever a job or its latest run changes.
+    Schedules {
+        /// Every job, ordered by name, then id.
+        schedules: Vec<crate::ScheduleSummary>,
+    },
     /// Every project with a clone on this daemon's host; sent after hello and whenever any of
     /// it changes. Clients merge the lists of all their daemons by `project_id`.
     Projects {
@@ -915,6 +921,24 @@ pub enum CommandResult {
         /// The fetches, newest first; fewer than [`crate::MAX_SECRET_AUDIT_ENTRIES`] when no
         /// older ones are left.
         entries: Vec<SecretAccess>,
+    },
+    /// A hub's jobs, answering `list_schedules`.
+    Schedules {
+        /// Every job, ordered by name, then id.
+        schedules: Vec<crate::ScheduleSummary>,
+    },
+    /// A job and its run history, answering `add_schedule`, `get_schedule`, `edit_schedule`
+    /// and `pause_schedule`.
+    Schedule {
+        /// The job.
+        schedule: Box<crate::ScheduleSummary>,
+        /// Its runs, newest first.
+        runs: Vec<crate::ScheduleRun>,
+    },
+    /// The run `run_schedule` fired.
+    ScheduleRun {
+        /// The run.
+        run: crate::ScheduleRun,
     },
     /// What a hub offers devices away from home, answering `get_remote_access` and
     /// `set_remote_access`.

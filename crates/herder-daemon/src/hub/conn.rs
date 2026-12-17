@@ -700,7 +700,7 @@ async fn receive(
                 continue;
             }
             // Children on other machines are not carried yet (P36.5): skipped like a message
-            // newer than this build.
+            // newer than this build. Nor are scheduled runs (P36.2): the hub offers none yet.
             Ok(
                 HostMessage::SpawnChild(_)
                 | HostMessage::ChildSpawnResult(_)
@@ -708,6 +708,12 @@ async fn receive(
                 | HostMessage::ChildCommandResult(_)
                 | HostMessage::ChildUpdate(_)
                 | HostMessage::ChildUpdateAck(_)
+                | HostMessage::HostFacts(_)
+                | HostMessage::AcceptRun { .. }
+                | HostMessage::DeclineRun { .. }
+                | HostMessage::RenewRunLease { .. }
+                | HostMessage::RunUpdate { .. }
+                | HostMessage::ReleaseRun { .. }
                 | HostMessage::Unknown,
             ) => continue,
             Err(err) => return fail(ws, bad(&err)).await,

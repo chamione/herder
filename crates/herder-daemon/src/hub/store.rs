@@ -37,6 +37,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
+mod schedules;
 mod secrets;
 mod usage;
 
@@ -170,6 +171,42 @@ ALTER TABLE secret_audit_new RENAME TO secret_audit;
     // every byte of the image; this index has it without.
     "
 CREATE INDEX attachments_size ON attachments (host_id, size);
+",
+    // Scheduled jobs, each firing on a cron expression or once at a time, and their runs.
+    "
+CREATE TABLE schedules (
+    schedule_id   TEXT    NOT NULL PRIMARY KEY,
+    name          TEXT    NOT NULL,
+    prompt        TEXT    NOT NULL,
+    cron          TEXT,
+    at            TEXT,
+    timezone      TEXT    NOT NULL,
+    project_id    TEXT    NOT NULL,
+    provider      TEXT,
+    model         TEXT,
+    needs         TEXT    NOT NULL,
+    deadline_secs INTEGER NOT NULL,
+    paused        INTEGER NOT NULL,
+    created_by    TEXT    NOT NULL,
+    created_at    TEXT    NOT NULL,
+    CHECK ((cron IS NULL) <> (at IS NULL))
+) STRICT;
+
+CREATE TABLE schedule_runs (
+    run_id      TEXT NOT NULL PRIMARY KEY,
+    schedule_id TEXT NOT NULL,
+    fired_at    TEXT NOT NULL,
+    state       TEXT NOT NULL
+        CHECK (state IN ('pending', 'running', 'done', 'failed', 'skipped', 'missed')),
+    host_id     TEXT,
+    session_id  TEXT,
+    lease_until TEXT,
+    ended_at    TEXT,
+    message     TEXT
+) STRICT;
+CREATE INDEX schedule_runs_schedule ON schedule_runs (schedule_id);
+CREATE INDEX schedule_runs_active ON schedule_runs (state)
+    WHERE state IN ('pending', 'running');
 ",
 ];
 

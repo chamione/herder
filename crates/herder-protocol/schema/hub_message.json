@@ -225,6 +225,62 @@
       ]
     },
     {
+      "description": "Offer a run of a scheduled job. Sent only to a host its owner owns whose latest\n[`HostMessage::HostFacts`] has `run_hub_work` on and meets the run's needs. The host\nanswers [`HostMessage::AcceptRun`] or [`HostMessage::DeclineRun`]; an offer it does\nnot answer in a few seconds goes to another host.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "offer_run"
+        }
+      },
+      "$ref": "#/$defs/RunOffer",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "The run is the host's until `until`, answering [`HostMessage::AcceptRun`] and\n[`HostMessage::RenewRunLease`]. A host that lets the lease run out loses the run to\nanother host.",
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "description": "The run.",
+          "$ref": "#/$defs/RunId"
+        },
+        "type": {
+          "type": "string",
+          "const": "run_lease"
+        },
+        "until": {
+          "description": "When the lease runs out.",
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "type",
+        "run_id",
+        "until"
+      ]
+    },
+    {
+      "description": "The run is not the host's: it went to another host, ended, or its job was deleted.\nThe host stops any session it started for it.",
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "description": "The run.",
+          "$ref": "#/$defs/RunId"
+        },
+        "type": {
+          "type": "string",
+          "const": "run_withdrawn"
+        }
+      },
+      "required": [
+        "type",
+        "run_id"
+      ]
+    },
+    {
       "description": "Run a person's artifact edit request in a fresh editing session on this host. Sent\nonly to a host whose [`HostMessage::ArtifactEditors`] names the person, and again on\neach reconnect until the host reports it finished or failed. The host answers with\n[`HostMessage::ArtifactEditStatus`]: for an edit id it already took, its current\nstatus rather than a second session; for a started edit it no longer knows, `failed`.",
       "type": "object",
       "properties": {
@@ -1635,6 +1691,77 @@
           "const": "internal"
         }
       ]
+    },
+    "RunId": {
+      "description": "Identifies one run of a scheduled job on its hub; a ULID string, opaque to receivers.",
+      "type": "string"
+    },
+    "RunOffer": {
+      "description": "A run the hub offers a host with [`crate::HubMessage::OfferRun`].",
+      "type": "object",
+      "properties": {
+        "checkpoint": {
+          "description": "The branch on `origin` holding the run's last pushed checkpoint, for a run another\nhost started: the new session continues from it. Absent for a fresh run, which starts\nfrom the project's default branch.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "The model to use; absent uses the provider's default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The job's name, for the session's title.",
+          "type": "string"
+        },
+        "permission": {
+          "description": "The permission mode to run in, capped by the host's `max_permission`.",
+          "$ref": "#/$defs/PermissionMode"
+        },
+        "project_id": {
+          "description": "The project to work on.",
+          "$ref": "#/$defs/ProjectId"
+        },
+        "prompt": {
+          "description": "The prompt the run's session starts with.",
+          "type": "string"
+        },
+        "provider": {
+          "description": "The provider to use; absent uses the project's.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Provider"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run_id": {
+          "description": "The run.",
+          "$ref": "#/$defs/RunId"
+        },
+        "schedule_id": {
+          "description": "Its job.",
+          "$ref": "#/$defs/ScheduleId"
+        }
+      },
+      "required": [
+        "run_id",
+        "schedule_id",
+        "name",
+        "prompt",
+        "project_id",
+        "permission"
+      ]
+    },
+    "ScheduleId": {
+      "description": "Identifies a scheduled job on its hub; a ULID string, opaque to receivers.",
+      "type": "string"
     },
     "SecretError": {
       "description": "Why secrets could not be handed out; nothing was.",

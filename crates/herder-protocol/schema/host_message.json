@@ -305,9 +305,162 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "What the host is and has, for the hub to place work by; sent after the hub's hello\nand whenever any of it changes. Replaces what the hub had.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "host_facts"
+        }
+      },
+      "$ref": "#/$defs/HostFacts",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "Take a run the hub offered with [`HubMessage::OfferRun`]. The hub answers\n[`HubMessage::RunLease`] when the run is the host's, and the host then starts its\nsession; or [`HubMessage::RunWithdrawn`] when another host has it or it ended.",
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "description": "The run.",
+          "$ref": "#/$defs/RunId"
+        },
+        "type": {
+          "type": "string",
+          "const": "accept_run"
+        }
+      },
+      "required": [
+        "type",
+        "run_id"
+      ]
+    },
+    {
+      "description": "Turn down a run the hub offered; the hub offers it to another host.",
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "description": "The run.",
+          "$ref": "#/$defs/RunId"
+        },
+        "type": {
+          "type": "string",
+          "const": "decline_run"
+        }
+      },
+      "required": [
+        "type",
+        "run_id"
+      ]
+    },
+    {
+      "description": "Keep the lease on a run the host holds; answered as [`HostMessage::AcceptRun`] is.",
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "description": "The run.",
+          "$ref": "#/$defs/RunId"
+        },
+        "type": {
+          "type": "string",
+          "const": "renew_run_lease"
+        }
+      },
+      "required": [
+        "type",
+        "run_id"
+      ]
+    },
+    {
+      "description": "A run the host holds started its session, or ended. A run that ended needs no lease.",
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "description": "The run.",
+          "$ref": "#/$defs/RunId"
+        },
+        "type": {
+          "type": "string",
+          "const": "run_update"
+        },
+        "update": {
+          "description": "What happened.",
+          "$ref": "#/$defs/RunUpdate"
+        }
+      },
+      "required": [
+        "type",
+        "run_id",
+        "update"
+      ]
+    },
+    {
+      "description": "Give back a run the host holds, for the hub to offer another host.",
+      "type": "object",
+      "properties": {
+        "checkpoint": {
+          "description": "The branch on `origin` the host pushed the run's work to, for the next host to\ncontinue from; absent when it pushed none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why.",
+          "$ref": "#/$defs/ReleaseReason"
+        },
+        "run_id": {
+          "description": "The run.",
+          "$ref": "#/$defs/RunId"
+        },
+        "type": {
+          "type": "string",
+          "const": "release_run"
+        }
+      },
+      "required": [
+        "type",
+        "run_id",
+        "reason"
+      ]
     }
   ],
   "$defs": {
+    "AccountHeadroom": {
+      "description": "An account of a host and how much of its limits it has left.",
+      "type": "object",
+      "properties": {
+        "account_id": {
+          "description": "The account.",
+          "$ref": "#/$defs/AccountId"
+        },
+        "headroom": {
+          "description": "Percent of its tightest usage window left, 0 to 100; 0 while it is limited, absent\nwhen the host does not know.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "provider": {
+          "description": "Its provider.",
+          "$ref": "#/$defs/Provider"
+        }
+      },
+      "required": [
+        "account_id",
+        "provider"
+      ]
+    },
+    "AccountId": {
+      "description": "Identifies a provider account on a host; the name its owner gave it, opaque to receivers.",
+      "type": "string"
+    },
     "Answer": {
       "description": "An answer to a question.",
       "oneOf": [
@@ -1326,6 +1479,73 @@
         "after_seq"
       ]
     },
+    "HostFacts": {
+      "description": "What a host is and has, as it reports it to its hub with\n[`crate::HostMessage::HostFacts`]: after the hub's hello, and again whenever any of it\nchanges. Replaces what it reported before.",
+      "type": "object",
+      "properties": {
+        "accounts": {
+          "description": "The host's accounts, each with its headroom.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AccountHeadroom"
+          }
+        },
+        "arch": {
+          "description": "The CPU architecture, as `std::env::consts::ARCH` names it, such as `aarch64`.",
+          "type": "string"
+        },
+        "max_permission": {
+          "description": "The highest permission mode the host runs hub work in; a run asking for more runs in\nthis one.",
+          "$ref": "#/$defs/PermissionMode"
+        },
+        "os": {
+          "description": "The OS, as Rust's `std::env::consts::OS` names it, such as `macos` or `linux`.",
+          "type": "string"
+        },
+        "owners": {
+          "description": "The host's owners, by person id: the hub sends work only to a host its own owner\nowns.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PersonId"
+          }
+        },
+        "projects": {
+          "description": "The projects the host has a clone of.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectId"
+          }
+        },
+        "providers": {
+          "description": "The providers whose CLI runs on the host.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Provider"
+          }
+        },
+        "run_hub_work": {
+          "description": "Whether the host takes work from the hub: Run work from hub, on unless its owner\nturned it off. The hub offers no run to a host with it off.",
+          "type": "boolean"
+        },
+        "running_sessions": {
+          "description": "The host's sessions running a turn now.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "xcode": {
+          "description": "Whether Xcode is installed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "os",
+        "arch",
+        "run_hub_work",
+        "max_permission"
+      ]
+    },
     "HostHello": {
       "description": "Opening message of a host connection.",
       "type": "object",
@@ -1695,6 +1915,21 @@
         "type"
       ]
     },
+    "ReleaseReason": {
+      "description": "Why a host gives a run back with [`crate::HostMessage::ReleaseRun`].",
+      "oneOf": [
+        {
+          "description": "Every account of the run's provider on the host hit a limit.",
+          "type": "string",
+          "const": "no_account"
+        },
+        {
+          "description": "The host is shutting down or its owner turned Run work from hub off.",
+          "type": "string",
+          "const": "stopping"
+        }
+      ]
+    },
     "ReviewStatus": {
       "description": "Review verdict on a pull request.",
       "oneOf": [
@@ -1717,6 +1952,64 @@
           "description": "A reviewer requested changes.",
           "type": "string",
           "const": "changes_requested"
+        }
+      ]
+    },
+    "RunId": {
+      "description": "Identifies one run of a scheduled job on its hub; a ULID string, opaque to receivers.",
+      "type": "string"
+    },
+    "RunUpdate": {
+      "description": "How a run a host took ended, or that it started, as [`crate::HostMessage::RunUpdate`]\nreports it.",
+      "oneOf": [
+        {
+          "description": "The host started the run's session.",
+          "type": "object",
+          "properties": {
+            "session_id": {
+              "description": "The session.",
+              "$ref": "#/$defs/SessionId"
+            },
+            "state": {
+              "type": "string",
+              "const": "started"
+            }
+          },
+          "required": [
+            "state",
+            "session_id"
+          ]
+        },
+        {
+          "description": "The session finished.",
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "done"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "description": "The session failed.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "description": "Why, for the job's owner.",
+              "type": "string"
+            },
+            "state": {
+              "type": "string",
+              "const": "failed"
+            }
+          },
+          "required": [
+            "state",
+            "message"
+          ]
         }
       ]
     },

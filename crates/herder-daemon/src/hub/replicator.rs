@@ -755,6 +755,10 @@ impl Link {
             | HubMessage::SignInChallenge { .. }
             | HubMessage::Hello(_)
             | HubMessage::EditArtifact(_)
+            // No hub offers scheduled work yet (P36.2).
+            | HubMessage::OfferRun(_)
+            | HubMessage::RunLease { .. }
+            | HubMessage::RunWithdrawn { .. }
             | HubMessage::Unknown => {}
             // Children on other machines are not run yet (P36.5); no hub sends these.
             HubMessage::SpawnChild(_)

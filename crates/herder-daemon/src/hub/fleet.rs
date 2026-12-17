@@ -600,6 +600,18 @@ impl Backend for Fleet {
             | CommandBody::ListSecretAudit { .. } => {
                 return secrets::command(&self.store, self.secrets_key.as_ref(), command).await;
             }
+            CommandBody::AddSchedule { .. }
+            | CommandBody::ListSchedules
+            | CommandBody::GetSchedule { .. }
+            | CommandBody::EditSchedule { .. }
+            | CommandBody::PauseSchedule { .. }
+            | CommandBody::RunSchedule { .. }
+            | CommandBody::DeleteSchedule { .. } => {
+                return Err(error(
+                    ErrorCode::Unsupported,
+                    "this hub runs no scheduled jobs yet; update it to a newer herder".into(),
+                ));
+            }
             CommandBody::ListProviderLogins
             | CommandBody::StartProviderLogin { .. }
             | CommandBody::CompleteProviderLogin { .. }
@@ -714,6 +726,13 @@ fn target(command: &CommandBody) -> Option<&SessionId> {
         | CommandBody::RevokeSecretSet { .. }
         | CommandBody::ListSecrets
         | CommandBody::ListSecretAudit { .. }
+        | CommandBody::AddSchedule { .. }
+        | CommandBody::ListSchedules
+        | CommandBody::GetSchedule { .. }
+        | CommandBody::EditSchedule { .. }
+        | CommandBody::PauseSchedule { .. }
+        | CommandBody::RunSchedule { .. }
+        | CommandBody::DeleteSchedule { .. }
         | CommandBody::ListProviderLogins
         | CommandBody::StartProviderLogin { .. }
         | CommandBody::CompleteProviderLogin { .. }

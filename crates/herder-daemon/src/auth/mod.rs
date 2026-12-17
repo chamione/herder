@@ -1854,6 +1854,20 @@ pub fn authorize(role: Role, command: &CommandBody) -> Result<(), ErrorInfo> {
             "managing secrets is for the hub's owners only; ask one of them to do it",
         ));
     }
+    // Members see the hub's jobs; only owners change them.
+    let schedules = matches!(
+        command,
+        CommandBody::AddSchedule { .. }
+            | CommandBody::EditSchedule { .. }
+            | CommandBody::PauseSchedule { .. }
+            | CommandBody::RunSchedule { .. }
+            | CommandBody::DeleteSchedule { .. }
+    );
+    if schedules && role != Role::Owner {
+        return Err(forbidden(
+            "changing the hub's scheduled jobs is for its owners only",
+        ));
+    }
     let web_artifacts = matches!(
         command,
         CommandBody::GetWebArtifacts
@@ -2655,6 +2669,52 @@ mod tests {
         for command in &commands {
             assert_eq!(
                 authorize(alice.role, command).unwrap_err().code,
+                ErrorCode::Forbidden
+            );
+        }
+    }
+
+    #[test]
+    fn members_see_scheduled_jobs_and_only_owners_change_them() {
+        use herder_protocol::{ProjectId, ScheduleId, ScheduleSpec, ScheduleTime};
+        let id = || ScheduleId::new("01J9NIGHTLY");
+        let spec = || ScheduleSpec {
+            name: "Nightly fixes".into(),
+            prompt: "Fix things.".into(),
+            when: ScheduleTime::Cron("0 3 * * *".into()),
+            timezone: "Europe/Vilnius".into(),
+            project_id: ProjectId::new("github.com/herder-sh/herder"),
+            provider: None,
+            model: None,
+            needs: Vec::new(),
+            deadline_secs: herder_protocol::DEFAULT_SCHEDULE_DEADLINE_SECS,
+        };
+        let changes = [
+            CommandBody::AddSchedule { spec: spec() },
+            CommandBody::EditSchedule {
+                schedule_id: id(),
+                spec: spec(),
+            },
+            CommandBody::PauseSchedule {
+                schedule_id: id(),
+                paused: true,
+            },
+            CommandBody::RunSchedule { schedule_id: id() },
+            CommandBody::DeleteSchedule { schedule_id: id() },
+        ];
+        let reads = [
+            CommandBody::ListSchedules,
+            CommandBody::GetSchedule { schedule_id: id() },
+        ];
+        for command in changes.iter().chain(&reads) {
+            assert!(authorize(Role::Owner, command).is_ok());
+        }
+        for command in &reads {
+            assert!(authorize(Role::Member, command).is_ok());
+        }
+        for command in &changes {
+            assert_eq!(
+                authorize(Role::Member, command).unwrap_err().code,
                 ErrorCode::Forbidden
             );
         }

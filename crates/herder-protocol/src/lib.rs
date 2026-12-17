@@ -28,6 +28,7 @@ pub mod remote;
 pub mod remote_child;
 pub mod replication;
 mod resources;
+mod schedules;
 mod secrets;
 mod server;
 mod settings;
@@ -55,7 +56,7 @@ pub use event::{
 pub use ids::{
     AccountId, ApprovalId, ArtifactEditId, ArtifactId, ArtifactVersionId, AttachmentId, BotId,
     BrowserSessionId, CommandId, DeviceId, FactId, HostId, ItemId, PersonId, PromptId, QuestionId,
-    SessionId, TerminalId, TurnId, UserId,
+    RunId, ScheduleId, SessionId, TerminalId, TurnId, UserId,
 };
 pub use people::{
     AssertionResponse, CODE_ALPHABET, DeviceCard, HostChallenge, LeftoverDecision,
@@ -85,6 +86,10 @@ pub use replication::{
     ReplicationError, ReplicationErrorCode, SecretFetch, SessionSummary,
 };
 pub use resources::{Constraint, Container, ContainerState, HostResources, Pressure, SessionUsage};
+pub use schedules::{
+    AccountHeadroom, DEFAULT_SCHEDULE_DEADLINE_SECS, HostFacts, ReleaseReason, RunOffer, RunState,
+    RunUpdate, Schedule, ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime,
+};
 pub use secrets::{
     FetchedSecret, HostSecretsState, MAX_SECRET_AUDIT_ENTRIES, MAX_SECRET_DESCRIPTION_CHARS,
     MAX_SECRET_NAME_BYTES, MAX_SECRET_VALUE_BYTES, SecretAccess, SecretError, SecretErrorCode,

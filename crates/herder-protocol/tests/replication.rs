@@ -156,6 +156,10 @@ impl Host {
             | HubMessage::ChildCommandResult(_)
             | HubMessage::ChildUpdate(_)
             | HubMessage::ChildUpdateAck(_)
+            // Scheduled work never touches the journals either.
+            | HubMessage::OfferRun(_)
+            | HubMessage::RunLease { .. }
+            | HubMessage::RunWithdrawn { .. }
             | HubMessage::Unknown => Vec::new(),
         }
     }
@@ -287,6 +291,12 @@ impl Hub {
             | HostMessage::ChildCommandResult(_)
             | HostMessage::ChildUpdate(_)
             | HostMessage::ChildUpdateAck(_)
+            | HostMessage::HostFacts(_)
+            | HostMessage::AcceptRun { .. }
+            | HostMessage::DeclineRun { .. }
+            | HostMessage::RenewRunLease { .. }
+            | HostMessage::RunUpdate { .. }
+            | HostMessage::ReleaseRun { .. }
             | HostMessage::Unknown => Vec::new(),
         }
     }

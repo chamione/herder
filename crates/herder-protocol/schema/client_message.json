@@ -3006,6 +3006,137 @@
           ]
         },
         {
+          "description": "On a hub, schedule a job; owners only. Answered with `schedule`. Refused with\n`bad_request` for a cron expression that is not 5 fields, an unknown timezone or an\nempty name or prompt, and `unsupported` on a daemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "spec": {
+              "description": "The job.",
+              "$ref": "#/$defs/ScheduleSpec"
+            },
+            "type": {
+              "type": "string",
+              "const": "add_schedule"
+            }
+          },
+          "required": [
+            "type",
+            "spec"
+          ]
+        },
+        {
+          "description": "On a hub, list every job with its next fire and latest run; owners and members.\nAnswered with `schedules`. It changes nothing, so a resend is answered afresh. Refused\nwith `unsupported` on a daemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "list_schedules"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "On a hub, a job with its run history, newest first; owners and members. Answered with\n`schedule`. It changes nothing, so a resend is answered afresh. Refused with\n`not_found` for an unknown job, and `unsupported` on a daemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "schedule_id": {
+              "description": "The job.",
+              "$ref": "#/$defs/ScheduleId"
+            },
+            "type": {
+              "type": "string",
+              "const": "get_schedule"
+            }
+          },
+          "required": [
+            "type",
+            "schedule_id"
+          ]
+        },
+        {
+          "description": "On a hub, replace what a job runs and when; owners only. Runs already fired keep what\nthey had. Answered with `schedule`. Refused as `add_schedule` is, and with `not_found`\nfor an unknown job.",
+          "type": "object",
+          "properties": {
+            "schedule_id": {
+              "description": "The job.",
+              "$ref": "#/$defs/ScheduleId"
+            },
+            "spec": {
+              "description": "Every field of it, as `add_schedule` takes them.",
+              "$ref": "#/$defs/ScheduleSpec"
+            },
+            "type": {
+              "type": "string",
+              "const": "edit_schedule"
+            }
+          },
+          "required": [
+            "type",
+            "schedule_id",
+            "spec"
+          ]
+        },
+        {
+          "description": "On a hub, stop a job firing until it is resumed, or with `paused` false, resume it;\nowners only. Fires a paused job would have had are not caught up. Answered with\n`schedule`. Refused with `not_found` for an unknown job, and `unsupported` on a daemon\nthat is not a hub.",
+          "type": "object",
+          "properties": {
+            "paused": {
+              "description": "Whether it is paused.",
+              "type": "boolean"
+            },
+            "schedule_id": {
+              "description": "The job.",
+              "$ref": "#/$defs/ScheduleId"
+            },
+            "type": {
+              "type": "string",
+              "const": "pause_schedule"
+            }
+          },
+          "required": [
+            "type",
+            "schedule_id",
+            "paused"
+          ]
+        },
+        {
+          "description": "On a hub, fire a job now, paused or not; owners only. Answered with `schedule_run`,\nthe new run, which is recorded `skipped` while the job's previous run is active.\nRefused with `not_found` for an unknown job, and `unsupported` on a daemon that is not\na hub.",
+          "type": "object",
+          "properties": {
+            "schedule_id": {
+              "description": "The job.",
+              "$ref": "#/$defs/ScheduleId"
+            },
+            "type": {
+              "type": "string",
+              "const": "run_schedule"
+            }
+          },
+          "required": [
+            "type",
+            "schedule_id"
+          ]
+        },
+        {
+          "description": "On a hub, delete a job and its run history; owners only. Its running run's session\ncarries on as any other. Answered with `applied`. Refused with `not_found` for an\nunknown job, and `unsupported` on a daemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "schedule_id": {
+              "description": "The job.",
+              "$ref": "#/$defs/ScheduleId"
+            },
+            "type": {
+              "type": "string",
+              "const": "delete_schedule"
+            }
+          },
+          "required": [
+            "type",
+            "schedule_id"
+          ]
+        },
+        {
           "description": "On a hub, list the provider logins its CLIProxyAPI holds, without their tokens;\nowners only. Answered with `provider_logins`. It changes nothing, so a resend is\nanswered afresh. Refused with `unsupported` on a daemon that is not a hub, or a hub\nthat runs no CLIProxyAPI.",
           "type": "object",
           "properties": {
@@ -5346,6 +5477,26 @@
         }
       ]
     },
+    "Need": {
+      "description": "A fact about a machine that work can require. The project and the provider are always\nrequired besides.",
+      "oneOf": [
+        {
+          "description": "The machine runs macOS.",
+          "type": "string",
+          "const": "macos"
+        },
+        {
+          "description": "The machine runs Linux.",
+          "type": "string",
+          "const": "linux"
+        },
+        {
+          "description": "The machine has Xcode installed.",
+          "type": "string",
+          "const": "xcode"
+        }
+      ]
+    },
     "NewPerson": {
       "description": "A person introduced to a daemon by a sign-in.",
       "type": "object",
@@ -5969,6 +6120,107 @@
           "description": "A user.",
           "type": "string",
           "const": "user"
+        }
+      ]
+    },
+    "ScheduleId": {
+      "description": "Identifies a scheduled job on its hub; a ULID string, opaque to receivers.",
+      "type": "string"
+    },
+    "ScheduleSpec": {
+      "description": "What an owner gives to schedule a job, or every field of one.",
+      "type": "object",
+      "properties": {
+        "deadline_secs": {
+          "description": "Seconds a run waits for a host before it is recorded as missed;\n[`DEFAULT_SCHEDULE_DEADLINE_SECS`] when absent.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 43200,
+          "minimum": 0
+        },
+        "model": {
+          "description": "The model each run uses; absent uses the provider's default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The job's name, on one line.",
+          "type": "string"
+        },
+        "needs": {
+          "description": "What the host that runs it must have, beyond the project and provider.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Need"
+          }
+        },
+        "project_id": {
+          "description": "The project each run works on, in a fresh worktree from its default branch.",
+          "$ref": "#/$defs/ProjectId"
+        },
+        "prompt": {
+          "description": "The prompt each run's session starts with.",
+          "type": "string"
+        },
+        "provider": {
+          "description": "The provider each run uses; absent uses the project's.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Provider"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timezone": {
+          "description": "IANA timezone the cron expression is read in, such as `Europe/Vilnius`; clients give\nthe creator's own.",
+          "type": "string"
+        },
+        "when": {
+          "description": "When it fires.",
+          "$ref": "#/$defs/ScheduleTime"
+        }
+      },
+      "required": [
+        "name",
+        "prompt",
+        "when",
+        "timezone",
+        "project_id"
+      ]
+    },
+    "ScheduleTime": {
+      "description": "When a job fires.",
+      "oneOf": [
+        {
+          "description": "On a standard 5-field cron expression (minute, hour, day of month, month, day of\nweek), read in the job's timezone, such as `0 3 * * *`.",
+          "type": "object",
+          "properties": {
+            "cron": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "cron"
+          ]
+        },
+        {
+          "description": "Once, at this time.",
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "at"
+          ]
         }
       ]
     },

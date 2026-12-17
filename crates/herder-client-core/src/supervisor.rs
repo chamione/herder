@@ -1711,8 +1711,9 @@ impl Supervisor {
                 return warn!(%machine, "the daemon reported an error: {}", error.message);
             }
             // Hellos, answers, syncs and terminal messages are handled by the connection, and
-            // the live values were taken in above.
-            ServerMessage::HostResources(_)
+            // the live values were taken in above. Scheduled jobs are not shown yet.
+            ServerMessage::Schedules { .. }
+            | ServerMessage::HostResources(_)
             | ServerMessage::DaemonUpdate { .. }
             | ServerMessage::HubStatus(_)
             | ServerMessage::ApprovalRequest(_)

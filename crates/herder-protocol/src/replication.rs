@@ -42,11 +42,11 @@
 //!
 //! The hub never writes to a host's sessions: [`HubMessage`] carries no events and no
 //! commands, only acknowledgements, errors, answers to the host's secret requests, requests
-//! to open a relay stream, whose bytes the hub cannot read, artifact edit requests, each
-//! of which the host runs in a new session of its own, if it takes it at all, and the task
-//! traffic of children on other machines (see [`crate::remote_child`]), which the hub only
-//! forwards between its owner's hosts. Only durable journal events and the images they name
-//! are replicated; deltas, snapshots, terminals and resource usage never are.
+//! to open a relay stream, whose bytes the hub cannot read, artifact edit requests and
+//! scheduled runs, each of which the host runs in a new session of its own, if it takes it at
+//! all, and the task traffic of children on other machines (see [`crate::remote_child`]),
+//! which the hub only forwards between its owner's hosts. Only durable journal events and the
+//! images they name are replicated; deltas, snapshots, terminals and resource usage never are.
 //!
 //! Events travel as stored ([`JournalRecord`]), with the body as raw JSON, so the hub keeps
 //! event types newer than its own build intact instead of decoding them to
@@ -69,6 +69,12 @@
 //! with [`HostMessage::ArtifactEditors`]; the hub sends it each such person's request as
 //! [`HubMessage::EditArtifact`], the host runs it in a fresh session and reports with
 //! [`HostMessage::ArtifactEditStatus`], and that session's publication names the edit.
+//!
+//! It carries scheduled work too (`docs/specs/scheduled-jobs.md`): this is the one place the
+//! hub drives a host, and only a host its own owner owns that has Run work from hub on. The
+//! host reports its facts with [`HostMessage::HostFacts`]; the hub offers it runs of
+//! scheduled jobs with [`HubMessage::OfferRun`], and the host takes each in a new session of
+//! its own and holds a lease on it while it runs (see [`crate::RunOffer`]).
 //!
 //! Evolution follows the same rules as the client protocol, under its own
 //! [`REPLICATION_VERSION`]; peers with different versions disconnect after the hellos.
@@ -182,6 +188,45 @@ pub enum HostMessage {
     /// This host took every [`HubMessage::ChildUpdate`] of the child up to and including
     /// `after_seq`. Cumulative.
     ChildUpdateAck(Cursor),
+    // Scheduled jobs (#1162); see `crate::schedules`.
+    /// What the host is and has, for the hub to place work by; sent after the hub's hello
+    /// and whenever any of it changes. Replaces what the hub had.
+    HostFacts(crate::HostFacts),
+    /// Take a run the hub offered with [`HubMessage::OfferRun`]. The hub answers
+    /// [`HubMessage::RunLease`] when the run is the host's, and the host then starts its
+    /// session; or [`HubMessage::RunWithdrawn`] when another host has it or it ended.
+    AcceptRun {
+        /// The run.
+        run_id: crate::RunId,
+    },
+    /// Turn down a run the hub offered; the hub offers it to another host.
+    DeclineRun {
+        /// The run.
+        run_id: crate::RunId,
+    },
+    /// Keep the lease on a run the host holds; answered as [`HostMessage::AcceptRun`] is.
+    RenewRunLease {
+        /// The run.
+        run_id: crate::RunId,
+    },
+    /// A run the host holds started its session, or ended. A run that ended needs no lease.
+    RunUpdate {
+        /// The run.
+        run_id: crate::RunId,
+        /// What happened.
+        update: crate::RunUpdate,
+    },
+    /// Give back a run the host holds, for the hub to offer another host.
+    ReleaseRun {
+        /// The run.
+        run_id: crate::RunId,
+        /// Why.
+        reason: crate::ReleaseReason,
+        /// The branch on `origin` the host pushed the run's work to, for the next host to
+        /// continue from; absent when it pushed none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checkpoint: Option<String>,
+    },
     /// A message type newer than this build; skip it.
     #[serde(other, skip_serializing)]
     #[schemars(skip)]
@@ -499,6 +544,27 @@ pub enum HubMessage {
     ProviderLogins {
         /// The logins.
         logins: Vec<crate::ProviderLogin>,
+    },
+    /// Offer a run of a scheduled job. Sent only to a host its owner owns whose latest
+    /// [`HostMessage::HostFacts`] has `run_hub_work` on and meets the run's needs. The host
+    /// answers [`HostMessage::AcceptRun`] or [`HostMessage::DeclineRun`]; an offer it does
+    /// not answer in a few seconds goes to another host.
+    OfferRun(crate::RunOffer),
+    /// The run is the host's until `until`, answering [`HostMessage::AcceptRun`] and
+    /// [`HostMessage::RenewRunLease`]. A host that lets the lease run out loses the run to
+    /// another host.
+    RunLease {
+        /// The run.
+        run_id: crate::RunId,
+        /// When the lease runs out.
+        #[schemars(with = "crate::TimestampSchema")]
+        until: Timestamp,
+    },
+    /// The run is not the host's: it went to another host, ended, or its job was deleted.
+    /// The host stops any session it started for it.
+    RunWithdrawn {
+        /// The run.
+        run_id: crate::RunId,
     },
     /// Run a person's artifact edit request in a fresh editing session on this host. Sent
     /// only to a host whose [`HostMessage::ArtifactEditors`] names the person, and again on

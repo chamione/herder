@@ -67,6 +67,10 @@ id! {
     ArtifactVersionId,
     /// Identifies a person's request to edit a web artifact, on its hub; a ULID string, opaque.
     ArtifactEditId,
+    /// Identifies a scheduled job on its hub; a ULID string, opaque to receivers.
+    ScheduleId,
+    /// Identifies one run of a scheduled job on its hub; a ULID string, opaque to receivers.
+    RunId,
     /// Identifies a prompt waiting in its session's queue; a ULID string, opaque.
     PromptId,
     /// Identifies a chat bot on a host; the name its owner gave it, opaque to receivers.
