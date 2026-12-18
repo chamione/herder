@@ -1266,11 +1266,13 @@ async fn a_hosts_images_stay_within_its_cap_and_the_hosts_list_shows_usage() {
     )
     .unwrap();
     hub.join(&client).await;
+    // The first session alone fills the cap. A coalesced host update can show
+    // those bytes before the second session arrives, even after the store caught up.
     let machine = machine_when(&client, |m| {
         m.hosts
             .first()
             .and_then(|host| host.usage.as_ref())
-            .is_some_and(|usage| usage.attachment_bytes == 3 * 14)
+            .is_some_and(|usage| usage.sessions == 2 && usage.attachment_bytes == 3 * 14)
     })
     .await;
     assert_eq!(
