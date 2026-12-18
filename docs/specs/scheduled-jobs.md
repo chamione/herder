@@ -270,10 +270,10 @@ Each layer lands on a product that already works end to end.
 8. **[P36.7](https://github.com/herder-sh/herder/issues/1168) Jobs in the apps.** The Jobs list and job page with run history on Mac, iPhone
    and Linux.
 9. **[P36.9](https://github.com/herder-sh/herder/issues/1189) [CONTRACT] Owners read and set a machine's hub work settings.**
-10. **P36.10 A machine's hub work settings in the apps.** Run work from hub and the
+10. **[P36.10](https://github.com/herder-sh/herder/issues/1191) A machine's hub work settings in the apps.** Run work from hub and the
     permission cap on a machine's page, on Mac, iPhone and Linux.
 
-Until P36.10 lands, a machine's switch and cap are set in its `daemon.toml`. Turn the switch
+A machine's switch and cap are set on its page in the apps, or in its `daemon.toml`. Turn the switch
 off there on the work laptop before P36.2 ships, because it defaults to on.
 
 ## Done when

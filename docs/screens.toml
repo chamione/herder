@@ -304,9 +304,11 @@ name = "New job and Edit job"
 apple = "JobSheet"
 linux = "linux/src/jobs.rs:editor"
 
-# A machine page's Run work from hub switch and highest permission for hub work (P36.7) wait
-# for a client command that reads and sets them: P36.2 keeps both in the host's daemon.toml
-# and reports them only to the hub (`HostFacts`). They get their entry with that command.
+[[screen]]
+id = "machine-hub-work"
+name = "A machine page's Hub work: Run work from hub and the highest permission for hub work"
+apple = "HubWorkSection"
+linux = "linux/src/machine_page.rs:hub_work"
 
 [[screen]]
 id = "machines-unsigned"

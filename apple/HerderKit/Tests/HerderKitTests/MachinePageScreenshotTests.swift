@@ -11,7 +11,8 @@ import Testing
 /// for one they are a member on, and one they own linked to no hub, and attaches each; with
 /// `HERDER_SCREENSHOT_DIR` set, also writes them there as `machine-owner.png`,
 /// `machine-member.png` and `machine-unlinked.png`, an owner's public addresses as
-/// `machine-public-addresses.png`, and the proxy headers sheet as `address-headers.png`.
+/// `machine-public-addresses.png`, its hub work as `machine-hub-work.png`, and the proxy
+/// headers sheet as `address-headers.png`.
 @MainActor struct MachinePageScreenshotTests {
     @Test func drawsTheOwnersPage() async throws {
         let fleet = try await sampleFleet()
@@ -55,6 +56,37 @@ import Testing
         Attachment.record(png, named: "machine-public-addresses.png")
         if let dir = ProcessInfo.processInfo.environment["HERDER_SCREENSHOT_DIR"] {
             try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("machine-public-addresses.png"))
+        }
+    }
+
+    @Test func drawsTheHubWork() async throws {
+        let fleet = try await sampleFleet()
+        let machine = try #require(fleet.machines.first { $0.hostId == "devbox" })
+        let host = FakeHubWorkHost()
+        host.settings = HubWorkSettings(run: true, maxPermission: .autoEdit)
+        let work = host.model()
+        await work.reload()
+        for scheme in [ColorScheme.dark, .light] {
+            let section = HubWorkSection(machine: machine, work: work)
+                .padding(24)
+                .frame(width: 720)
+                .background(Theme.canvas)
+                .environment(\.colorScheme, scheme)
+            let host = NSHostingView(rootView: section)
+            host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+            host.frame = NSRect(x: 0, y: 0, width: 720, height: 220)
+            let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            let name = scheme == .dark ? "machine-hub-work.png" : "machine-hub-work-light.png"
+            Attachment.record(png, named: name)
+            if let dir = ProcessInfo.processInfo.environment["HERDER_SCREENSHOT_DIR"] {
+                try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+            }
         }
     }
 

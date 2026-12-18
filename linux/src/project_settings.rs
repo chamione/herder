@@ -28,14 +28,14 @@ const BACKGROUNDS: [(&str, Option<&str>); 5] = [
     ("Black", Some("#000000")),
 ];
 
-const MODES: [PermissionMode; 4] = [
+pub(crate) const MODES: [PermissionMode; 4] = [
     PermissionMode::ReadOnly,
     PermissionMode::Ask,
     PermissionMode::AutoEdit,
     PermissionMode::FullAccess,
 ];
 
-fn mode_label(mode: PermissionMode) -> &'static str {
+pub(crate) fn mode_label(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::ReadOnly => "Read only",
         PermissionMode::Ask => "Ask",

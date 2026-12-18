@@ -1509,6 +1509,15 @@ fn page_answers(command: &CommandBody) -> Result<CommandResult, String> {
             volume: None,
             local_hub: false,
         },
+        CommandBody::GetHubWork => CommandResult::HubWork {
+            settings: herder_protocol::HubWorkSettings {
+                run: true,
+                max_permission: PermissionMode::FullAccess,
+            },
+        },
+        CommandBody::SetHubWork { settings } => CommandResult::HubWork {
+            settings: *settings,
+        },
         CommandBody::ListSecrets => CommandResult::Secrets {
             sets: vec![
                 herder_protocol::SecretSet {
@@ -1526,6 +1535,74 @@ fn page_answers(command: &CommandBody) -> Result<CommandResult, String> {
         },
         _ => CommandResult::Applied,
     })
+}
+
+#[gtk::test]
+fn a_machine_page_sets_run_work_from_hub_and_its_highest_permission() {
+    adw::init().expect("libadwaita initializes");
+    let window = MainWindow::new(None);
+    let sent: Rc<RefCell<Vec<(HostId, CommandBody)>>> = Rc::default();
+    let log = Rc::clone(&sent);
+    window.set_sender(Rc::new(move |host_id: HostId, command| {
+        log.borrow_mut().push((host_id, command.clone()));
+        Box::pin(async move { page_answers(&command) })
+    }));
+    window.set_ops(Rc::new(FakeOps(Rc::default(), Rc::default())));
+    window.show_machines(&page_fleet());
+    window.pick_for_test(crate::lists::Section::Hub);
+    window.root().present();
+    window.open_machine(&HostId::new("devbox"));
+    let row = |title: &str| {
+        let mut rows: Vec<adw::PreferencesRow> = Vec::new();
+        for row in window.hub_rows() {
+            crate::window::find_all_for_test(row.upcast_ref(), &mut rows);
+        }
+        rows.into_iter().find(|row| row.title() == title)
+    };
+    until("the hub work", || {
+        row("Run work from hub").is_some_and(|r| r.is::<adw::SwitchRow>())
+    });
+    assert!(has(&window.hub_texts(), "Hub work"));
+    assert!(sent.borrow().iter().any(|(host, command)| {
+        host == &HostId::new("devbox") && *command == CommandBody::GetHubWork
+    }));
+    let set = |sent: &[(HostId, CommandBody)]| {
+        sent.iter().rev().find_map(|(host, command)| match command {
+            CommandBody::SetHubWork { settings } if host == &HostId::new("devbox") => {
+                Some(*settings)
+            }
+            _ => None,
+        })
+    };
+
+    let switch: adw::SwitchRow = row("Run work from hub").unwrap().downcast().unwrap();
+    assert!(switch.is_active(), "on, as the machine has it");
+    switch.set_active(false);
+    until("the switch sent", || set(&sent.borrow()).is_some());
+    assert_eq!(
+        set(&sent.borrow()),
+        Some(herder_protocol::HubWorkSettings {
+            run: false,
+            max_permission: PermissionMode::FullAccess,
+        })
+    );
+
+    sent.borrow_mut().clear();
+    let cap: adw::ComboRow = row("Highest permission for hub work")
+        .unwrap()
+        .downcast()
+        .unwrap();
+    assert_eq!(cap.selected(), 3, "full access, as the machine has it");
+    cap.set_selected(2);
+    until("the cap sent", || set(&sent.borrow()).is_some());
+    assert_eq!(
+        set(&sent.borrow()),
+        Some(herder_protocol::HubWorkSettings {
+            run: false,
+            max_permission: PermissionMode::AutoEdit,
+        }),
+        "keeping the switch as it was set"
+    );
 }
 
 #[gtk::test]

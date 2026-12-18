@@ -88,7 +88,7 @@ struct MachineAttention: Equatable {
 }
 
 /// A machine's page: what needs fixing there first, then its accounts, provider CLIs, MCP
-/// servers, turn limit, backup, secrets, people, public addresses and connection, its identifiers, and forgetting it. Each section
+/// servers, turn limit, backup, hub work, secrets, people, public addresses and connection, its identifiers, and forgetting it. Each section
 /// is its own view below, listed once in `body`.
 // screen: machine-page
 struct MachinePage: View {
@@ -133,6 +133,7 @@ struct MachinePage: View {
                 }
                 if runsSessions && machine.role == .owner && machine.connection == .connected {
                     BackupSection(fleet: fleet, machine: machine, sheet: $sheet).detailSection("Backup")
+                    HubWorkSection(fleet: fleet, machine: machine).detailSection("Hub work")
                     SecretsSection(fleet: fleet, machine: machine).detailSection("Secrets")
                     MachineBotsSection(fleet: fleet, machine: machine).detailSection("Bots")
                 } else if runsSessions && machine.role == .member {

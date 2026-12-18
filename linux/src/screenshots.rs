@@ -1269,6 +1269,12 @@ fn machine_page_screenshots() {
                     volume: None,
                     local_hub: false,
                 },
+                CommandBody::GetHubWork => CommandResult::HubWork {
+                    settings: herder_protocol::HubWorkSettings {
+                        run: true,
+                        max_permission: herder_protocol::PermissionMode::AutoEdit,
+                    },
+                },
                 CommandBody::ListSecrets => CommandResult::Secrets {
                     sets: vec![herder_protocol::SecretSet {
                         name: "prod".to_owned(),
@@ -1296,6 +1302,17 @@ fn machine_page_screenshots() {
     window.open_machine(&devbox.host_id);
     settle(Duration::from_millis(1500));
     capture(&window.root(), &dir.join("machine.png"));
+    // Hub work: Run work from hub and the highest permission for it, scrolled into view.
+    let mut rows: Vec<adw::ComboRow> = Vec::new();
+    crate::window::find_all_for_test(window.root().upcast_ref(), &mut rows);
+    if let Some(row) = rows
+        .iter()
+        .find(|row| row.title() == "Highest permission for hub work")
+    {
+        row.grab_focus();
+        settle(Duration::from_millis(800));
+        capture(&window.root(), &dir.join("machine-hub-work.png"));
+    }
     // Forgetting the machine, and removing one of its accounts: each says what goes, from
     // where, and how to get it back.
     let press = |label: &str| {

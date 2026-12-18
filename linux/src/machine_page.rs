@@ -1,5 +1,5 @@
 //! A machine's page under its card, section by section as the Mac's: MCP servers, Capacity,
-//! Backup, Secrets, Public addresses, Connection and herder. Each section is drawn into its
+//! Backup, Hub work, Secrets, Public addresses, Connection and herder. Each section is drawn into its
 //! own slot and drawn again only when what it shows changed, so a field being typed in keeps
 //! its text while round trips come in.
 
@@ -11,8 +11,8 @@ use adw::prelude::*;
 use gtk::glib;
 use herder_client_core::{ConnectionQuality, ConnectionState, Machine};
 use herder_protocol::{
-    CommandBody, CommandResult, HostId, HostReplication, LinkedHub, MAX_TURNS_LIMIT, Role,
-    SecretSet, Timestamp, UpdateStage, UpdateWhen,
+    CommandBody, CommandResult, HostId, HostReplication, HubWorkSettings, LinkedHub,
+    MAX_TURNS_LIMIT, Role, SecretSet, Timestamp, UpdateStage, UpdateWhen,
 };
 
 use crate::design::{self, DestructiveAction, Kind, Scope, Tone};
@@ -74,6 +74,8 @@ struct State {
     all: Vec<Machine>,
     page: Option<Page>,
     backup: HashMap<HostId, Asked<BackupLink>>,
+    /// Whether each machine takes work from its hub, and the most that work may do.
+    hub_work: HashMap<HostId, Asked<HubWorkSettings>>,
     /// Each owned hub's secret sets, as last listed.
     sets: HashMap<HostId, Vec<SecretSet>>,
     public: HashMap<HostId, Asked<Vec<String>>>,
@@ -141,12 +143,16 @@ impl Slot {
 const MCP: usize = 0;
 const CAPACITY: usize = 1;
 const BACKUP: usize = 2;
-const SECRETS: usize = 3;
-const PUBLIC: usize = 4;
-const CONNECTION: usize = 5;
-const ADDRESSES: usize = 6;
-const HEALTH: usize = 7;
-const HERDER: usize = 8;
+const HUB_WORK: usize = 3;
+const SECRETS: usize = 4;
+const PUBLIC: usize = 5;
+const CONNECTION: usize = 6;
+const ADDRESSES: usize = 7;
+const HEALTH: usize = 8;
+const HERDER: usize = 9;
+
+/// What the Hub work section is about.
+const HUB_WORK_CAPTION: &str = "Scheduled jobs and agents’ work your hub sends to this machine.";
 
 impl Sections {
     pub fn set_sender(&self, sender: Sender) {
@@ -154,6 +160,7 @@ impl Sections {
         let mut state = self.state.borrow_mut();
         state.sender = Some(sender);
         state.backup.clear();
+        state.hub_work.clear();
         state.public.clear();
     }
 
@@ -245,6 +252,7 @@ impl Sections {
             if owner && connected && !is_hub(machine) {
                 self.mcp.reload(host_id);
                 self.ask_backup(host_id);
+                self.hub_work_command(host_id, CommandBody::GetHubWork);
             }
             if owner && connected {
                 self.ask_public(host_id);
@@ -355,6 +363,18 @@ impl Sections {
                     .upcast()
             })
         });
+
+        let hub_work = self.state.borrow().hub_work.get(&machine.host_id).cloned();
+        slots[HUB_WORK].draw(
+            format!(
+                "{runs_sessions}{owner}{connected}{hub_work:?}{:?}",
+                self.error(&machine.host_id, "hub_work")
+            ),
+            || {
+                (runs_sessions && owner && connected)
+                    .then(|| self.hub_work(&machine, hub_work.as_ref()).upcast())
+            },
+        );
 
         let sets = self.linked_hub(&machine, &all).and_then(|hub| {
             self.state.borrow().sets.get(&hub.host_id).map(|sets| {
@@ -1104,6 +1124,148 @@ impl Sections {
             }
         }
         self.error_row(&group, &machine.host_id, "secrets");
+        group
+    }
+
+    // MARK: Hub work
+
+    /// Sends `command`, `get_hub_work` or `set_hub_work`, to `host_id` and shows what it
+    /// answers. A change shows at once, and goes back to what the machine has if it fails.
+    fn hub_work_command(&self, host_id: &HostId, command: CommandBody) {
+        let Some(sender) = self.sender() else {
+            return;
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            match &command {
+                CommandBody::SetHubWork { settings } => {
+                    state
+                        .hub_work
+                        .insert(host_id.clone(), Asked::Answered(*settings));
+                }
+                _ => {
+                    state
+                        .hub_work
+                        .entry(host_id.clone())
+                        .or_insert(Asked::Asking);
+                }
+            }
+        }
+        let this = self.clone();
+        let host_id = host_id.clone();
+        glib::spawn_future_local(async move {
+            let changing = matches!(command, CommandBody::SetHubWork { .. });
+            let answer = match sender(host_id.clone(), command).await {
+                Ok(CommandResult::HubWork { settings }) => Ok(settings),
+                Ok(_) => Err("the machine did not say how it takes hub work".to_owned()),
+                Err(err) => Err(err),
+            };
+            match answer {
+                Ok(settings) => {
+                    this.state
+                        .borrow_mut()
+                        .hub_work
+                        .insert(host_id.clone(), Asked::Answered(settings));
+                    this.set_error(&host_id, "hub_work", None);
+                }
+                Err(err) if changing => {
+                    this.set_error(&host_id, "hub_work", Some(err));
+                    this.hub_work_command(&host_id, CommandBody::GetHubWork);
+                }
+                Err(err) => {
+                    let mut state = this.state.borrow_mut();
+                    if !matches!(state.hub_work.get(&host_id), Some(Asked::Answered(_))) {
+                        state.hub_work.insert(host_id.clone(), Asked::Failed(err));
+                    }
+                }
+            }
+            this.refresh();
+        });
+    }
+
+    /// A machine's Hub work: whether its hub sends it scheduled jobs and agents' work, and
+    /// the most that work may do there. Each is set on the machine when changed.
+    // screen: machine-hub-work
+    fn hub_work(
+        &self,
+        machine: &Machine,
+        asked: Option<&Asked<HubWorkSettings>>,
+    ) -> adw::PreferencesGroup {
+        let group = adw::PreferencesGroup::builder()
+            .title("Hub work")
+            .description(HUB_WORK_CAPTION)
+            .build();
+        match asked {
+            None | Some(Asked::Asking) => {
+                let row = adw::ActionRow::builder().title("Run work from hub").build();
+                row.add_suffix(&gtk::Spinner::builder().spinning(true).build());
+                group.add(&row);
+            }
+            Some(Asked::Failed(err)) => {
+                group.add(&design::callout(
+                    Tone::Danger,
+                    "Couldn’t read the hub work",
+                    err,
+                    &[],
+                ));
+            }
+            Some(Asked::Answered(settings)) => {
+                let settings = *settings;
+                let run = adw::SwitchRow::builder()
+                    .title("Run work from hub")
+                    .subtitle("Takes scheduled jobs and agents’ work from your hub")
+                    .active(settings.run)
+                    .build();
+                let this = self.clone();
+                let host_id = machine.host_id.clone();
+                run.connect_active_notify(move |row| {
+                    let settings = HubWorkSettings {
+                        run: row.is_active(),
+                        ..settings
+                    };
+                    this.hub_work_command(&host_id, CommandBody::SetHubWork { settings });
+                });
+                group.add(&run);
+
+                let modes = crate::project_settings::MODES;
+                let labels: Vec<&str> = modes
+                    .iter()
+                    .map(|m| crate::project_settings::mode_label(*m))
+                    .collect();
+                let permission = adw::ComboRow::builder()
+                    .title("Highest permission for hub work")
+                    .subtitle("Hub work never runs with more")
+                    .model(&gtk::StringList::new(&labels))
+                    .build();
+                let at = modes
+                    .iter()
+                    .position(|m| *m == settings.max_permission)
+                    .unwrap_or(modes.len() - 1);
+                permission.set_selected(u32::try_from(at).unwrap_or(0));
+                let this = self.clone();
+                let host_id = machine.host_id.clone();
+                permission.connect_selected_notify(move |row| {
+                    let Some(mode) = usize::try_from(row.selected())
+                        .ok()
+                        .and_then(|at| modes.get(at).copied())
+                    else {
+                        return;
+                    };
+                    let settings = HubWorkSettings {
+                        max_permission: mode,
+                        ..settings
+                    };
+                    this.hub_work_command(&host_id, CommandBody::SetHubWork { settings });
+                });
+                group.add(&permission);
+            }
+        }
+        if let Some(error) = self.error(&machine.host_id, "hub_work") {
+            let callout =
+                design::callout(Tone::Danger, "Couldn’t change the hub work", &error, &[]);
+            callout.set_margin_top(8);
+            group.add(&callout);
+        }
         group
     }
 
