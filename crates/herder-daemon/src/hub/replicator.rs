@@ -1,5 +1,4 @@
-//! The host side of replication: one background task streaming every session's journal to
-//! the hub.
+//! The host maintains control and journal backup on independent connections to the hub.
 //!
 //! It connects as a paired device, takes the hub's cursors from its hello, sends each
 //! session's summary and the events after its cursor, then follows the journal as it grows.
@@ -283,7 +282,6 @@ impl Replicator {
 
             let turn = async {
                 tokio::select! {
-
                     Some(ask) = asks.recv() => send(&mut ws, link.ask(ask)).await?,
                     Some(ask) = commands.recv() => send(&mut ws, link.schedule(ask)).await?,
                     Some(upload) = uploads.recv() => {
@@ -555,24 +553,18 @@ impl Replicator {
             if backup.bytes > 0 {
                 backup.fence(&mut ws).await?;
             }
-            if std::mem::take(&mut backup.more) {
-                tokio::task::yield_now().await;
-                continue;
-            }
-            // An idle keepalive needn't read and hash the entire journal index.
-            loop {
-                tokio::select! {
-                    () = self.changed.notified() => break,
-                    _ = retry.tick(), if !released => {
-                        released = self.release_recovered(refused).await;
-                        break;
-                    }
-                    () = tokio::time::sleep(KEEPALIVE) => backup.fence(&mut ws).await?,
-                    frame = ws.next() => match frame.context("backup closed")?? {
-                        Message::Ping(_) | Message::Pong(_) => {},
-                        _ => bail!("backup interrupted"),
-                    },
-                }
+            // Notifications reduce latency. A keepalive also reconciles the snapshot
+            // in case a journal or project change happened without a notification.
+            let more = std::mem::take(&mut backup.more);
+            tokio::select! {
+                () = self.changed.notified() => {},
+                () = tokio::task::yield_now(), if more => {},
+                _ = retry.tick(), if !released => released = self.release_recovered(refused).await,
+                () = tokio::time::sleep(KEEPALIVE) => backup.fence(&mut ws).await?,
+                frame = ws.next() => match frame.context("backup closed")?? {
+                    Message::Ping(_) | Message::Pong(_) => {},
+                    _ => bail!("backup interrupted"),
+                },
             }
         }
     }

@@ -501,7 +501,22 @@ async fn sessions_appear_in_the_hub_and_follow_live() {
     let host = HostDaemon::start(&host_dir, hub.config()).await;
     caught_up(&host_dir, &hub_dir).await;
 
+    // A client watching the fleet needs the new durable cursor even when the
+    // session stays idle and it has no subscription to the session itself.
+    let client = Client::open(
+        tmp.path().join("client").display().to_string(),
+        "test".into(),
+    )
+    .unwrap();
+    hub.join(&client).await;
+    let visible = |m: &Machine, seq| {
+        m.sessions
+            .iter()
+            .any(|s| s.session_id.as_str() == "s2" && s.head_seq == seq)
+    };
+    machine_when(&client, |m| visible(m, 301)).await;
     host.switch_model("s2", "live").await;
+    machine_when(&client, |m| visible(m, 302)).await;
     caught_up(&host_dir, &hub_dir).await;
     let held = Hub::held(&hub_dir);
     let last = held[&SessionId::new("s2")].last().unwrap();

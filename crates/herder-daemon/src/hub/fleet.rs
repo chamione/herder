@@ -201,8 +201,8 @@ impl Fleet {
         }
     }
 
-    /// Sends clients the session list if anything in it but the head seqs changed, as a
-    /// daemon does; the hub's status follows.
+    /// A short turn can start and finish between two coalesced refreshes. Include the
+    /// durable head even when the status returned to idle, so clients can hand it off.
     pub(crate) async fn refresh(&self) {
         self.status_changed.notify_one();
         // Held while reading, so a slower refresh never sends an older list after a newer one.
@@ -211,16 +211,7 @@ impl Fleet {
             Ok(heads) => heads,
             Err(err) => return warn!("cannot list the fleet: {err:#}"),
         };
-        let headless = |heads: &[SessionHead]| -> Vec<SessionHead> {
-            heads
-                .iter()
-                .map(|head| SessionHead {
-                    head_seq: 0,
-                    ..head.clone()
-                })
-                .collect()
-        };
-        if headless(&listed) != headless(&heads) {
+        if *listed != heads {
             self.fanout.sessions_changed(&heads);
             *listed = heads;
         }
