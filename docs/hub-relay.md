@@ -14,12 +14,27 @@ Basecamp: P24 · The hub relays to every machine. Builds on
   device certificate, then a WebSocket and a hello. Through a Cloudflare Tunnel the same
   connection runs inside the binary frames of an outer WebSocket (P23), so Cloudflare
   relays ciphertext.
-- Every host that is linked to a hub keeps one outbound replication connection to it
+- Every host that is linked to a hub keeps an outbound control connection to it
   (`herder-protocol::replication`). The relay below sends a host no command. Since
   [P36](specs/scheduled-jobs.md) the hub does send work (scheduled runs and children) over
   this connection, but only to its owner's hosts that have **Run work from hub** on.
 - The hub's CLIProxyAPI serves hosts' endpoint accounts at an address hosts must be able
   to dial (`cliproxyapi_endpoint`).
+
+## Keeping control responsive during backup
+
+Replication version 3 requires the host and hub to upgrade together. Control pairs the
+device and registers presence, relay, provider accounts, work and secrets. With session
+backup enabled the same device opens a second authenticated WebSocket with `backup_only`.
+That socket can reconnect independently. It cannot register a relay, request secrets or
+keep a disconnected machine online.
+
+The backup hello returns durable event cursors and summary hashes. Hashes skip unchanged
+metadata only. Every reconnect resumes events at the hub's cursors, including after a
+restore. A host visits each session once per pass and waits for replies after 32 batches
+or 256 KiB across all sessions. A larger indivisible record travels alone. A WebSocket
+pong confirms that the hub has read preceding frames. Only a journal acknowledgement
+advances the durable cursor.
 
 ## Design
 
@@ -40,7 +55,7 @@ so a relayed connection needs no message of its own before the stream:
 2. **The hub asks the host to dial in, holding the app's bytes.** It reads the request and
    nothing after it, so the app's first frames wait in the hub's read buffer and the
    socket, bounded by TCP's window. It sends `HubMessage::RelayOpen { stream_id,
-   device_id }` on the host's replication connection; the host opens a second, outbound
+   device_id }` on the host's control connection; the host opens a second, outbound
    connection to the hub with its own device key and asks for `/streams/<stream_id>`.
 3. **The hub answers both upgrades and splices the two.** `101` to the host, then to the
    app; from then on both connections carry binary frames only, and the hub copies each
@@ -91,7 +106,7 @@ can *knock* (devices the hub knows, instead of devices on the LAN), never who ge
 
 ### Why a connection per stream, not a multiplexed replication connection
 
-The replication connection carries the request to open a stream, never its bytes.
+The control connection carries the request to open a stream, never its bytes.
 
 - **Flow control is TCP's.** Each stream is its own connection on both legs, so a slow
   phone slows only its own replay. Multiplexing would need stream ids and credit windows

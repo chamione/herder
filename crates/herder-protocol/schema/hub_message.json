@@ -1497,6 +1497,14 @@
           "format": "uint32",
           "minimum": 0
         },
+        "summary_hashes": {
+          "description": "SHA-256 (base64) of each stored JSON SessionSummary, on backup only.\nThis skips unchanged metadata. It never advances an event cursor.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
         "wireguard": {
           "description": "The host's enrollment with the hub's WireGuard, answering\n[`HostHello::wireguard_key`]: sent while the hub's WireGuard is on and the key is\nvalid, absent otherwise, and then the host holds no enrollment.",
           "anyOf": [

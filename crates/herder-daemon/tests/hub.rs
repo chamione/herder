@@ -862,6 +862,7 @@ async fn a_silent_host_is_offline_after_the_liveness_timeout() {
     // hangs or whose network drops without closing the connection would.
     let mut ws = dial(&hub, &host_dir).await;
     let hello = HostMessage::Hello(HostHello {
+        backup_only: false,
         addresses: Vec::new(),
         fingerprint: None,
         replication_version: REPLICATION_VERSION,
@@ -1048,6 +1049,7 @@ async fn a_host_device_replicates_and_resumes_but_reads_nothing() {
     // As a host it may still only be itself, and sees only its own cursors.
     let mut ws = dial(&hub, &host_dir).await;
     let hello = HostMessage::Hello(HostHello {
+        backup_only: false,
         addresses: Vec::new(),
         fingerprint: None,
         replication_version: REPLICATION_VERSION,
@@ -1168,6 +1170,7 @@ async fn images_are_not_backed_up_unless_the_host_says_so_and_never_fail_it() {
     ] {
         let mut ws = dial(&hub, &host_dir).await;
         let hello = HostMessage::Hello(HostHello {
+            backup_only: true,
             addresses: Vec::new(),
             fingerprint: None,
             replication_version: REPLICATION_VERSION,
@@ -2886,6 +2889,7 @@ async fn replicating(hub: &Hub, host_dir: &Path, relay: bool) -> Ws {
     std::fs::create_dir_all(host_dir).unwrap();
     let mut ws = dial(hub, host_dir).await;
     let hello = HostMessage::Hello(HostHello {
+        backup_only: false,
         addresses: Vec::new(),
         fingerprint: None,
         replication_version: REPLICATION_VERSION,
@@ -3377,6 +3381,7 @@ async fn a_hub_that_names_its_proxys_address_forwards_no_host_to_it() {
     std::fs::create_dir_all(&host_dir).unwrap();
     let mut ws = dial(&hub, &host_dir).await;
     let hello = HostMessage::Hello(HostHello {
+        backup_only: false,
         addresses: Vec::new(),
         fingerprint: None,
         replication_version: REPLICATION_VERSION,
@@ -3671,5 +3676,129 @@ async fn a_hosts_schedule_command_reaches_its_hub_and_brings_back_the_answer() {
     assert_eq!(error.code, ErrorCode::Forbidden, "{error:?}");
     assert!(error.message.contains("hub owner's machines"), "{error:?}");
     host.runtime.kill().await;
+    hub.runtime.kill().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accounts_and_secret_requests_work_while_a_thousand_sessions_are_blocked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host_dir, hub_dir) = (tmp.path().join("host"), tmp.path().join("hub"));
+    std::fs::create_dir_all(&host_dir).unwrap();
+    seed(&host_dir, 1000, 0);
+    let proxy = fake_cliproxyapi_logins();
+    let management = herder_daemon::hub::cliproxyapi::Management::new(
+        &proxy.url,
+        SecretValue::new("management-secret").unwrap(),
+    );
+    let keys = ClientKeys::new(management, Some(proxy.url.clone())).unwrap();
+    let hub = Hub::start_with(&hub_dir, 0, LIVENESS_TIMEOUT, Some(SECRETS_KEY), Some(keys)).await;
+    let mut config = hub.config();
+    let gate = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    config.address = gate.local_addr().unwrap().to_string();
+    let addr = hub.addr;
+    // Forward control, then stop forwarding the backup socket in the middle of
+    // catch-up. Leave recovery and any later connections alone.
+    let (blocked, stalled) = tokio::sync::oneshot::channel();
+    let (resume, resumed) = tokio::sync::oneshot::channel();
+    let forward = tokio::spawn(async move {
+        let mut pause = Some((blocked, resumed));
+        let mut n = 0;
+        loop {
+            let (mut client, _) = gate.accept().await.unwrap();
+            n += 1;
+            let block = if n == 2 { pause.take() } else { None };
+            tokio::spawn(async move {
+                let mut server = TcpStream::connect(addr).await.unwrap();
+                if let Some((blocked, resumed)) = block {
+                    let (mut read, mut write) = client.split();
+                    let (mut back, mut send) = server.split();
+                    let upstream = async {
+                        let mut first = (&mut read).take(16 * 1024);
+                        tokio::io::copy(&mut first, &mut send).await.unwrap();
+                        blocked.send(()).unwrap();
+                        let _ = resumed.await;
+                        tokio::io::copy(&mut read, &mut send).await
+                    };
+                    tokio::select! {
+                        _ = upstream => {},
+                        _ = tokio::io::copy(&mut back, &mut write) => {},
+                    }
+                } else {
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                }
+            });
+        }
+    });
+    let host = HostDaemon::start(&host_dir, config).await;
+    tokio::time::timeout(TIMEOUT, stalled)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(Hub::summaries(&hub_dir).len() < 1000);
+    let mut logins = host.secrets.provider_logins();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        logins
+            .wait_for(|accounts| !accounts.is_empty())
+            .await
+            .unwrap();
+        for _ in 0..5 {
+            host.secrets.list().await.unwrap();
+        }
+    })
+    .await
+    .expect("control blocked behind replication");
+    resume.send(()).unwrap();
+    caught_up(&host_dir, &hub_dir).await;
+    assert_gap_free(&hub_dir);
+    host.runtime.kill().await;
+    forward.abort();
+    hub.runtime.kill().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backup_reconnects_cannot_steal_the_relay_or_request_secrets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host_dir = tmp.path().join("host");
+    let hub = Hub::start(&tmp.path().join("hub"), 0).await;
+    let mut control = replicating(&hub, &host_dir, true).await;
+    let device = phone(&hub);
+    for _ in 0..2 {
+        let mut backup = dial(&hub, &host_dir).await;
+        say(
+            &mut backup,
+            &HostMessage::Hello(HostHello {
+                backup_only: true,
+                addresses: Vec::new(),
+                fingerprint: None,
+                replication_version: REPLICATION_VERSION,
+                host_id: host_id(),
+                host_name: "devbox".into(),
+                build: "test".into(),
+                pairing_code: None,
+                attachments_cap: None,
+                relay: true,
+                cloudflare_relay: true,
+                wireguard_key: None,
+            }),
+        )
+        .await;
+        let HubMessage::Hello(answer) = next_message(&mut backup).await else {
+            panic!("no hello")
+        };
+        assert!(answer.relay_grant.is_none());
+        let (mut near, mut far) = tokio::time::timeout(
+            Duration::from_secs(3),
+            stream(&hub, &device, &host_dir, &mut control),
+        )
+        .await
+        .expect("relay blocked by backup");
+        say(&mut backup, &HostMessage::ListSecrets { request_id: 1 }).await;
+        assert!(matches!(
+            next_message(&mut backup).await,
+            HubMessage::Error { .. }
+        ));
+        near.send(Message::binary(b"hello".to_vec())).await.unwrap();
+        assert_eq!(bytes(&mut far, 5).await, b"hello");
+    }
     hub.runtime.kill().await;
 }

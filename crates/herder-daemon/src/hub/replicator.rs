@@ -15,7 +15,7 @@
 //! The `[hub]` table's switches say which of the two it does: with `backup` off it sends the
 //! hub nothing of the journal, and with `secrets` off it carries no secret requests.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -24,8 +24,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
 use herder_client_core::auth::{DeviceKey, client_config};
 use herder_protocol::{
-    Account, ArtifactEditId, ArtifactEditStatus, Attachment, AttachmentData, Batch, Cursor,
-    DeviceId, Event, FetchedSecret, HostFacts, HostHello, HostMessage, HostSecretFetch, HubMessage,
+    Account, ArtifactEditId, ArtifactEditStatus, Attachment, AttachmentData, Batch, DeviceId,
+    Event, FetchedSecret, HostFacts, HostHello, HostMessage, HostSecretFetch, HubHello, HubMessage,
     Item, ItemId, JournalRecord, MAX_BATCH_EVENTS, PersonId, REPLICATION_VERSION, RejectReason,
     RelayGrant, ScheduleCommand, ScheduleCommandOutcome, SecretError, SecretFetch, SecretInfo, Seq,
     SessionHead, SessionId, SessionStatus, SessionSummary,
@@ -73,8 +73,9 @@ const RELEASE_RETRY: Duration = Duration::from_secs(20);
 /// replicator waits on then: a write into a tunnel that went silent waits for good.
 const SILENCE: Duration = Duration::from_secs(15);
 
-/// Events of one session sent but not yet acknowledged, at most.
-const WINDOW: Seq = 4 * MAX_BATCH_EVENTS as Seq;
+/// Bound the bytes between round trips across all sessions. An indivisible event,
+/// attachment or summary larger than this travels alone.
+const WINDOW_BYTES: usize = 256 * 1024;
 
 /// Passes everything on to `next`, and wakes the replicator on every durable event.
 pub struct WakeOnEvent {
@@ -168,15 +169,27 @@ impl Replicator {
         }
         // The hub carries this host's children on other machines.
         self.sessions.remote_children().link(self.host.id.clone());
+        // Pair exactly once, then let each socket retry without dropping its sibling.
+        let ready = Notify::new();
+        tokio::select! {
+            () = shutdown.cancelled() => {},
+            () = self.control(&connector, &grants, &ready) => {},
+            () = self.backups(&connector, &ready), if self.hub.backup => {},
+        }
+    }
+
+    async fn control(
+        &self,
+        connector: &TlsConnector,
+        grants: &tokio::sync::watch::Sender<Option<RelayGrant>>,
+        ready: &Notify,
+    ) {
         let mut attempt = 0;
-        // Whether the hub refused this host its session list before, said once per run.
-        let mut refused = false;
         loop {
             let mut connected = false;
-            let result = tokio::select! {
-                () = shutdown.cancelled() => return,
-                result = self.connection(&connector, &mut connected, &grants, &mut refused) => result,
-            };
+            let result = self
+                .connection(connector, &mut connected, grants, ready)
+                .await;
             if connected {
                 attempt = 0;
             }
@@ -185,15 +198,12 @@ impl Replicator {
                 .err()
                 .unwrap_or_else(|| anyhow!("the hub closed the connection"));
             if attempt == 0 {
-                warn!(hub = %self.hub.address, "replication paused, retrying in {wait:?}: {err:#}");
+                warn!(hub = %self.hub.address, "hub control paused, retrying in {wait:?}: {err:#}");
             } else {
                 debug!(hub = %self.hub.address, "cannot reach the hub, retrying in {wait:?}: {err:#}");
             }
             attempt += 1;
-            tokio::select! {
-                () = shutdown.cancelled() => return,
-                () = tokio::time::sleep(wait) => {}
-            }
+            tokio::time::sleep(wait).await;
         }
     }
 
@@ -202,41 +212,29 @@ impl Replicator {
     pub(super) async fn check(&self) -> Result<()> {
         let config = client_config(&self.hub.fingerprint, &self.device)?;
         let connector = TlsConnector::from(Arc::new(config));
-        let (mut ws, _, _, _) = tokio::time::timeout(CONNECT_TIMEOUT, self.connect(&connector))
+        let (mut ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, self.connect(&connector, false))
             .await
             .map_err(|_| anyhow!("no answer in {CONNECT_TIMEOUT:?}"))??;
         let _ = ws.close(None).await;
         Ok(())
     }
 
-    /// One connection, until it fails; sets `connected` once the hub said hello, `grants` to
-    /// each token the hub gives for its Cloudflare relay, and `refused` once the hub refuses
-    /// this host its session list.
+    /// Control is ready as soon as the authenticated hello completes.
     async fn connection(
         &self,
         connector: &TlsConnector,
         connected: &mut bool,
         grants: &tokio::sync::watch::Sender<Option<RelayGrant>>,
-        refused: &mut bool,
+        ready: &Notify,
     ) -> Result<()> {
-        let (mut ws, acked, grant, artifact_publication) =
-            tokio::time::timeout(CONNECT_TIMEOUT, self.connect(connector))
-                .await
-                .map_err(|_| anyhow!("no answer in {CONNECT_TIMEOUT:?}"))??;
+        let (mut ws, hello) =
+            tokio::time::timeout(CONNECT_TIMEOUT, self.connect(connector, false)).await??;
         *connected = true;
-        grants.send_replace(grant);
-        info!(
-            hub = %self.hub.address,
-            sessions = acked.len(),
-            wireguard = %self.route.used(),
-            "replicating to the hub"
-        );
-
-        // Sessions another host took over while this host was gone stop here before they
-        // replicate again, retried on every keepalive until it worked or the hub refused it;
-        // the hub drops this connection when one is taken over later.
-        let mut released = !self.hub.backup || self.release_recovered(refused).await;
-        let mut link = Link::new(acked);
+        ready.notify_one();
+        grants.send_replace(hello.relay_grant);
+        info!(hub = %self.hub.address, wireguard = %self.route.used(), "hub control connected");
+        let artifact_publication = hello.artifact_publication;
+        let mut link = Link::default();
         let mut uploads = if artifact_publication && self.hub.backup {
             self.sessions.hub_publications().connect()
         } else {
@@ -275,23 +273,28 @@ impl Replicator {
             send(&mut ws, message).await?;
         }
         let mut keepalive = tokio::time::interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
-        let mut retry = tokio::time::interval_at(Instant::now() + RELEASE_RETRY, RELEASE_RETRY);
+
         let mut heard = Instant::now();
         loop {
             // Every turn on the connection ends by the time the hub has been silent for
             // `SILENCE`, so a link that died without a word, a write waiting on it included, is
             // noticed and dialled again.
             let deadline = heard + SILENCE;
-            let mut release = false;
+
             let turn = async {
-                if self.hub.backup {
-                    self.pump(&mut ws, &mut link).await?;
-                }
                 tokio::select! {
-                    () = self.changed.notified() => {}
+
                     Some(ask) = asks.recv() => send(&mut ws, link.ask(ask)).await?,
                     Some(ask) = commands.recv() => send(&mut ws, link.schedule(ask)).await?,
-                    Some(upload) = uploads.recv() => send(&mut ws, link.upload(upload)).await?,
+                    Some(upload) = uploads.recv() => {
+                        // Ownership must be visible before the hub accepts the publication,
+                        // even if backup hasn't reached this new session yet.
+                        if let Some(summary) = self.sessions.summaries(&self.host.id).await?.into_iter()
+                            .find(|s| s.session_id == upload.file.session_id) {
+                            send(&mut ws, HostMessage::Session(summary)).await?;
+                        }
+                        send(&mut ws, link.upload(upload)).await?;
+                    }
                     () = Editing::changed(&mut editing) => {
                         if let Some(editing) = &mut editing {
                             editing.send_statuses(&mut ws).await?;
@@ -322,7 +325,7 @@ impl Replicator {
                         }
                         ws.send(Message::Ping(Default::default())).await?;
                     }
-                    _ = retry.tick(), if !released => release = true,
+
                     frame = ws.next() => {
                         heard = Instant::now();
                         match frame.context("the hub closed the connection")?? {
@@ -387,12 +390,6 @@ impl Replicator {
             tokio::time::timeout_at(deadline, turn)
                 .await
                 .map_err(|_| anyhow!("the hub stopped answering for {SILENCE:?}"))??;
-            // On a connection of its own, with a timeout of its own: what the hub sent
-            // meanwhile waits to be read.
-            if release {
-                released = self.release_recovered(refused).await;
-                heard = Instant::now();
-            }
         }
     }
 
@@ -458,28 +455,29 @@ impl Replicator {
         }
     }
 
-    /// Connects and exchanges hellos; returns the hub's cursors, and its token for its
-    /// Cloudflare relay.
-    async fn connect(
-        &self,
-        connector: &TlsConnector,
-    ) -> Result<(Ws, Vec<Cursor>, Option<RelayGrant>, bool)> {
+    /// Backups reuse the paired identity but never install or clear control state.
+    async fn connect(&self, connector: &TlsConnector, backup_only: bool) -> Result<(Ws, HubHello)> {
         let mut ws = client::dial(&self.hub, connector, &self.route).await?;
         let (fingerprint, addresses) = self.relayed.get().map_or((None, Vec::new()), |relayed| {
             let (fingerprint, addresses) = relayed.card();
             (Some(fingerprint), addresses)
         });
         let hello = HostMessage::Hello(HostHello {
+            backup_only,
             fingerprint,
             addresses,
             replication_version: REPLICATION_VERSION,
             host_id: self.host.id.clone(),
             host_name: self.host.name.clone(),
             build: BUILD.to_owned(),
-            pairing_code: self.hub.pairing_code.clone(),
+            pairing_code: if backup_only {
+                None
+            } else {
+                self.hub.pairing_code.clone()
+            },
             attachments_cap: self.hub.images_cap(),
-            relay: self.hub.relay,
-            cloudflare_relay: self.hub.relay,
+            relay: !backup_only && self.hub.relay,
+            cloudflare_relay: !backup_only && self.hub.relay,
             wireguard_key: self
                 .route
                 .public_key()
@@ -496,7 +494,12 @@ impl Replicator {
                 Some(Err(err)) => return Err(err.into()),
             };
             return match serde_json::from_str(&text)? {
-                HubMessage::Hello(hello) if hello.replication_version == REPLICATION_VERSION => {
+                HubMessage::Hello(mut hello)
+                    if hello.replication_version == REPLICATION_VERSION =>
+                {
+                    if backup_only {
+                        return Ok((ws, hello));
+                    }
                     let through = hello.cliproxyapi_relay.then(|| {
                         pin::Through::new(
                             self.hub.clone(),
@@ -504,19 +507,15 @@ impl Replicator {
                             Arc::clone(&self.route),
                         )
                     });
-                    self.secrets.set_cliproxyapi(hello.cliproxyapi, through);
+                    self.secrets
+                        .set_cliproxyapi(hello.cliproxyapi.take(), through);
                     if let Err(err) = self
                         .route
-                        .set_enrollment(&self.hub.fingerprint, hello.wireguard)
+                        .set_enrollment(&self.hub.fingerprint, hello.wireguard.take())
                     {
                         warn!("cannot keep the hub's WireGuard enrollment: {err:#}");
                     }
-                    Ok((
-                        ws,
-                        hello.acked,
-                        hello.relay_grant,
-                        hello.artifact_publication,
-                    ))
+                    Ok((ws, hello))
                 }
                 HubMessage::Hello(hello) => Err(anyhow!(
                     "the hub speaks replication {}, this host {REPLICATION_VERSION}",
@@ -528,36 +527,98 @@ impl Replicator {
         }
     }
 
-    /// Sends every summary that changed, and every event not sent yet, within the window.
-    async fn pump(&self, ws: &mut Ws, link: &mut Link) -> Result<()> {
-        for summary in self.sessions.summaries(&self.host.id).await? {
+    async fn backups(&self, connector: &TlsConnector, ready: &Notify) {
+        ready.notified().await;
+        let mut refused = false;
+        let mut attempt = 0;
+        loop {
+            let start = Instant::now();
+            let result = self.backup(connector, &mut refused).await;
+            if start.elapsed() >= BACKOFF_CAP {
+                attempt = 0;
+            }
+            let wait = backoff(attempt);
+            warn!(hub = %self.hub.address, "backup paused, retrying in {wait:?}: {result:?}");
+            tokio::time::sleep(wait).await;
+            attempt += 1;
+        }
+    }
+
+    async fn backup(&self, connector: &TlsConnector, refused: &mut bool) -> Result<()> {
+        let (mut ws, hello) =
+            tokio::time::timeout(CONNECT_TIMEOUT, self.connect(connector, true)).await??;
+        let mut backup = Backup::new(hello);
+        let mut released = self.release_recovered(refused).await;
+        let mut retry = tokio::time::interval_at(Instant::now() + RELEASE_RETRY, RELEASE_RETRY);
+        loop {
+            self.pump(&mut ws, &mut backup).await?;
+            if backup.bytes > 0 {
+                backup.fence(&mut ws).await?;
+            }
+            if std::mem::take(&mut backup.more) {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            // An idle keepalive needn't read and hash the entire journal index.
+            loop {
+                tokio::select! {
+                    () = self.changed.notified() => break,
+                    _ = retry.tick(), if !released => {
+                        released = self.release_recovered(refused).await;
+                        break;
+                    }
+                    () = tokio::time::sleep(KEEPALIVE) => backup.fence(&mut ws).await?,
+                    frame = ws.next() => match frame.context("backup closed")?? {
+                        Message::Ping(_) | Message::Pong(_) => {},
+                        _ => bail!("backup interrupted"),
+                    },
+                }
+            }
+        }
+    }
+
+    /// One batch per session per pass, including when a single journal is far behind.
+    async fn pump(&self, ws: &mut Ws, backup: &mut Backup) -> Result<()> {
+        for (i, summary) in self
+            .sessions
+            .summaries(&self.host.id)
+            .await?
+            .into_iter()
+            .enumerate()
+        {
+            if i % 64 == 0 {
+                tokio::task::yield_now().await;
+            }
             let session_id = summary.session_id.clone();
             let head = summary.head_seq;
-            if link.published.get(&session_id) != Some(&summary) {
-                link.published.insert(session_id.clone(), summary.clone());
-                send(ws, HostMessage::Session(summary)).await?;
+            if let Some(message) = backup.changed(summary)? {
+                backup.write(ws, message).await?;
             }
-            if link.stopped.contains(&session_id) {
+            if backup.stopped.contains(&session_id) {
                 continue;
             }
-            let mut sent = link.sent.get(&session_id).copied().unwrap_or(0);
+            let sent = backup.acked.get(&session_id).copied().unwrap_or(0);
             if sent > head {
-                warn!(
-                    %session_id,
-                    "the hub holds {sent} events of this session, more than this host's {head}; \
-                     not replicating it until that is resolved"
-                );
-                link.stopped.insert(session_id);
+                warn!(%session_id, "hub cursor {sent} exceeds local head {head}");
+                backup.stopped.insert(session_id);
                 continue;
             }
-            let acked = link.acked.get(&session_id).copied().unwrap_or(0);
-            while sent < head && sent.saturating_sub(acked) < WINDOW {
-                let events = self
+            if sent < head {
+                let mut events = self
                     .sessions
                     .read_records_since(&session_id, sent, MAX_BATCH_EVENTS)
                     .await?;
+                // Never split a journal record. Count the encoded bytes, including raw JSON.
+                let mut size = 0;
+                for (i, event) in events.iter().enumerate() {
+                    size += serde_json::to_vec(event)?.len() + 1;
+                    if i > 0 && size > WINDOW_BYTES {
+                        events.truncate(i);
+                        break;
+                    }
+                }
                 let Some(last) = events.last().map(|event| event.seq) else {
-                    break;
+                    continue;
                 };
                 let images = if self.hub.attachments {
                     attachments(&events)
@@ -576,7 +637,7 @@ impl Replicator {
                                 attachment,
                                 data,
                             };
-                            send(ws, HostMessage::Attachment(image)).await?;
+                            backup.write(ws, HostMessage::Attachment(image)).await?;
                         }
                         // The hub never gets an image this host lost; its journal still
                         // names it.
@@ -588,15 +649,115 @@ impl Replicator {
                         ),
                     }
                 }
-                let batch = Batch {
-                    session_id: session_id.clone(),
-                    events,
-                };
-                send(ws, HostMessage::Batch(batch)).await?;
-                sent = last;
+
+                backup
+                    .write(
+                        ws,
+                        HostMessage::Batch(Batch {
+                            session_id: session_id.clone(),
+                            events,
+                        }),
+                    )
+                    .await?;
+                backup.pending.push((session_id, last, head));
             }
-            link.sent.insert(session_id, sent);
         }
+        Ok(())
+    }
+}
+
+async fn next_reply(ws: &mut Ws) -> Result<HubMessage> {
+    loop {
+        match ws.next().await.context("backup closed")?? {
+            Message::Text(text) => return Ok(serde_json::from_str(&text)?),
+            Message::Ping(_) | Message::Pong(_) => {}
+            _ => bail!("backup interrupted"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Backup {
+    acked: HashMap<SessionId, Seq>,
+    stopped: HashSet<SessionId>,
+    published: BTreeMap<SessionId, String>,
+    bytes: usize,
+    /// Expected replies in send order, with the batch end and the local head.
+    pending: Vec<(SessionId, Seq, Seq)>,
+    more: bool,
+}
+
+impl Backup {
+    fn new(hello: HubHello) -> Self {
+        Self {
+            acked: hello
+                .acked
+                .into_iter()
+                .map(|c| (c.session_id, c.after_seq))
+                .collect(),
+            published: hello.summary_hashes,
+            ..Self::default()
+        }
+    }
+
+    fn changed(&mut self, summary: SessionSummary) -> Result<Option<HostMessage>> {
+        let hash = super::summary_hash(&summary)?;
+        if self.published.get(&summary.session_id) == Some(&hash) {
+            return Ok(None);
+        }
+        self.published.insert(summary.session_id.clone(), hash);
+        Ok(Some(HostMessage::Session(summary)))
+    }
+
+    async fn write(&mut self, ws: &mut Ws, message: HostMessage) -> Result<()> {
+        let text = serde_json::to_string(&message)?;
+        if self.pending.len() >= 32 || (self.bytes > 0 && self.bytes + text.len() > WINDOW_BYTES) {
+            self.fence(ws).await?;
+        }
+        self.bytes += text.len();
+        tokio::time::timeout(SILENCE, ws.send(Message::text(text))).await??;
+        Ok(())
+    }
+
+    /// The hub reads in order. A pong bounds queued bytes but never advances an event cursor.
+    async fn fence(&mut self, ws: &mut Ws) -> Result<()> {
+        tokio::time::timeout(SILENCE, async {
+            ws.send(Message::Ping(Default::default())).await?;
+            for (session_id, last, head) in self.pending.drain(..) {
+                let reply = next_reply(ws).await?;
+
+                match reply {
+                    HubMessage::Ack(cursor)
+                        if cursor.session_id == session_id && cursor.after_seq >= last =>
+                    {
+                        self.more |= cursor.after_seq < head;
+                        self.acked.insert(session_id, cursor.after_seq);
+                    }
+                    HubMessage::Rejected { cursor, reason } if cursor.session_id == session_id => {
+                        match reason {
+                            RejectReason::Gap => {
+                                self.acked.insert(session_id, cursor.after_seq);
+                                self.more = true;
+                            }
+                            RejectReason::Conflict => {
+                                warn!(%session_id, "the hub holds a different history");
+                                self.stopped.insert(session_id);
+                            }
+                        }
+                    }
+                    _ => bail!("unexpected backup response"),
+                }
+            }
+            loop {
+                match ws.next().await.context("backup closed")?? {
+                    Message::Pong(_) => return Ok(()),
+                    Message::Ping(_) => {}
+                    _ => bail!("expected a backup pong"),
+                }
+            }
+        })
+        .await??;
+        self.bytes = 0;
         Ok(())
     }
 }
@@ -735,16 +896,9 @@ impl Working {
     }
 }
 
-/// What one connection knows; dropped with it, as the hub's hello is the only cursor.
+/// Requests on the control connection only.
+#[derive(Default)]
 struct Link {
-    /// Last seq sent per session.
-    sent: HashMap<SessionId, Seq>,
-    /// Last seq the hub acknowledged per session.
-    acked: HashMap<SessionId, Seq>,
-    /// Sessions not replicated, as the hub holds a different history of them.
-    stopped: HashSet<SessionId>,
-    /// The summary last sent per session.
-    published: HashMap<SessionId, SessionSummary>,
     /// Secret requests sent and not answered yet, by request id.
     pending: HashMap<u64, Pending>,
     /// The id of the last secret request sent.
@@ -772,21 +926,6 @@ impl Pending {
 }
 
 impl Link {
-    fn new(acked: Vec<Cursor>) -> Self {
-        let acked: HashMap<_, _> = acked
-            .into_iter()
-            .map(|cursor| (cursor.session_id, cursor.after_seq))
-            .collect();
-        Self {
-            sent: acked.clone(),
-            acked,
-            stopped: HashSet::new(),
-            published: HashMap::new(),
-            pending: HashMap::new(),
-            requested: 0,
-        }
-    }
-
     /// The id of a new request whose answer goes to `waiting`. Requests whose requester gave
     /// up, such as a publication that timed out, are forgotten here.
     fn request(&mut self, waiting: Pending) -> u64 {
@@ -848,28 +987,8 @@ impl Link {
 
     fn receive(&mut self, message: HubMessage) -> Result<()> {
         match message {
-            HubMessage::Ack(cursor) => {
-                let acked = self.acked.entry(cursor.session_id).or_default();
-                *acked = (*acked).max(cursor.after_seq);
-            }
-            HubMessage::Rejected {
-                cursor,
-                reason: RejectReason::Gap,
-            } => {
-                self.acked
-                    .insert(cursor.session_id.clone(), cursor.after_seq);
-                self.sent.insert(cursor.session_id, cursor.after_seq);
-            }
-            HubMessage::Rejected {
-                cursor,
-                reason: RejectReason::Conflict,
-            } => {
-                warn!(
-                    session_id = %cursor.session_id,
-                    "the hub holds a different history of this session; not replicating it \
-                     until that is resolved"
-                );
-                self.stopped.insert(cursor.session_id);
+            HubMessage::Ack(_) | HubMessage::Rejected { .. } => {
+                bail!("backup reply on control connection")
             }
             HubMessage::Error { error } => bail!("the hub refused: {}", error.message),
             // A requester that gave up gets nothing.
@@ -1009,6 +1128,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ten_thousand_unchanged_summaries_need_no_replay_but_a_rename_does() {
+        let mut backup = Backup::default();
+        let mut summary = SessionSummary {
+            session_id: SessionId::new("one"),
+            project_id: herder_protocol::ProjectId::new("repo"),
+            repo: "/repo".into(),
+            branch: None,
+            status: SessionStatus::Idle,
+            prs: Vec::new(),
+            parent: None,
+            parent_host: None,
+            task: None,
+            title: None,
+            head_seq: 42,
+            updated_at: herder_protocol::Timestamp::now(),
+            chat: false,
+            origin: None,
+        };
+        for i in 0..10_000 {
+            summary.session_id = SessionId::new(i.to_string());
+            backup.published.insert(
+                summary.session_id.clone(),
+                super::super::summary_hash(&summary).unwrap(),
+            );
+        }
+        for i in 0..10_000 {
+            summary.session_id = SessionId::new(i.to_string());
+            assert!(backup.changed(summary.clone()).unwrap().is_none());
+        }
+        summary.title = Some("new title".into());
+        assert!(backup.changed(summary).unwrap().is_some());
+        assert!(backup.acked.is_empty());
+    }
+
+    #[test]
     fn backoff_doubles_up_to_the_cap() {
         let waits: Vec<_> = (0..8).map(|attempt| backoff(attempt).as_secs()).collect();
         assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60]);
@@ -1039,7 +1193,7 @@ mod tests {
             version_id: ArtifactVersionId::new("version"),
             base_version_id: None,
         };
-        let mut link = Link::new(Vec::new());
+        let mut link = Link::default();
         for _ in 0..2 {
             let publication =
                 publications.publish(version.clone(), "Title".to_owned(), file.clone(), None);

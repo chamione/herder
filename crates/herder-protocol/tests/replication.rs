@@ -76,6 +76,7 @@ impl Host {
     fn connect(&mut self) -> HostMessage {
         self.link = Some(HostLink::default());
         HostMessage::Hello(HostHello {
+            backup_only: false,
             addresses: Vec::new(),
             fingerprint: None,
             replication_version: REPLICATION_VERSION,
@@ -256,6 +257,7 @@ impl Hub {
             link.host = matches.then(|| hello.host_id.clone());
             link.closed = !matches;
             return vec![HubMessage::Hello(HubHello {
+                summary_hashes: Default::default(),
                 artifact_publication: false,
                 replication_version: REPLICATION_VERSION,
                 build: "herder/0.0.0".into(),

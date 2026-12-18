@@ -1,16 +1,20 @@
 //! Replication: a host streams its session journals to the hub, which keeps them durable.
 //!
 //! The hub is the same `herder` binary in hub mode. A host's daemon connects to it the way
-//! a client connects to a daemon: one TLS WebSocket with a pinned certificate, paired once with
+//! a client connects to a daemon: separate control and backup TLS WebSockets with a pinned certificate, paired once with
 //! a one-time code, carrying JSON text frames. [`HostMessage`] goes from host to hub and
 //! [`HubMessage`] from hub to host; both are internally tagged on `"type"`.
 //!
-//! The exchange:
+//! Each connection authenticates independently. Only control registers presence, relay,
+//! provider logins and work. Backup carries sessions, attachments and batches. A backup
+//! ping fences preceding writes before the next window. Only durable cursors count for resume.
+//!
+//! The backup exchange:
 //! 1. The host sends [`HostMessage::Hello`]. The hub answers [`HubMessage::Hello`] with,
 //!    for every session of that host it holds, the last seq it holds durably. Those cursors are
 //!    the only source of truth for where to resume: the host keeps no cursor of its own, so an
 //!    ack lost in flight, or a hub restored from an older backup, never causes a gap.
-//! 2. The host sends a [`HostMessage::Session`] for each of its sessions, then, per session,
+//! 2. The host sends a [`HostMessage::Session`] for each changed session, then, per session,
 //!    [`HostMessage::Batch`]es of the events after the hub's cursor, and from then on each
 //!    new event as it is appended. The host may send further batches before earlier ones are
 //!    acknowledged.
@@ -52,13 +56,13 @@
 //! event types newer than its own build intact instead of decoding them to
 //! [`EventBody::Unknown`].
 //!
-//! Secrets (see [`crate::SecretInfo`]) travel over the same connection, on the host's request
+//! Secrets (see [`crate::SecretInfo`]) travel over the control connection, on the host's request
 //! only: [`HostMessage::ListSecrets`], [`HostMessage::FetchSecrets`] and
 //! [`HostMessage::FetchHostSecrets`], each answered once,
 //! under its `request_id`, in any order relative to acks. The hub answers for the sets
 //! granted to this connection's host, and nothing else.
 //!
-//! The connection also carries the hub's requests for relay streams: a host whose hello sets
+//! The control connection also carries the hub's requests for relay streams: a host whose hello sets
 //! `relay` is sent a [`HubMessage::RelayOpen`] whenever a client asks the hub for a stream
 //! to it, and answers by opening a connection of its own to the hub (see [`crate::relay`]).
 //! The stream's bytes never travel on this connection, so a long replay to a client cannot
@@ -94,7 +98,7 @@ use crate::{
 
 /// Replication protocol version, exchanged in both hellos; peers with different versions
 /// disconnect.
-pub const REPLICATION_VERSION: u32 = 2;
+pub const REPLICATION_VERSION: u32 = 3;
 
 /// Most events one [`Batch`] may hold; the hub refuses a larger one as a bad request.
 pub const MAX_BATCH_EVENTS: usize = 256;
@@ -239,6 +243,9 @@ pub enum HostMessage {
 /// Opening message of a host connection.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HostHello {
+    /// A journal stream. Never registers control services or changes online presence.
+    #[serde(default)]
+    pub backup_only: bool,
     /// Must equal the hub's [`REPLICATION_VERSION`].
     pub replication_version: u32,
     /// The host; must be the host this connection's device was paired as.
@@ -634,6 +641,10 @@ pub enum HubMessage {
 /// The hub's answer to a host's hello.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HubHello {
+    /// SHA-256 (base64) of each stored JSON SessionSummary, on backup only.
+    /// This skips unchanged metadata. It never advances an event cursor.
+    #[serde(default)]
+    pub summary_hashes: std::collections::BTreeMap<SessionId, String>,
     /// The hub's [`REPLICATION_VERSION`]; on a mismatch both sides disconnect.
     pub replication_version: u32,
     /// Build name and version, for logs, e.g. `herder/0.1.0`.

@@ -1580,6 +1580,11 @@
           "format": "uint64",
           "minimum": 0
         },
+        "backup_only": {
+          "description": "A journal stream. Never registers control services or changes online presence.",
+          "type": "boolean",
+          "default": false
+        },
         "build": {
           "description": "Build name and version, for logs, e.g. `herder/0.1.0`.",
           "type": "string"

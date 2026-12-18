@@ -4385,6 +4385,7 @@ fn host_fixtures() -> Vec<HostMessage> {
             secrets: vec!["SLACK_BOT_TOKEN".parse().unwrap()],
         }),
         HostMessage::Hello(HostHello {
+            backup_only: false,
             addresses: Vec::new(),
             fingerprint: None,
             replication_version: REPLICATION_VERSION,
@@ -4398,6 +4399,7 @@ fn host_fixtures() -> Vec<HostMessage> {
             wireguard_key: Some("xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=".into()),
         }),
         HostMessage::Hello(HostHello {
+            backup_only: false,
             addresses: Vec::new(),
             fingerprint: None,
             replication_version: REPLICATION_VERSION,
@@ -4582,6 +4584,7 @@ fn hub_fixtures() -> Vec<HubMessage> {
             reason: ArtifactPublishRefusal::Unavailable,
         },
         HubMessage::Hello(HubHello {
+            summary_hashes: Default::default(),
             artifact_publication: true,
             replication_version: REPLICATION_VERSION,
             build: "herder/0.0.0".into(),
@@ -4597,6 +4600,7 @@ fn hub_fixtures() -> Vec<HubMessage> {
             }),
         }),
         HubMessage::Hello(HubHello {
+            summary_hashes: Default::default(),
             artifact_publication: false,
             replication_version: REPLICATION_VERSION,
             build: "herder/0.0.0".into(),
@@ -5074,6 +5078,7 @@ fn relay_schemas_match_their_snapshots() {
 fn relay_fields_are_absent_unless_set() {
     // Older peers never see a field they do not know.
     let hello = HostHello {
+        backup_only: false,
         addresses: Vec::new(),
         fingerprint: None,
         replication_version: REPLICATION_VERSION,
@@ -5102,6 +5107,7 @@ fn relay_fields_are_absent_unless_set() {
     let old: HostHello = serde_json::from_value(serde_json::to_value(&hello).unwrap()).unwrap();
     assert!(!old.relay);
     let hello = HubHello {
+        summary_hashes: Default::default(),
         artifact_publication: false,
         replication_version: REPLICATION_VERSION,
         build: "herder/0.0.0".into(),

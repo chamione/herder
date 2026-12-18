@@ -223,7 +223,11 @@ async fn serve(
     };
     let identity = match shared.auth.authenticate(
         device,
-        hello.pairing_code.as_deref(),
+        if hello.backup_only {
+            None
+        } else {
+            hello.pairing_code.as_deref()
+        },
         &hello.build,
         DeviceRole::Host,
         cancel,
@@ -240,6 +244,7 @@ async fn serve(
     drop(pass);
     if hello.replication_version != REPLICATION_VERSION {
         let answer = HubHello {
+            summary_hashes: Default::default(),
             artifact_publication: false,
             replication_version: REPLICATION_VERSION,
             build: BUILD.to_owned(),
@@ -281,6 +286,13 @@ async fn serve(
         };
         return fail(ws, error).await;
     }
+    if hello.backup_only {
+        let result = backup(ws, shared, &host, cap).await;
+        // Don't lose a final update if the socket closed between refresh ticks.
+        shared.fleet.refresh().await;
+        shared.fleet.refresh_hosts().await;
+        return result;
+    }
     // Before the hello, so the host finds its key as soon as it may ask for it, and is told
     // where the proxy is only once it holds one.
     let mut proxy = None;
@@ -300,15 +312,11 @@ async fn serve(
             Err(err) => warn!(host_id = %host, "cannot give the host a CLIProxyAPI key: {err:#}"),
         }
     }
-    let cursors = {
-        let host = host.clone();
-        blocking(&shared.store, move |store| store.cursors(&host)).await?
-    };
     info!(
         host_id = %host,
         device_id = %identity.device_id,
         build = %hello.build,
-        sessions = cursors.len(),
+
         "host connected"
     );
     // A host told where the proxy is runs its logins as accounts.
@@ -346,10 +354,11 @@ async fn serve(
     let mut publication = shared.web.artifacts.subscribe();
     let publishing = publication.borrow_and_update().is_some();
     let answer = HubHello {
+        summary_hashes: Default::default(),
         artifact_publication: publishing,
         replication_version: REPLICATION_VERSION,
         build: BUILD.to_owned(),
-        acked: cursors,
+        acked: Vec::new(),
         cliproxyapi: proxy,
         cliproxyapi_relay: proxy_relayed,
         relay_grant: grant,
@@ -389,7 +398,7 @@ async fn serve(
         publication,
         publishing,
     };
-    let result = receive(ws, shared, &host, cap, state, &mut relay).await;
+    let result = receive(ws, shared, &host, state, &mut relay).await;
     shared.schedules.disconnect(&host, work_id);
     if let Some((edits, id)) = edits {
         edits.disconnect(&host, id);
@@ -401,6 +410,175 @@ async fn serve(
     shared.fleet.refresh_hosts().await;
     info!(host_id = %host, online = presence.online(&host), "host disconnected");
     result
+}
+
+async fn store_summary(
+    shared: &Shared,
+    host: &HostId,
+    summary: herder_protocol::SessionSummary,
+) -> Result<()> {
+    let host = host.clone();
+    let superseded = blocking(&shared.store, move |store| {
+        let superseded = store.claim(&host, &summary.session_id)?;
+        store.put_summary(&host, &summary)?;
+        Ok(superseded)
+    })
+    .await?;
+    shared.supersede(superseded);
+
+    Ok(())
+}
+
+/// A backup socket never replaces a relay registration, attaches a work queue, or
+/// announces the host online. Reconnects on this socket only resume journal transfer.
+async fn backup(ws: &mut Ws, shared: &Shared, host: &HostId, cap: Option<u64>) -> Result<()> {
+    let mut superseded = shared.superseded.subscribe();
+    let owner = host.clone();
+    let (acked, summaries) = blocking(&shared.store, move |store| {
+        Ok((store.cursors(&owner)?, store.summaries(&owner)?))
+    })
+    .await?;
+    let summary_hashes = tokio::task::spawn_blocking(move || {
+        summaries
+            .into_iter()
+            .map(|summary| {
+                let hash = super::summary_hash(&summary)?;
+                Ok((summary.session_id, hash))
+            })
+            .collect::<Result<_>>()
+    })
+    .await??;
+    send(
+        ws,
+        HubMessage::Hello(HubHello {
+            replication_version: REPLICATION_VERSION,
+            build: BUILD.to_owned(),
+            acked,
+            summary_hashes,
+            artifact_publication: false,
+            cliproxyapi: None,
+            cliproxyapi_relay: false,
+            relay_grant: None,
+            wireguard: None,
+        }),
+    )
+    .await?;
+    let mut dirty = false;
+    let mut refresh = tokio::time::interval(Duration::from_millis(250));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut deadline = tokio::time::Instant::now() + shared.liveness;
+    loop {
+        let frame = tokio::select! {
+            _ = refresh.tick(), if dirty => {
+                shared.fleet.refresh().await;
+                shared.fleet.refresh_hosts().await;
+                dirty = false;
+                continue;
+            }
+            other = superseded.recv() => match other {
+                Ok(other) if other != *host => continue,
+                _ => bail!("another host took over a session"),
+            },
+            frame = tokio::time::timeout_at(deadline, ws.next()) => frame?,
+        };
+        let Some(frame) = frame else { return Ok(()) };
+        deadline = tokio::time::Instant::now() + shared.liveness;
+        let message = match frame? {
+            Message::Text(text) => serde_json::from_str(&text),
+            Message::Close(_) => return Ok(()),
+            Message::Binary(_) => return fail(ws, bad("expected JSON")).await,
+            _ => continue,
+        };
+        let reply = match message {
+            Ok(HostMessage::Session(summary)) => {
+                store_summary(shared, host, summary).await?;
+                dirty = true;
+                continue;
+            }
+            Ok(HostMessage::Batch(batch)) => {
+                let session_id = batch.session_id.clone();
+                let owner = host.clone();
+                let stored = blocking(&shared.store, move |store| {
+                    let superseded = store.claim(&owner, &batch.session_id)?;
+                    let held = store.held(&owner, &batch.session_id)?;
+                    let outcome = store.append(&owner, &batch)?;
+                    let current = store.recovered_to(&owner, &batch.session_id)?.is_none();
+                    Ok((outcome, batch, superseded, current, held))
+                })
+                .await;
+                match stored {
+                    Ok((Outcome::Acked(after_seq), batch, superseded, current, held)) => {
+                        shared.supersede(superseded);
+                        if let Some(newest) = batch.events.last() {
+                            shared.fleet.presence().stored(host, newest.at);
+                        }
+                        // A copy another host took over is kept but never shown: its session goes on
+                        // elsewhere at the same seqs.
+                        if current {
+                            shared.fleet.publish(&batch);
+                            // Only events the hub held none of are news: a re-sent batch
+                            // pushes nothing again.
+                            let fresh = batch.events.partition_point(|event| event.seq <= held);
+                            shared
+                                .pusher
+                                .stored(host, &session_id, &batch.events[fresh..]);
+                        }
+                        dirty = true;
+                        HubMessage::Ack(Cursor {
+                            session_id,
+                            after_seq,
+                        })
+                    }
+                    Ok((Outcome::Rejected { held, reason }, _, superseded, _, _)) => {
+                        shared.supersede(superseded);
+                        warn!(host_id = %host, %session_id, ?reason, "batch rejected");
+                        HubMessage::Rejected {
+                            cursor: Cursor {
+                                session_id,
+                                after_seq: held,
+                            },
+                            reason,
+                        }
+                    }
+                    Err(err) => match err.downcast::<store::BadBatch>() {
+                        Ok(bad_batch) => return fail(ws, bad(&bad_batch.to_string())).await,
+                        Err(err) => return Err(err),
+                    },
+                }
+            }
+            Ok(HostMessage::Attachment(image)) => {
+                let (owner, session_id) = (host.clone(), image.session_id.clone());
+                let attachment_id = image.attachment.attachment_id.clone();
+                let stored = blocking(&shared.store, move |store| {
+                    store.put_attachment(&owner, &image, cap)
+                })
+                .await;
+                match stored {
+                    Ok(Kept::Stored { evicted }) => {
+                        if evicted > 0 {
+                            debug!(host_id = %host, evicted, "oldest images evicted for a new one");
+                        }
+                        dirty = true;
+                        continue;
+                    }
+                    Ok(Kept::Off) => {
+                        debug!(host_id = %host, %session_id, %attachment_id, "image dropped: this host backs up no images");
+                        continue;
+                    }
+                    Ok(Kept::OverCap) => {
+                        warn!(host_id = %host, %session_id, %attachment_id, "image dropped: bigger than this host's cap");
+                        continue;
+                    }
+                    Err(err) => match err.downcast::<store::BadBatch>() {
+                        Ok(bad_batch) => return fail(ws, bad(&bad_batch.to_string())).await,
+                        Err(err) => return Err(err),
+                    },
+                }
+            }
+            _ => return fail(ws, bad("expected journal data")).await,
+        };
+        send(ws, reply).await?;
+    }
 }
 
 /// What a host's connection watches besides its messages.
@@ -419,9 +597,7 @@ struct Watched<'a> {
     publishing: bool,
 }
 
-/// Handles the host's messages once it is connected, keeping at most `cap` bytes of its
-/// images, until another host takes over one of its sessions: then the connection is
-/// dropped, so the host reconnects and stops that session. It drops too when an owner turns
+/// Handles the host's control messages. The connection drops when an owner turns
 /// artifact publication on or off, so the host's next hello says so. Sends the host its
 /// logins as they are listed, the current ones first, and asks it to open its end of each
 /// stream `relay` gives.
@@ -429,7 +605,6 @@ async fn receive(
     ws: &mut Ws,
     shared: &Shared,
     host: &HostId,
-    cap: Option<u64>,
     watched: Watched<'_>,
     relay: &mut Option<relay::HostEnd>,
 ) -> Result<()> {
@@ -441,7 +616,6 @@ async fn receive(
         mut publication,
         publishing,
     } = watched;
-    let mut superseded = shared.superseded.subscribe();
     let mut renew = tokio::time::interval_at(
         tokio::time::Instant::now() + cloudflare_relay::HOST_TTL / 2,
         cloudflare_relay::HOST_TTL / 2,
@@ -495,10 +669,6 @@ async fn receive(
                 continue;
             }
             frame = tokio::time::timeout_at(deadline, ws.next()) => frame,
-            other = superseded.recv() => match other {
-                Ok(other) if other != *host => continue,
-                _ => bail!("another host took over one of this host's sessions"),
-            },
             changed = publication.changed() => match changed {
                 Ok(()) if publication.borrow_and_update().is_some() == publishing => continue,
                 Ok(()) => bail!("an owner turned artifact publication on or off"),
@@ -523,98 +693,15 @@ async fn receive(
         };
         let reply = match message {
             Ok(HostMessage::Hello(_)) => return fail(ws, bad("already said hello")).await,
+            Ok(HostMessage::Batch(_) | HostMessage::Attachment(_)) => {
+                return fail(ws, bad("journal data requires the backup connection")).await;
+            }
+            // A publication can arrive before the first backup of its session.
             Ok(HostMessage::Session(summary)) => {
-                let host = host.clone();
-                let superseded = blocking(&shared.store, move |store| {
-                    let superseded = store.claim(&host, &summary.session_id)?;
-                    store.put_summary(&host, &summary)?;
-                    Ok(superseded)
-                })
-                .await?;
-                shared.supersede(superseded);
+                store_summary(shared, host, summary).await?;
                 shared.fleet.refresh().await;
                 shared.fleet.refresh_hosts().await;
                 continue;
-            }
-            Ok(HostMessage::Batch(batch)) => {
-                let session_id = batch.session_id.clone();
-                let owner = host.clone();
-                let stored = blocking(&shared.store, move |store| {
-                    let superseded = store.claim(&owner, &batch.session_id)?;
-                    let held = store.held(&owner, &batch.session_id)?;
-                    let outcome = store.append(&owner, &batch)?;
-                    let current = store.recovered_to(&owner, &batch.session_id)?.is_none();
-                    Ok((outcome, batch, superseded, current, held))
-                })
-                .await;
-                match stored {
-                    Ok((Outcome::Acked(after_seq), batch, superseded, current, held)) => {
-                        shared.supersede(superseded);
-                        if let Some(newest) = batch.events.last() {
-                            shared.fleet.presence().stored(host, newest.at);
-                        }
-                        // A copy another host took over is kept but never shown: its session goes on
-                        // elsewhere at the same seqs.
-                        if current {
-                            shared.fleet.publish(&batch);
-                            // Only events the hub held none of are news: a re-sent batch
-                            // pushes nothing again.
-                            let fresh = batch.events.partition_point(|event| event.seq <= held);
-                            shared
-                                .pusher
-                                .stored(host, &session_id, &batch.events[fresh..]);
-                        }
-                        shared.fleet.refresh().await;
-                        HubMessage::Ack(Cursor {
-                            session_id,
-                            after_seq,
-                        })
-                    }
-                    Ok((Outcome::Rejected { held, reason }, _, superseded, _, _)) => {
-                        shared.supersede(superseded);
-                        warn!(host_id = %host, %session_id, ?reason, "batch rejected");
-                        HubMessage::Rejected {
-                            cursor: Cursor {
-                                session_id,
-                                after_seq: held,
-                            },
-                            reason,
-                        }
-                    }
-                    Err(err) => match err.downcast::<store::BadBatch>() {
-                        Ok(bad_batch) => return fail(ws, bad(&bad_batch.to_string())).await,
-                        Err(err) => return Err(err),
-                    },
-                }
-            }
-            Ok(HostMessage::Attachment(image)) => {
-                let (owner, session_id) = (host.clone(), image.session_id.clone());
-                let attachment_id = image.attachment.attachment_id.clone();
-                let stored = blocking(&shared.store, move |store| {
-                    store.put_attachment(&owner, &image, cap)
-                })
-                .await;
-                match stored {
-                    Ok(Kept::Stored { evicted }) => {
-                        if evicted > 0 {
-                            debug!(host_id = %host, evicted, "oldest images evicted for a new one");
-                        }
-                        shared.fleet.refresh_hosts().await;
-                        continue;
-                    }
-                    Ok(Kept::Off) => {
-                        debug!(host_id = %host, %session_id, %attachment_id, "image dropped: this host backs up no images");
-                        continue;
-                    }
-                    Ok(Kept::OverCap) => {
-                        warn!(host_id = %host, %session_id, %attachment_id, "image dropped: bigger than this host's cap");
-                        continue;
-                    }
-                    Err(err) => match err.downcast::<store::BadBatch>() {
-                        Ok(bad_batch) => return fail(ws, bad(&bad_batch.to_string())).await,
-                        Err(err) => return Err(err),
-                    },
-                }
             }
             Ok(HostMessage::ListSecrets { request_id }) => {
                 secrets::list(&shared.store, host, request_id).await?
@@ -948,7 +1035,7 @@ mod tests {
             fn fuzz_a_hello_changed(
                 edits in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 1..8),
             ) {
-                let hello = HostMessage::Hello(HostHello { addresses: Vec::new(), fingerprint: None,
+                let hello = HostMessage::Hello(HostHello { backup_only: false, addresses: Vec::new(), fingerprint: None,
                     replication_version: REPLICATION_VERSION,
                     host_id: HostId::new("01JABCDEFGHJKMNPQRSTVWXYZ0"),
                     host_name: "box".into(),

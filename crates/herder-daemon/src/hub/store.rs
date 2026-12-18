@@ -501,17 +501,19 @@ impl HubStore {
             Ok((summary, host, row.get::<_, Option<Seq>>(2)?, account))
         })?;
         let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        let need_you = |id: &SessionId| {
-            rows.iter()
-                .filter(|(child, ..)| {
-                    child.parent.as_ref() == Some(id)
-                        && matches!(
-                            child.status,
-                            SessionStatus::NeedsYou | SessionStatus::NeedsLogin
-                        )
-                })
-                .count() as u32
-        };
+        // A refresh holds the hub store. Count children once instead of scanning the
+        // entire fleet for every parent while control requests wait for the same lock.
+        let mut need_you = BTreeMap::new();
+        for (child, ..) in &rows {
+            if let Some(parent) = &child.parent
+                && matches!(
+                    child.status,
+                    SessionStatus::NeedsYou | SessionStatus::NeedsLogin
+                )
+            {
+                *need_you.entry(parent).or_insert(0_u32) += 1;
+            }
+        }
         Ok(rows
             .iter()
             .filter_map(|(summary, host, head, account)| {
@@ -527,7 +529,10 @@ impl HubStore {
                     project_id: (!summary.chat).then(|| summary.project_id.clone()),
                     chat: summary.chat,
                     account_id: account.as_ref()?.account_id.clone(),
-                    children_need_you: need_you(&summary.session_id),
+                    children_need_you: need_you
+                        .get(&summary.session_id)
+                        .copied()
+                        .unwrap_or_default(),
                     queue: Vec::new(),
                     threads: Vec::new(),
                     origin: summary.origin.clone(),

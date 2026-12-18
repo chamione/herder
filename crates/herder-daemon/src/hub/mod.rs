@@ -9,7 +9,7 @@
 //! ([`auth::DeviceRole`]), so all it sees is its own replication cursors. Every host's journals and fleet index go into one database, `<data_dir>/db/hub.db`
 //! ([`HubStore`]). Clients get every replicated session, read-only ([`fleet`]).
 //!
-//! A host is online while its replication connection is open. The host pings an idle
+//! A host is online while its control connection is open. The host pings an idle
 //! connection, so one silent for [`LIVENESS_TIMEOUT`] is taken for a host that is gone and
 //! closed.
 //!
@@ -42,6 +42,12 @@
 //! owners' hosts that has Run work from hub on, over that host's replication connection
 //! ([`schedules`]); the host runs it in a session of its own
 //! ([`crate::session::hub_work`]).
+
+fn summary_hash(summary: &herder_protocol::SessionSummary) -> anyhow::Result<String> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+    Ok(STANDARD.encode(Sha256::digest(serde_json::to_vec(summary)?)))
+}
 
 mod artifact_storage;
 pub(crate) mod artifacts;
@@ -867,6 +873,7 @@ mod tests {
             let route = route::HubRoute::new(dir.to_path_buf(), None);
             let mut ws = client::dial(&config, &connector, &route).await.unwrap();
             let hello = herder_protocol::HostMessage::Hello(herder_protocol::HostHello {
+                backup_only: false,
                 addresses: Vec::new(),
                 fingerprint: None,
                 replication_version: herder_protocol::REPLICATION_VERSION,

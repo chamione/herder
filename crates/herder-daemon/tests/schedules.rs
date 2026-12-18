@@ -923,6 +923,7 @@ async fn replicating_as(hub: &Hub, host: &str, device: &DeviceKey, pair: bool) -
         .unwrap()
         .0;
     let hello = HostMessage::Hello(HostHello {
+        backup_only: false,
         addresses: Vec::new(),
         fingerprint: None,
         replication_version: REPLICATION_VERSION,
