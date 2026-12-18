@@ -36,6 +36,18 @@ or 256 KiB across all sessions. A larger indivisible record travels alone. A Web
 pong confirms that the hub has read preceding frames. Only a journal acknowledgement
 advances the durable cursor.
 
+### Checking an upgrade
+
+1. Keep the existing pairing and upgrade the hub and hosts in the same maintenance
+   window. Mixed replication versions disconnect after exchanging hellos.
+2. Check for `hub control connected` in the host log. Open a new relay connection and
+   check that the host lists the provider accounts the hub grants it.
+3. Check backup independently. Create a test session, wait for it to appear on the hub,
+   then verify that another change arrives after the session returns to idle. The
+   machine page shows when the latest backed-up change happened.
+4. If the host logs `backup paused`, inspect the reported error. A reachable hub or
+   a working relay alone cannot tell you whether the journal is up to date.
+
 ## Design
 
 ```
@@ -55,7 +67,7 @@ so a relayed connection needs no message of its own before the stream:
 2. **The hub asks the host to dial in, holding the app's bytes.** It reads the request and
    nothing after it, so the app's first frames wait in the hub's read buffer and the
    socket, bounded by TCP's window. It sends `HubMessage::RelayOpen { stream_id,
-   device_id }` on the host's control connection; the host opens a second, outbound
+   device_id }` on the host's control connection. The host opens a dedicated outbound
    connection to the hub with its own device key and asks for `/streams/<stream_id>`.
 3. **The hub answers both upgrades and splices the two.** `101` to the host, then to the
    app; from then on both connections carry binary frames only, and the hub copies each
@@ -92,7 +104,7 @@ What the hub decides is whether to forward at all:
 | Check | Refusal |
 | --- | --- |
 | The device is paired with the hub as a client (not a host device) | `forbidden` (403) |
-| The host replicates to this hub and its hello set `relay` | `unknown_host` (404) |
+| The host's control hello set `relay` | `unknown_host` (404) |
 | The host is connected, and opens its end within 10 s | `host_offline` (503) |
 | Streams open: at most 32 per device, 64 per host | `busy` (429) |
 
@@ -104,7 +116,7 @@ restart the app and the host both reconnect, and the app must not lose that race
 A host opts out with `[hub] relay = false`. The default is on: the route only widens who
 can *knock* (devices the hub knows, instead of devices on the LAN), never who gets in.
 
-### Why a connection per stream, not a multiplexed replication connection
+### Why each stream has its own connection
 
 The control connection carries the request to open a stream, never its bytes.
 
@@ -112,8 +124,9 @@ The control connection carries the request to open a stream, never its bytes.
   phone slows only its own replay. Multiplexing would need stream ids and credit windows
   written and tested by us, and the hub and host loops would have to stop handling one
   message at a time, which today is what makes a batch durable before its ack.
-- **Nothing shares a queue.** A 16 MB attachment in replication cannot delay a keystroke
-  in a relayed terminal, and one stream's lost packet stalls only that stream.
+- **Each stream has its own queue.** A relayed terminal can send keystrokes while a
+  backup socket waits for the hub to read an attachment. The streams still share link
+  bandwidth, so congestion can increase latency.
 - **Failures stay small.** A replication reconnect leaves open streams alone. A stream
   that breaks takes nothing else with it.
 - **The hub's work is a copy loop.** One frame read, one frame written, back-pressure
