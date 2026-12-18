@@ -193,6 +193,7 @@ pub async fn serve(
     )?))?;
     sessions.run_hub_work(Arc::new(session::hub_work::HubWork::new(
         Arc::clone(&auth),
+        config.path.clone(),
         config.hub_work,
     )))?;
     let secrets = Arc::new(hub::HostSecrets::default());

@@ -361,7 +361,12 @@ impl Daemon {
             })
             .unwrap();
         sessions
-            .run_hub_work(Arc::new(HubWork::on(auth, work, platform)))
+            .run_hub_work(Arc::new(HubWork::on(
+                auth,
+                dir.join("daemon.toml"),
+                work,
+                platform,
+            )))
             .unwrap();
         let replicator = Replicator {
             hub,

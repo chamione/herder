@@ -200,6 +200,16 @@ The owner has not reviewed these yet. Change them here before they are built:
   then authorizes it again for the person.
 - No hub, or a hub the host cannot reach now, fails the call as `unavailable`.
 
+### Decided in P36.9
+
+- Owners read and set a host's switch and cap from a client with `get_hub_work` and
+  `set_hub_work`, answered with `hub_work` (`HubWorkSettings { run, max_permission }`).
+  They are commands of their own, not keys of `get_settings`: they apply at once, and a hub,
+  which takes no work, refuses them with `unsupported`. Members are refused.
+- The host writes the change to its `daemon.toml` `[hub_work]` table and applies it at
+  once: it sends its new facts to its hub straight away, so the hub places work by them from
+  then on. A run it holds already carries on.
+
 ### Decided in P36.5
 
 - `spawn` goes through the hub only when this machine lacks one of its `needs`; a child
@@ -234,6 +244,7 @@ The owner has not reviewed these yet. Change them here before they are built:
 | `herder-store` | Schedules and runs in the hub's store. A host's Run work from hub switch and permission cap. Sessions whose parent is on another host. |
 | `herder-protocol` | Schedule commands and events. Host facts reported to the hub. Hub-to-host work messages: offer a run or child, lease renewal, release, takeover. Task commands and child reports carried through the hub. `parent_host` on `session_created`, `host_id` on `child_spawned`. |
 | `herder-protocol` (P36.8) | `schedule_command` from a host to its hub, for a person: one of the seven schedule commands, answered with `schedule_command_result`. The hub takes it only from a host whose facts name one of its owners, and authorizes it by the person's role on the hub. |
+| `herder-protocol` (P36.9) | `get_hub_work` and `set_hub_work`, owners only, answered with `hub_work`: a host's Run work from hub and permission cap, written to its `daemon.toml` and sent to its hub at once. |
 | `herder-tasktools` | The `schedule` tool. `needs` on `spawn`. |
 
 ## Layers
@@ -257,9 +268,12 @@ Each layer lands on a product that already works end to end.
 7. **[P36.6](https://github.com/herder-sh/herder/issues/1167) Leases: takeover and release.** Takeover when a machine sleeps, release when it
    runs out of accounts.
 8. **[P36.7](https://github.com/herder-sh/herder/issues/1168) Jobs in the apps.** The Jobs list and job page with run history on Mac, iPhone
-   and Linux, plus Run work from hub and the permission cap on a machine's page.
+   and Linux.
+9. **[P36.9](https://github.com/herder-sh/herder/issues/1189) [CONTRACT] Owners read and set a machine's hub work settings.**
+10. **P36.10 A machine's hub work settings in the apps.** Run work from hub and the
+    permission cap on a machine's page, on Mac, iPhone and Linux.
 
-Until P36.7 lands, a machine's switch and cap are set in its `daemon.toml`. Turn the switch
+Until P36.10 lands, a machine's switch and cap are set in its `daemon.toml`. Turn the switch
 off there on the work laptop before P36.2 ships, because it defaults to on.
 
 ## Done when

@@ -299,6 +299,8 @@ impl Replicator {
                     }
                     () = Working::changed(&mut working) => {
                         if let Some(working) = &mut working {
+                            // An owner's change of Run work from hub reaches the hub at once.
+                            working.send_facts(&self.sessions, &mut ws).await?;
                             working.send_updates(&mut ws).await?;
                         }
                     }
@@ -678,7 +680,8 @@ impl Working {
         }
     }
 
-    /// Returns when a run has news for the hub; never without hub work.
+    /// Returns when a run, or the hub work's settings, have news for the hub; never without
+    /// hub work.
     async fn changed(working: &mut Option<Self>) {
         let Some(working) = working else {
             return std::future::pending().await;

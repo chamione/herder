@@ -838,6 +838,13 @@ fn client_fixtures() -> Vec<ClientMessage> {
         }),
         command(CommandBody::SetResourceLimits { max_turns: 6 }),
         command(CommandBody::GetSettings),
+        command(CommandBody::GetHubWork),
+        command(CommandBody::SetHubWork {
+            settings: HubWorkSettings {
+                run: false,
+                max_permission: PermissionMode::AutoEdit,
+            },
+        }),
         command(CommandBody::GetUsageSummary {
             period: UsagePeriod::Day,
         }),
@@ -1295,6 +1302,15 @@ fn server_fixtures() -> Vec<ServerMessage> {
                     used_bytes: 420_000_000_000,
                 }),
                 local_hub: false,
+            },
+        },
+        ServerMessage::CommandAccepted {
+            command_id: CommandId::new("01J9COMMAND"),
+            result: CommandResult::HubWork {
+                settings: HubWorkSettings {
+                    run: true,
+                    max_permission: PermissionMode::FullAccess,
+                },
             },
         },
         ServerMessage::CommandAccepted {

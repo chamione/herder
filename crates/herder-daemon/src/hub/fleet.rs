@@ -773,6 +773,8 @@ fn target(command: &CommandBody) -> Option<&SessionId> {
         | CommandBody::AddEndpointAccount { .. }
         | CommandBody::SetResourceLimits { .. }
         | CommandBody::GetSettings
+        | CommandBody::GetHubWork
+        | CommandBody::SetHubWork { .. }
         | CommandBody::SetSettings { .. }
         | CommandBody::RestartDaemon
         | CommandBody::UpdateDaemon { .. }

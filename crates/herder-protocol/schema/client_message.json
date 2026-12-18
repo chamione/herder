@@ -1886,6 +1886,37 @@
           ]
         },
         {
+          "description": "Read whether this host takes work from its hub, and the highest permission mode it\nruns that work in: the `[hub_work]` table of its config file. Owners only. Answered\nwith `hub_work`. It changes nothing, so a resend is answered afresh. Refused with\n`unsupported` on a hub, which takes no work.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "get_hub_work"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Set whether this host takes work from its hub, and the highest permission mode it runs\nthat work in; owners only. Written to the `[hub_work]` table of its config file and\napplied at once: the host reports them to its hub straight away, so the hub places\nwork by them from then on. A run the host holds already carries on. Answered with\n`hub_work`, as applied. Refused with `unsupported` on a hub, which takes no work, and\nwith `internal` when the config file cannot be written, changing nothing.",
+          "type": "object",
+          "properties": {
+            "settings": {
+              "description": "The settings, replacing the host's.",
+              "$ref": "#/$defs/HubWorkSettings"
+            },
+            "type": {
+              "type": "string",
+              "const": "set_hub_work"
+            }
+          },
+          "required": [
+            "type",
+            "settings"
+          ]
+        },
+        {
           "description": "List a folder on the host, to pick a repository; owners only. Answered with\n`directory`. It changes nothing, so a resend is answered afresh.",
           "type": "object",
           "properties": {
@@ -5081,6 +5112,24 @@
     "HostId": {
       "description": "Identifies a host running a daemon; a ULID string, opaque to receivers.",
       "type": "string"
+    },
+    "HubWorkSettings": {
+      "description": "The `[hub_work]` table of a host: whether it takes work from its hub, its scheduled runs\nand children placed on it (`docs/specs/scheduled-jobs.md`), and the highest permission\nmode it runs that work in. The host reports both to its hub in its facts.",
+      "type": "object",
+      "properties": {
+        "max_permission": {
+          "description": "Highest permission for hub work: the mode a run or child asks is capped at it; full\naccess unless the owner lowered it.",
+          "$ref": "#/$defs/PermissionMode"
+        },
+        "run": {
+          "description": "Run work from hub; on unless the owner turned it off.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "run",
+        "max_permission"
+      ]
     },
     "Image": {
       "description": "An image file a client sends: with a prompt, or as a project's icon.",

@@ -1749,6 +1749,8 @@ pub fn authorize(role: Role, command: &CommandBody) -> Result<(), ErrorInfo> {
         command,
         CommandBody::GetSettings
             | CommandBody::SetSettings { .. }
+            | CommandBody::GetHubWork
+            | CommandBody::SetHubWork { .. }
             | CommandBody::SetResourceLimits { .. }
             | CommandBody::RestartDaemon
             | CommandBody::UpdateDaemon { .. }
@@ -2543,6 +2545,31 @@ mod tests {
             CommandBody::RestartDaemon,
             CommandBody::UpdateDaemon {
                 when: herder_protocol::UpdateWhen::Idle,
+            },
+        ];
+        for command in &commands {
+            assert!(authorize(alice.role, command).is_ok());
+        }
+        alice.role = Role::Member;
+        for command in &commands {
+            assert_eq!(
+                authorize(alice.role, command).unwrap_err().code,
+                ErrorCode::Forbidden
+            );
+        }
+    }
+
+    #[test]
+    fn only_owners_may_read_or_set_hub_work() {
+        let (_tmp, auth) = open();
+        let mut alice = auth.legacy_user("alice", Role::Owner, "fp-a");
+        let commands = [
+            CommandBody::GetHubWork,
+            CommandBody::SetHubWork {
+                settings: herder_protocol::HubWorkSettings {
+                    run: false,
+                    max_permission: herder_protocol::PermissionMode::Ask,
+                },
             },
         ];
         for command in &commands {

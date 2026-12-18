@@ -1379,6 +1379,8 @@
                   "set_settings",
                   "restart_daemon",
                   "update_daemon",
+                  "get_hub_work",
+                  "set_hub_work",
                   "list_directory",
                   "add_project",
                   "clone_project",

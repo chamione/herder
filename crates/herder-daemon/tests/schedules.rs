@@ -31,7 +31,7 @@ use herder_daemon::worktree::Worktrees;
 use herder_daemon::ws::{Host, Tls};
 use herder_protocol::{
     AccountHeadroom, AccountId, CommandBody, CommandResult, ErrorCode, HostFacts, HostHello,
-    HostId, HostMessage, HubMessage, PermissionMode, Project, ProjectId, Provider,
+    HostId, HostMessage, HubMessage, HubWorkSettings, PermissionMode, Project, ProjectId, Provider,
     REPLICATION_VERSION, Role, RunState, RunUpdate, ScheduleId, ScheduleRun, ScheduleSpec,
     ScheduleTime, SessionId, SessionStatus, Timestamp, TurnId, UserId,
 };
@@ -317,6 +317,8 @@ struct HostDaemon {
     repo: PathBuf,
     /// The owner's user on the host.
     owner: UserId,
+    /// Its config file, which owners' changes of its hub work are written to.
+    config: PathBuf,
 }
 
 /// How a [`HostDaemon`] differs from the plain one.
@@ -387,7 +389,9 @@ impl HostDaemon {
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("fixtures/session")
             .join(options.script);
-        let hub_work = HubWork::new(auth, work).checkpoint_every(Duration::from_millis(200));
+        let config = dir.join("daemon.toml");
+        let hub_work =
+            HubWork::new(auth, config.clone(), work).checkpoint_every(Duration::from_millis(200));
         if let Some(clock) = &options.clock {
             let time = Arc::clone(&clock.0);
             hub_work
@@ -481,7 +485,16 @@ impl HostDaemon {
             dir: data_dir,
             repo: clone,
             owner: identity.user_id,
+            config,
         }
+    }
+
+    /// Runs `command` as the host's owner, as their client sends it.
+    async fn command(&self, command: CommandBody) -> CommandResult {
+        let (sessions, owner) = (self.sessions.clone(), self.owner.clone());
+        self.runtime
+            .run(async move { sessions.handle(owner, command).await.unwrap() })
+            .await
     }
 
     /// The host's sessions.
@@ -702,6 +715,75 @@ async fn a_cron_job_and_a_one_shot_job_run_on_the_eligible_host() {
         laptop.sessions().await.is_empty(),
         "a host with Run work from hub off gets no work"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_turning_run_work_from_hub_off_stops_the_hub_placing_work_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2027-01-15T02:59:00Z");
+    let hub = Hub::start(&tmp.path().join("hub"), 0, &clock).await;
+    let devbox = HostDaemon::start(
+        &tmp.path().join("devbox"),
+        "devbox",
+        "alice",
+        on(),
+        hub.host_config("devbox"),
+    )
+    .await;
+    hub.online(&["devbox"]).await;
+    let settings = |run| CommandResult::HubWork {
+        settings: HubWorkSettings {
+            run,
+            max_permission: PermissionMode::AutoEdit,
+        },
+    };
+
+    let off = CommandBody::SetHubWork {
+        settings: HubWorkSettings {
+            run: false,
+            max_permission: PermissionMode::AutoEdit,
+        },
+    };
+    assert_eq!(devbox.command(off).await, settings(false));
+    assert_eq!(
+        devbox.command(CommandBody::GetHubWork).await,
+        settings(false)
+    );
+    let file = std::fs::read_to_string(&devbox.config).unwrap();
+    assert!(
+        file.contains("[hub_work]") && file.contains("run = false"),
+        "kept in the config file: {file}"
+    );
+
+    // The hub hears of it at once, well before the next keepalive: offered the run, the host
+    // would decline it and be passed over for a minute.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let job_id = hub
+        .add(job(
+            "Nightly",
+            ScheduleTime::At(at("2027-01-16T00:00:00Z")),
+            3600,
+        ))
+        .await;
+    hub.run_now(&job_id).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(hub.runs(&job_id).await[0].state, RunState::Pending);
+    assert!(
+        devbox.sessions().await.is_empty(),
+        "no work while it is off"
+    );
+
+    let back_on = CommandBody::SetHubWork {
+        settings: HubWorkSettings {
+            run: true,
+            max_permission: PermissionMode::AutoEdit,
+        },
+    };
+    assert_eq!(devbox.command(back_on).await, settings(true));
+    let runs = hub
+        .runs_when(&job_id, |runs| runs[0].state == RunState::Done)
+        .await;
+    assert_eq!(runs[0].host_id, Some(HostId::new("devbox")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1866,6 +1866,24 @@
           ]
         },
         {
+          "description": "Whether a host takes work from its hub, and in what permission mode, answering\n`get_hub_work` and `set_hub_work`.",
+          "type": "object",
+          "properties": {
+            "settings": {
+              "description": "The settings, as in effect.",
+              "$ref": "#/$defs/HubWorkSettings"
+            },
+            "type": {
+              "type": "string",
+              "const": "hub_work"
+            }
+          },
+          "required": [
+            "type",
+            "settings"
+          ]
+        },
+        {
           "description": "The window in which the caller claims the hub `install_hub` ran as its first owner,\nwith `claim_ownership` and this code; the hub's, not this daemon's.",
           "type": "object",
           "properties": {
@@ -4198,6 +4216,24 @@
       "required": [
         "total_bytes",
         "used_bytes"
+      ]
+    },
+    "HubWorkSettings": {
+      "description": "The `[hub_work]` table of a host: whether it takes work from its hub, its scheduled runs\nand children placed on it (`docs/specs/scheduled-jobs.md`), and the highest permission\nmode it runs that work in. The host reports both to its hub in its facts.",
+      "type": "object",
+      "properties": {
+        "max_permission": {
+          "description": "Highest permission for hub work: the mode a run or child asks is capped at it; full\naccess unless the owner lowered it.",
+          "$ref": "#/$defs/PermissionMode"
+        },
+        "run": {
+          "description": "Run work from hub; on unless the owner turned it off.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "run",
+        "max_permission"
       ]
     },
     "Item": {

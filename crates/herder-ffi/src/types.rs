@@ -19,22 +19,22 @@ use herder_protocol::{
     DirectoryEntry, ErrorClass, ErrorCode, ErrorInfo, EscalationReason, Event, EventBody, FactId,
     FailoverSettings, FailoverTotal, FleetHost, FollowUp, FollowUpReason, FollowUpSettings,
     HistoryPart, HostId, HostNeed, HostReplication, HostResources, HostUsage, HubFailoverTotal,
-    HubStatus, HubUsageTotal, HubVolume, Image, Item, ItemBody, ItemId, LeftoverDecision,
-    LibrarySkill, LinkedHub, LogFormat, LogSettings, McpServerSettings, McpTransport, Mergeable,
-    Need, NewPerson, PasskeyAssertion, PasskeyChallenge, PasskeyCreation, PasskeyKey,
-    PasskeyRegistration, PermissionMode, PersonCard, PersonId, PersonInfo, PersonPasskey, PrState,
-    Pressure, Project, ProjectDiscovery, ProjectId, PromptFile, PromptId, Provider, ProviderBinary,
-    ProviderLogin, ProviderLoginState, ProviderReload, ProviderStatus, PublishedArtifact,
-    PullRequest, PushEnvironment, PushRegistration, QuestionId, QueuedPrompt, RefusedPasskey,
-    RegistrationResponse, Relay, RelayGrant, RemoteAccess, RemoteAccessSettings, ResourceSettings,
-    ReviewStatus, Role, Route, RouteState, RouteStatus, RunId, RunState, Schedule, ScheduleId,
-    ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, SecretAccess, SecretInfo, SecretRef,
-    SecretRequest, SecretSet, SecretStoreRequest, SecretValue, SessionHead, SessionId,
-    SessionOrigin, SessionSkill, SessionStatus, SessionUsage, SignIn, SignInPass, SignInRefusal,
-    SkillFile, SkillReload, SkillSource, SkillsStatus, TelemetrySettings, Terminal, TerminalId,
-    TerminalPurpose, ThreadLink, Timestamp, TitleSettings, TitleSource, TurnError, TurnId,
-    TurnUsage, UpdateStage, UpdateWhen, UsagePeriod, UsageTotal, UsageWindow, UserDevice, UserId,
-    UserInfo, WebArtifactSettings, WebArtifactStorage, WebArtifacts, WebArtifactsCheck,
+    HubStatus, HubUsageTotal, HubVolume, HubWorkSettings, Image, Item, ItemBody, ItemId,
+    LeftoverDecision, LibrarySkill, LinkedHub, LogFormat, LogSettings, McpServerSettings,
+    McpTransport, Mergeable, Need, NewPerson, PasskeyAssertion, PasskeyChallenge, PasskeyCreation,
+    PasskeyKey, PasskeyRegistration, PermissionMode, PersonCard, PersonId, PersonInfo,
+    PersonPasskey, PrState, Pressure, Project, ProjectDiscovery, ProjectId, PromptFile, PromptId,
+    Provider, ProviderBinary, ProviderLogin, ProviderLoginState, ProviderReload, ProviderStatus,
+    PublishedArtifact, PullRequest, PushEnvironment, PushRegistration, QuestionId, QueuedPrompt,
+    RefusedPasskey, RegistrationResponse, Relay, RelayGrant, RemoteAccess, RemoteAccessSettings,
+    ResourceSettings, ReviewStatus, Role, Route, RouteState, RouteStatus, RunId, RunState,
+    Schedule, ScheduleId, ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, SecretAccess,
+    SecretInfo, SecretRef, SecretRequest, SecretSet, SecretStoreRequest, SecretValue, SessionHead,
+    SessionId, SessionOrigin, SessionSkill, SessionStatus, SessionUsage, SignIn, SignInPass,
+    SignInRefusal, SkillFile, SkillReload, SkillSource, SkillsStatus, TelemetrySettings, Terminal,
+    TerminalId, TerminalPurpose, ThreadLink, Timestamp, TitleSettings, TitleSource, TurnError,
+    TurnId, TurnUsage, UpdateStage, UpdateWhen, UsagePeriod, UsageTotal, UsageWindow, UserDevice,
+    UserId, UserInfo, WebArtifactSettings, WebArtifactStorage, WebArtifacts, WebArtifactsCheck,
     WebArtifactsProbe, WireGuardEnrollment, WireGuardOffer, WireGuardPass, WireGuardSettings,
 };
 use serde_json::Value as Json;
@@ -1033,6 +1033,10 @@ pub enum CommandBody {
     UpdateDaemon {
         when: UpdateWhen,
     },
+    GetHubWork,
+    SetHubWork {
+        settings: HubWorkSettings,
+    },
     AddAccount {
         account_id: AccountId,
         provider: Provider,
@@ -1231,6 +1235,9 @@ pub enum CommandResult {
         restart_required: bool,
         data_dir: String,
         is_hub: bool,
+    },
+    HubWork {
+        settings: HubWorkSettings,
     },
     OwnershipClaim {
         code: String,
@@ -2164,6 +2171,12 @@ pub struct DaemonSettings {
     pub follow_ups: FollowUpSettings,
     pub mcp_servers: Vec<McpServerSettings>,
     pub telemetry: TelemetrySettings,
+}
+
+#[uniffi::remote(Record)]
+pub struct HubWorkSettings {
+    pub run: bool,
+    pub max_permission: PermissionMode,
 }
 
 #[uniffi::remote(Record)]

@@ -20,6 +20,11 @@
 //!
 //! The runs are kept in memory only: a restart closes the turns it cut short, and the run, its
 //! lease unrenewed, goes to another host.
+//!
+//! Owners change Run work from hub and the permission cap from a client (`set_hub_work`). The
+//! change is written to the config file's `[hub_work]` table and applies at once: the host's
+//! facts change, and its hub connection sends them straight away, so the hub places work by
+//! them. A run the host holds already carries on.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -27,9 +32,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use herder_protocol::{
-    Account, AccountHeadroom, CommandBody, CommandResult, ErrorClass, ErrorCode, EventBody,
-    HostFacts, HostMessage, ItemBody, Need, PermissionMode, PersonId, Provider, ReleaseReason,
-    Role, RunId, RunOffer, RunUpdate, SessionId, SessionStatus, Timestamp, UserId,
+    Account, AccountHeadroom, CommandBody, CommandResult, ErrorClass, ErrorCode, ErrorInfo,
+    EventBody, HostFacts, HostMessage, HubWorkSettings, ItemBody, Need, PermissionMode, PersonId,
+    Provider, ReleaseReason, Role, RunId, RunOffer, RunUpdate, SessionId, SessionStatus, Timestamp,
+    UserId,
 };
 use jiff::SignedDuration;
 use tokio::sync::watch;
@@ -91,7 +97,12 @@ impl Platform {
 /// The runs the hub handed this host.
 pub struct HubWork {
     auth: Arc<Auth>,
-    config: HubWorkConfig,
+    /// The config file whose `[hub_work]` table a change is written to.
+    path: PathBuf,
+    /// The settings in effect; locked across a change, so changes apply one at a time.
+    config: tokio::sync::Mutex<HubWorkConfig>,
+    /// A copy of `config`, read without waiting for a change to be written.
+    current: Mutex<HubWorkConfig>,
     /// What this machine is, as found when the daemon started.
     platform: Platform,
     /// The wall clock leases are kept by; the system's unless a test set one.
@@ -99,7 +110,7 @@ pub struct HubWork {
     /// How often runs are checkpointed.
     checkpoint_every: Duration,
     runs: Mutex<HashMap<RunId, Held>>,
-    /// Bumped whenever a run has news for the hub.
+    /// Bumped whenever a run, or the settings, have news for the hub.
     changed: watch::Sender<u64>,
 }
 
@@ -131,17 +142,20 @@ enum RunEnd {
 }
 
 impl HubWork {
-    /// The hub work of a host whose owners are `auth`'s, as `config` allows it.
-    pub fn new(auth: Arc<Auth>, config: HubWorkConfig) -> Self {
-        Self::on(auth, config, Platform::this())
+    /// The hub work of a host whose owners are `auth`'s, as `config`, the `[hub_work]` table
+    /// of its config file at `path`, allows it.
+    pub fn new(auth: Arc<Auth>, path: PathBuf, config: HubWorkConfig) -> Self {
+        Self::on(auth, path, config, Platform::this())
     }
 
     /// The hub work of a host on `platform`, as [`Self::new`]; tests run machines of other
     /// kinds on one.
-    pub fn on(auth: Arc<Auth>, config: HubWorkConfig, platform: Platform) -> Self {
+    pub fn on(auth: Arc<Auth>, path: PathBuf, config: HubWorkConfig, platform: Platform) -> Self {
         Self {
             auth,
-            config,
+            path,
+            config: tokio::sync::Mutex::new(config),
+            current: Mutex::new(config),
             platform,
             clock: OnceLock::new(),
             checkpoint_every: CHECKPOINT_EVERY,
@@ -177,14 +191,46 @@ impl HubWork {
         &self.platform
     }
 
+    /// The settings in effect.
+    fn current(&self) -> HubWorkConfig {
+        // A copy written whole, so a poisoned lock still holds a consistent one.
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Whether Run work from hub is on.
     pub(crate) fn takes_work(&self) -> bool {
-        self.config.run
+        self.current().run
     }
 
     /// The most a session the hub hands this host may do.
     pub(crate) fn max_permission(&self) -> PermissionMode {
-        self.config.max_permission
+        self.current().max_permission
+    }
+
+    /// Run work from hub and the permission cap, as in effect.
+    pub fn settings(&self) -> HubWorkSettings {
+        self.current().into()
+    }
+
+    /// Writes `settings` to the config file and applies them at once: the hub connection sends
+    /// the new facts straight away. Returns them as applied.
+    pub async fn set(&self, settings: HubWorkSettings) -> Result<HubWorkSettings, ErrorInfo> {
+        let mut config = self.config.lock().await;
+        let new = HubWorkConfig::from(settings);
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || crate::config::set_hub_work(&path, new))
+            .await
+            .map_err(|err| internal(format!("{err}")))?
+            .map_err(|err| internal(format!("{err:#}")))?;
+        *config = new;
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = new;
+        info!(
+            run = new.run,
+            max_permission = ?new.max_permission,
+            "an owner changed the host's hub work"
+        );
+        self.notify();
+        Ok(settings)
     }
 
     /// Who the hub's work runs as here: the host's first owner.
@@ -257,8 +303,8 @@ impl HubWork {
                 .collect(),
             running_sessions: u32::try_from(running).unwrap_or(u32::MAX),
             owners: self.owners(),
-            run_hub_work: self.config.run,
-            max_permission: self.config.max_permission,
+            run_hub_work: self.takes_work(),
+            max_permission: self.max_permission(),
         }
     }
 
@@ -277,7 +323,7 @@ impl HubWork {
     /// this host still has of it is stale, and stops.
     pub(crate) fn offered(&self, sessions: &SessionManager, offer: RunOffer) -> HostMessage {
         let run_id = offer.run_id.clone();
-        let refusal = if !self.config.run {
+        let refusal = if !self.takes_work() {
             Some("Run work from hub is off")
         } else if self.auth.owner().is_none() {
             Some("this host has no owner to run it as")
@@ -555,10 +601,7 @@ impl SessionManager {
                     account_id: None,
                     provider: offer.provider.clone(),
                     model: offer.model.clone(),
-                    permission_mode: Some(cap_permission(
-                        offer.permission,
-                        work.config.max_permission,
-                    )),
+                    permission_mode: Some(cap_permission(offer.permission, work.max_permission())),
                     failover_pin: None,
                 },
             )
@@ -790,6 +833,13 @@ fn headroom(account: &Account, now: Timestamp) -> Option<u8> {
         .reduce(f64::max)?;
     // Clamped to 0..=100 first, so the cast cannot truncate.
     Some((100.0 - used.clamp(0.0, 100.0)).floor() as u8)
+}
+
+fn internal(message: String) -> ErrorInfo {
+    ErrorInfo {
+        code: ErrorCode::Internal,
+        message,
+    }
 }
 
 /// Whether Xcode is installed: on macOS, the developer directory is inside an app, not only

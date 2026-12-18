@@ -1002,6 +1002,18 @@ impl SessionManager {
                 return self.remove_project(&project_id).await;
             }
             CommandBody::UseHubAccounts => return self.use_hub_accounts().await,
+            CommandBody::GetHubWork => {
+                let work = self.hub_work().ok_or_else(no_hub_work)?;
+                return Ok(CommandResult::HubWork {
+                    settings: work.settings(),
+                });
+            }
+            CommandBody::SetHubWork { settings } => {
+                let work = self.hub_work().ok_or_else(no_hub_work)?;
+                return Ok(CommandResult::HubWork {
+                    settings: work.set(settings).await?,
+                });
+            }
             CommandBody::SetProjectIcon { project_id, icon } => {
                 return self.set_project_icon(&project_id, icon).await;
             }
@@ -3002,6 +3014,14 @@ pub fn changes_nothing(command: &CommandBody) -> bool {
             | CommandBody::GetBotMemory { .. }
             | CommandBody::ListPeople
             | CommandBody::GetSecretToStore { .. }
+    )
+}
+
+/// The refusal of hub work's settings on a daemon that takes no work from a hub.
+fn no_hub_work() -> ErrorInfo {
+    error(
+        ErrorCode::Unsupported,
+        "this daemon takes no work from a hub",
     )
 }
 

@@ -838,6 +838,24 @@ impl Default for HubWorkConfig {
     }
 }
 
+impl From<HubWorkConfig> for herder_protocol::HubWorkSettings {
+    fn from(config: HubWorkConfig) -> Self {
+        Self {
+            run: config.run,
+            max_permission: config.max_permission,
+        }
+    }
+}
+
+impl From<herder_protocol::HubWorkSettings> for HubWorkConfig {
+    fn from(settings: herder_protocol::HubWorkSettings) -> Self {
+        Self {
+            run: settings.run,
+            max_permission: settings.max_permission,
+        }
+    }
+}
+
 /// Whether the daemon shares diagnostics: the `[telemetry]` table.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -2360,6 +2378,23 @@ fn unplace(table: &mut toml_edit::Table) {
     }
 }
 
+/// Writes `work` as the `[hub_work]` table of the config file at `path`, keeping the rest of
+/// the file as written. Only a file that still loads replaces it.
+pub fn set_hub_work(path: &Path, work: HubWorkConfig) -> Result<()> {
+    edit_file(path, |doc, _| {
+        let mut edit = Edit { doc, path };
+        let mode = match work.max_permission {
+            PermissionMode::ReadOnly => "read_only",
+            PermissionMode::Ask => "ask",
+            PermissionMode::AutoEdit => "auto_edit",
+            PermissionMode::FullAccess => "full_access",
+        };
+        edit.set(&["hub_work"], "run", Some(work.run.into()))?;
+        edit.set(&["hub_work"], "max_permission", Some(mode.into()))
+    })?;
+    Ok(())
+}
+
 /// Changes the config file at `path` from the settings `old` it holds to `new`: only the keys
 /// whose value changed are written, keeping a comment after each, so the file keeps every key
 /// it leaves at its default and the rest as written. A key set back to its default stays in
@@ -3130,6 +3165,27 @@ mod tests {
         );
         let path = write(home.path(), "[hub_work]\nmax_permission = \"root\"\n");
         assert!(Config::load_file(&path).is_err());
+    }
+
+    #[test]
+    fn hub_work_is_written_to_its_own_table_keeping_the_rest_of_the_file() {
+        let home = tempfile::tempdir().unwrap();
+        let path = write(home.path(), "# mine\n[log]\nlevel = \"debug\"\n");
+        let off = HubWorkConfig {
+            run: false,
+            max_permission: PermissionMode::Ask,
+        };
+        set_hub_work(&path, off).unwrap();
+        let config = Config::load_file(&path).unwrap();
+        assert_eq!(config.hub_work, off);
+        assert_eq!(config.settings().log.level, "debug");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# mine\n"), "{text}");
+        set_hub_work(&path, HubWorkConfig::default()).unwrap();
+        assert_eq!(
+            Config::load_file(&path).unwrap().hub_work,
+            HubWorkConfig::default()
+        );
     }
 
     #[test]

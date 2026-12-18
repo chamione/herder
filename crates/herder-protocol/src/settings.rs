@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountId, FailoverSettings, ProjectId, Provider, SecretRef};
+use crate::{AccountId, FailoverSettings, PermissionMode, ProjectId, Provider, SecretRef};
 
 /// Every daemon-wide setting of the daemon's config file, as values in effect when the file
 /// is loaded: a key the file leaves out shows its default. Accounts, projects and the hub
@@ -48,6 +48,18 @@ pub struct DaemonSettings {
     /// turns it on.
     #[serde(default)]
     pub telemetry: TelemetrySettings,
+}
+
+/// The `[hub_work]` table of a host: whether it takes work from its hub, its scheduled runs
+/// and children placed on it (`docs/specs/scheduled-jobs.md`), and the highest permission
+/// mode it runs that work in. The host reports both to its hub in its facts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HubWorkSettings {
+    /// Run work from hub; on unless the owner turned it off.
+    pub run: bool,
+    /// Highest permission for hub work: the mode a run or child asks is capped at it; full
+    /// access unless the owner lowered it.
+    pub max_permission: PermissionMode,
 }
 
 /// The `[telemetry]` table: whether the daemon shares diagnostics, traces and errors with

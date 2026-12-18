@@ -627,6 +627,21 @@ pub enum CommandBody {
         /// When to restart, which ends the turns running then.
         when: UpdateWhen,
     },
+    /// Read whether this host takes work from its hub, and the highest permission mode it
+    /// runs that work in: the `[hub_work]` table of its config file. Owners only. Answered
+    /// with `hub_work`. It changes nothing, so a resend is answered afresh. Refused with
+    /// `unsupported` on a hub, which takes no work.
+    GetHubWork,
+    /// Set whether this host takes work from its hub, and the highest permission mode it runs
+    /// that work in; owners only. Written to the `[hub_work]` table of its config file and
+    /// applied at once: the host reports them to its hub straight away, so the hub places
+    /// work by them from then on. A run the host holds already carries on. Answered with
+    /// `hub_work`, as applied. Refused with `unsupported` on a hub, which takes no work, and
+    /// with `internal` when the config file cannot be written, changing nothing.
+    SetHubWork {
+        /// The settings, replacing the host's.
+        settings: crate::HubWorkSettings,
+    },
     /// List a folder on the host, to pick a repository; owners only. Answered with
     /// `directory`. It changes nothing, so a resend is answered afresh.
     ListDirectory {

@@ -787,6 +787,12 @@ pub enum CommandResult {
         /// Whether the daemon is a hub; set where it starts, not here.
         is_hub: bool,
     },
+    /// Whether a host takes work from its hub, and in what permission mode, answering
+    /// `get_hub_work` and `set_hub_work`.
+    HubWork {
+        /// The settings, as in effect.
+        settings: crate::HubWorkSettings,
+    },
     /// The window in which the caller claims the hub `install_hub` ran as its first owner,
     /// with `claim_ownership` and this code; the hub's, not this daemon's.
     OwnershipClaim {
