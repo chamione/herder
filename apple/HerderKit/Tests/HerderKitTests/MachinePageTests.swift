@@ -122,13 +122,18 @@ struct BackupFreshnessTests {
 
     @Test func saysHowFarTheHubGot() throws {
         let now = try #require(Timestamp.date("2026-10-26T10:03:00Z"))
-        #expect(Fleet.freshness(nil, now: now) == "")
-        #expect(Fleet.freshness(replication(last: nil, lagMs: nil), now: now) == "Nothing backed up yet")
-        #expect(Fleet.freshness(replication(last: "2026-10-26T10:00:00Z", lagMs: 400), now: now) == "Caught up · 3m ago")
-        #expect(Fleet.freshness(replication(last: "2026-10-26T10:00:00Z", lagMs: 600_000), now: now)
-            == "Last change held 3m ago")
-        #expect(Fleet.freshness(replication(last: "2026-10-26T10:00:00Z", lagMs: nil), now: now)
-            == "Last change held 3m ago")
+        func status(_ online: Bool?, _ sample: HostReplication?, enabled: Bool = true, pending: Int = 0) -> String {
+            Fleet.backupStatus(online: online, enabled: enabled, pending: pending, replication: sample, now: now)
+        }
+        let recent = replication(last: "2026-10-26T10:00:00Z", lagMs: 400)
+        #expect(status(true, recent, pending: 2) == "Connected to hub · 2 sessions awaiting backup")
+        #expect(status(nil, recent) == "Hub status unavailable")
+        #expect(status(true, nil) == "Connected to hub · Backup status unavailable")
+        #expect(status(true, recent, enabled: false) == "Connected to hub · Backup off")
+        #expect(status(true, replication(last: nil, lagMs: nil)) == "Connected to hub · Nothing backed up yet")
+        #expect(status(false, recent) == "Disconnected from hub · Latest backed-up change 3m ago")
+        #expect(status(true, replication(last: "2026-10-26T10:00:00Z", lagMs: 600_000))
+            == "Connected to hub · Latest backed-up change 3m ago · Last batch delayed")
     }
 }
 

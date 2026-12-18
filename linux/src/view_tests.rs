@@ -1637,6 +1637,7 @@ fn a_machine_page_shows_its_sections_and_sends_their_changes() {
         "Back up sessions",
         "Secrets",
         "Linked to home-hub",
+        "Connected to hub · Backup status unavailable",
         "Fetch secrets from home-hub",
         "Public addresses",
         "home.example.net:7447",

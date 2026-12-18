@@ -126,18 +126,22 @@ extension Fleet {
         }
     }
 
-    /// How far the hub has got with a host's sessions, from what it reports of the host:
-    /// "Caught up · 3m ago" while its last batch came in close behind the host.
-    nonisolated static func freshness(_ replication: HostReplication?, now: Date) -> String {
-        guard let replication else { return "" }
-        guard let last = replication.lastEventAt.flatMap(Timestamp.date) else { return "Nothing backed up yet" }
+    /// Last batch lag describes the past. Only the live hub can report this link.
+    nonisolated static func backupStatus(online: Bool?, enabled: Bool, pending: Int,
+                                          replication: HostReplication?, now: Date) -> String {
+        guard let online else { return "Hub status unavailable" }
+        let link = online ? "Connected to hub" : "Disconnected from hub"
+        guard enabled else { return "\(link) · Backup off" }
+        if pending == 1 { return "\(link) · 1 session awaiting backup" }
+        if pending > 1 { return "\(link) · \(pending) sessions awaiting backup" }
+        guard let replication else { return "\(link) · Backup status unavailable" }
+        guard let last = replication.lastEventAt.flatMap(Timestamp.date) else {
+            return "\(link) · Nothing backed up yet"
+        }
         let age = "\(Timestamp.age(last, now: now)) ago"
-        guard let lag = replication.lagMs, lag <= caughtUpLagMs else { return "Last change held \(age)" }
-        return "Caught up · \(age)"
+        let delayed = (replication.lagMs ?? 0) > 60_000 ? " · Last batch delayed" : ""
+        return "\(link) · Latest backed-up change \(age)\(delayed)"
     }
-
-    /// The most a batch may lag the host for the hub to count as caught up with it.
-    nonisolated static let caughtUpLagMs: UInt64 = 60_000
 }
 
 /// A machine's Backup section: the hub it is linked to and how far that got, its Back up
@@ -187,11 +191,18 @@ struct BackupSection: View {
     @ViewBuilder private func linked(_ hub: LinkedHub) -> some View {
         let paired = fleet.pairedHub(hub)
         // How far it got moves with every event the hub takes in: `liveMachines`.
-        let replication = fleet.liveMachines.first { $0.hostId == paired?.hostId }?.hub?.hosts
-            .first { $0.hostId == machine.hostId }
+        let live = fleet.liveMachines.first { $0.hostId == paired?.hostId && $0.connection == .connected }
+        let online = live?.hosts.first { $0.hostId == machine.hostId }?.online
+        let replication = live?.hub?.hosts.first { $0.hostId == machine.hostId }
+        // Archived sessions may have expired and moved sessions belong to another machine.
+        let held = Set(live?.sessions.filter { $0.hostId == machine.hostId }.map(\.sessionId) ?? [])
+        let pending = machine.sessions.filter {
+            $0.status != .archived && $0.status != .moved && !held.contains($0.sessionId)
+        }.count
+        let status = Fleet.backupStatus(online: online, enabled: hub.backup, pending: pending,
+                                        replication: replication, now: .now)
         SettingRow(label: paired.map { "Linked to \($0.name)" } ?? "Linked to a hub",
-                   hint: paired == nil ? "That hub isn’t on this device" : hub.backup
-                       ? Fleet.freshness(replication, now: .now) : "Used for secrets only") {
+                   hint: paired == nil ? "That hub isn’t on this device" : status) {
             Button("Unlink…") { removal = unlinking(from: hub, named: paired?.name) }
                 .buttonStyle(.danger)
                 .controlSize(.small)

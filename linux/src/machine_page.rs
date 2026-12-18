@@ -347,9 +347,9 @@ impl Sections {
         );
 
         let backup = self.state.borrow().backup.get(&machine.host_id).cloned();
-        let replication = self.replication(&machine, backup.as_ref(), &all);
+        let status = backup_status(&machine, backup.as_ref(), &all);
         let backup_key = format!(
-            "{runs_sessions}{owner}{connected}{backup:?}{replication:?}{:?}{:?}{}",
+            "{runs_sessions}{owner}{connected}{backup:?}{status}{:?}{:?}{}",
             self.error(&machine.host_id, "backup"),
             self.working(&machine.host_id, "backup"),
             backup_hubs(&machine.host_id, &all)
@@ -359,7 +359,7 @@ impl Sections {
         );
         slots[BACKUP].draw(backup_key, || {
             (runs_sessions && owner && connected).then(|| {
-                self.backup(&machine, &all, backup.as_ref(), replication.as_ref())
+                self.backup(&machine, &all, backup.as_ref(), &status)
                     .upcast()
             })
         });
@@ -684,23 +684,6 @@ impl Sections {
         });
     }
 
-    /// How far the paired hub got with `machine`, as it reports.
-    fn replication(
-        &self,
-        machine: &Machine,
-        backup: Option<&Asked<BackupLink>>,
-        all: &[Machine],
-    ) -> Option<HostReplication> {
-        let Some(Asked::Answered(BackupLink::Linked(linked))) = backup else {
-            return None;
-        };
-        paired_hub(linked, all)?
-            .hub?
-            .hosts
-            .into_iter()
-            .find(|host| host.host_id == machine.host_id)
-    }
-
     /// A machine's Backup section: the hub it is linked to and how far that got, Unlink, and
     /// its Back up switch; or the ways to get a hub to back up to.
     // screen: backup
@@ -709,7 +692,7 @@ impl Sections {
         machine: &Machine,
         all: &[Machine],
         link: Option<&Asked<BackupLink>>,
-        replication: Option<&HostReplication>,
+        status: &str,
     ) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder().title("Backup").build();
         let working = self.working(&machine.host_id, "backup");
@@ -732,13 +715,7 @@ impl Sections {
                             format!("Linked to {}", hub.name)
                         }),
                     ))
-                    .subtitle(glib::markup_escape_text(&if paired.is_none() {
-                        "That hub isn’t on this device".to_owned()
-                    } else if linked.backup {
-                        freshness(replication, Timestamp::now())
-                    } else {
-                        "Used for secrets only".to_owned()
-                    }))
+                    .subtitle(glib::markup_escape_text(status))
                     .build();
                 let unlink = design::button("Unlink…", Kind::Danger);
                 unlink.set_valign(gtk::Align::Center);
@@ -1989,23 +1966,80 @@ fn granted(sets: Option<usize>) -> String {
     }
 }
 
-/// The most a batch may lag the host for the hub to count as caught up with it.
-const CAUGHT_UP_LAG_MS: u64 = 60_000;
-
-/// How far the hub has got with a host's sessions: "Caught up · 3m ago" while its last batch
-/// came in close behind the host.
-fn freshness(replication: Option<&HostReplication>, now: Timestamp) -> String {
-    let Some(replication) = replication else {
+fn backup_status(machine: &Machine, link: Option<&Asked<BackupLink>>, all: &[Machine]) -> String {
+    let Some(Asked::Answered(BackupLink::Linked(link))) = link else {
         return String::new();
     };
-    let Some(last) = replication.last_event_at else {
-        return "Nothing backed up yet".to_owned();
+    let Some(hub) = paired_hub(link, all) else {
+        return "That hub isn’t on this device".to_owned();
     };
-    let age = format!("{} ago", crate::lists::age(last, now));
-    match replication.lag_ms {
-        Some(lag) if lag <= CAUGHT_UP_LAG_MS => format!("Caught up · {age}"),
-        _ => format!("Last change held {age}"),
+    let online = hub
+        .hosts
+        .iter()
+        .find(|h| h.host_id == machine.host_id)
+        .filter(|_| hub.connection == ConnectionState::Connected)
+        .map(|h| h.online);
+    let replication = hub
+        .hub
+        .as_ref()
+        .and_then(|status| status.hosts.iter().find(|h| h.host_id == machine.host_id));
+    // Archived sessions may have expired and moved sessions belong to another machine.
+    let held: std::collections::HashSet<_> = hub
+        .sessions
+        .iter()
+        .filter(|s| s.host_id.as_ref() == Some(&machine.host_id))
+        .map(|s| &s.session_id)
+        .collect();
+    let pending = machine
+        .sessions
+        .iter()
+        .filter(|s| {
+            !matches!(
+                s.status,
+                herder_protocol::SessionStatus::Archived | herder_protocol::SessionStatus::Moved
+            ) && !held.contains(&s.session_id)
+        })
+        .count();
+    freshness(online, link.backup, pending, replication, Timestamp::now())
+}
+
+/// Last batch lag describes the past. Only the live hub can report this link.
+fn freshness(
+    online: Option<bool>,
+    enabled: bool,
+    pending: usize,
+    replication: Option<&HostReplication>,
+    now: Timestamp,
+) -> String {
+    let Some(online) = online else {
+        return "Hub status unavailable".to_owned();
+    };
+    let link = if online {
+        "Connected to hub"
+    } else {
+        "Disconnected from hub"
+    };
+    if !enabled {
+        return format!("{link} · Backup off");
     }
+    match pending {
+        0 => {}
+        1 => return format!("{link} · 1 session awaiting backup"),
+        _ => return format!("{link} · {pending} sessions awaiting backup"),
+    }
+    let Some(replication) = replication else {
+        return format!("{link} · Backup status unavailable");
+    };
+    let Some(last) = replication.last_event_at else {
+        return format!("{link} · Nothing backed up yet");
+    };
+    let age = crate::lists::age(last, now);
+    let delayed = if replication.lag_ms.unwrap_or_default() > 60_000 {
+        " · Last batch delayed"
+    } else {
+        ""
+    };
+    format!("{link} · Latest backed-up change {age} ago{delayed}")
 }
 
 /// About how many turns fit on a machine at once: a core and 2 GB of memory each, leaving a
@@ -2604,12 +2638,26 @@ mod tests {
             last_event_at: Some("2026-12-01T11:57:00Z".parse().expect("a time")),
             lag_ms: Some(lag),
         };
-        assert_eq!(freshness(Some(&replication(10)), now), "Caught up · 3m ago");
         assert_eq!(
-            freshness(Some(&replication(90_000)), now),
-            "Last change held 3m ago"
+            freshness(Some(true), true, 2, Some(&replication(10)), now),
+            "Connected to hub · 2 sessions awaiting backup"
         );
-        assert_eq!(freshness(None, now), "");
+        assert_eq!(
+            freshness(Some(false), true, 0, Some(&replication(10)), now),
+            "Disconnected from hub · Latest backed-up change 3m ago"
+        );
+        assert_eq!(
+            freshness(Some(true), true, 0, Some(&replication(90_000)), now),
+            "Connected to hub · Latest backed-up change 3m ago · Last batch delayed"
+        );
+        assert_eq!(
+            freshness(None, true, 0, Some(&replication(10)), now),
+            "Hub status unavailable"
+        );
+        assert_eq!(
+            freshness(Some(true), false, 0, None, now),
+            "Connected to hub · Backup off"
+        );
     }
 
     #[test]
