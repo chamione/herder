@@ -54,7 +54,7 @@ insta = "1"
 jiff = { version = "1.0", features = ["serde"] }
 # Rewrites published HTML pages: lucide placeholders to SVG, Tailwind CSS into the head.
 lol_html = "3"
-jsonschema = { version = "0.64", default-features = false }
+jsonschema = { version = "0.66", default-features = false }
 nix = { version = "0.32", features = ["fs", "hostname", "net", "poll", "signal"] }
 # Published artifacts on disk or S3-compatible storage. S3 signs with ring and sends through
 # herder's own hyper client, so neither aws-lc-rs nor reqwest is pulled in.
@@ -73,7 +73,7 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem
 regex = "1"
 ring = "0.17"
 rpassword = "7"
-rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 schemars = "1.2"
 semver = "1"
@@ -105,7 +105,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 ulid = "3"
 # 3.6 sends with aws-lc-rs for its `rustls` feature, which sentry's `rustls-no-provider` turns
 # on; aws-lc-sys builds C with cmake, which the static musl, iOS and Flatpak builds avoid.
-ureq = "~3.5"
+ureq = "~3.6"
 uniffi = "0.33"
 url = "2"
 uuid = { version = "1", features = ["v4", "v7"] }
