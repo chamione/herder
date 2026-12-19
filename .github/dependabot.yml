@@ -7,6 +7,11 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
+    ignore:
+      # 3.6 sends with aws-lc-rs, which leaves rustls two providers and no default, and
+      # aws-lc-sys needs cmake (see `ureq` in Cargo.toml).
+      - dependency-name: ureq
+        versions: [">=3.6"]
 
   - package-ecosystem: swift
     directory: /apple/HerderKit

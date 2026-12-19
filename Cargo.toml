@@ -105,7 +105,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 ulid = "3"
 # 3.6 sends with aws-lc-rs for its `rustls` feature, which sentry's `rustls-no-provider` turns
 # on; aws-lc-sys builds C with cmake, which the static musl, iOS and Flatpak builds avoid.
-ureq = "~3.6"
+ureq = "~3.5"
 uniffi = "0.33"
 url = "2"
 uuid = { version = "1", features = ["v4", "v7"] }
