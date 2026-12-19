@@ -1,12 +1,13 @@
 //! Scheduled jobs and their runs in the hub's database (`docs/specs/scheduled-jobs.md`).
 //!
 //! A job is kept as its owner last gave it; each run is kept from when it fires until its job
-//! is deleted, with where it stands. A host's Run work from hub switch and permission cap are
-//! not here: they are the host's own config, which it reports in its facts.
+//! is deleted, with where it stands. The Scheduled jobs integration is kept here too: whether
+//! it is on, since when, and the machines ticked to run its work. A host's permission cap is
+//! not here: it is the host's own config, which it reports in its facts.
 
 use herder_protocol::{
     HostId, Need, ProjectId, Provider, RunId, RunState, Schedule, ScheduleId, ScheduleRun,
-    ScheduleSpec, ScheduleTime, SessionId, UserId,
+    ScheduleSpec, ScheduleTime, SessionId, Timestamp, UserId,
 };
 use herder_store::SqlTime;
 use rusqlite::types::Type;
@@ -195,6 +196,54 @@ impl HubStore {
             ))?
             .query_map([], run_from_row)?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The Scheduled jobs integration: since when it is on, `None` while off, and the
+    /// machines ticked to run its work, ordered by host id.
+    pub fn scheduled_jobs(&self) -> Result<(Option<Timestamp>, Vec<HostId>)> {
+        let enabled_at = self
+            .conn
+            .prepare_cached("SELECT enabled_at FROM scheduled_jobs WHERE id = 1")?
+            .query_row([], |row| row.get::<_, SqlTime>(0))
+            .optional()?
+            .map(|time| time.0);
+        let hosts = self
+            .conn
+            .prepare_cached("SELECT host_id FROM scheduled_jobs_hosts ORDER BY host_id")?
+            .query_map([], |row| Ok(HostId::new(row.get::<_, String>(0)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok((enabled_at, hosts))
+    }
+
+    /// Turns the Scheduled jobs integration on since `enabled_at`, or off with `None`, and
+    /// replaces the machines ticked to run its work with `hosts`.
+    pub fn set_scheduled_jobs(
+        &mut self,
+        enabled_at: Option<Timestamp>,
+        hosts: &[HostId],
+    ) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        match enabled_at {
+            Some(at) => tx
+                .prepare_cached(
+                    "INSERT INTO scheduled_jobs (id, enabled_at) VALUES (1, ?1)
+                     ON CONFLICT (id) DO UPDATE SET enabled_at = excluded.enabled_at",
+                )?
+                .execute([SqlTime(at)])?,
+            None => tx
+                .prepare_cached("DELETE FROM scheduled_jobs")?
+                .execute([])?,
+        };
+        tx.prepare_cached("DELETE FROM scheduled_jobs_hosts")?
+            .execute([])?;
+        for host in hosts {
+            tx.prepare_cached("INSERT OR IGNORE INTO scheduled_jobs_hosts (host_id) VALUES (?1)")?
+                .execute([host.as_str()])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 }
 
@@ -449,6 +498,31 @@ mod tests {
         let stateless = "INSERT INTO schedule_runs (run_id, schedule_id, fired_at, state)
             VALUES ('r', 'j', '2027-01-15T01:00:00Z', 'asleep')";
         assert!(store.conn.execute(stateless, []).is_err());
+    }
+
+    #[test]
+    fn the_scheduled_jobs_integration_is_off_until_turned_on_and_survives_a_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hub.db");
+        let mut store = HubStore::open(&path).unwrap();
+        assert_eq!(store.scheduled_jobs().unwrap(), (None, Vec::new()));
+
+        let (mac, linux) = (HostId::new("01J9MAC"), HostId::new("01J9LINUX"));
+        let on = at("2027-01-15T08:00:00Z");
+        store
+            .set_scheduled_jobs(Some(on), &[mac.clone(), linux.clone(), mac.clone()])
+            .unwrap();
+        drop(store);
+        let mut store = HubStore::open(&path).unwrap();
+        assert_eq!(
+            store.scheduled_jobs().unwrap(),
+            (Some(on), vec![linux.clone(), mac])
+        );
+
+        store
+            .set_scheduled_jobs(None, std::slice::from_ref(&linux))
+            .unwrap();
+        assert_eq!(store.scheduled_jobs().unwrap(), (None, vec![linux]));
     }
 
     #[test]

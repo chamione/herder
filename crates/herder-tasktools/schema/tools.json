@@ -1434,6 +1434,8 @@
                   "pause_schedule",
                   "run_schedule",
                   "delete_schedule",
+                  "get_scheduled_jobs",
+                  "set_scheduled_jobs",
                   "list_provider_logins",
                   "start_provider_login",
                   "complete_provider_login",

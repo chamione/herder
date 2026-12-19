@@ -306,7 +306,7 @@ linux = "linux/src/jobs.rs:editor"
 
 [[screen]]
 id = "machine-hub-work"
-name = "A machine page's Hub work: Run work from hub and the highest permission for hub work"
+name = "A machine page's Hub work: the highest permission for hub work"
 apple = "HubWorkSection"
 linux = "linux/src/machine_page.rs:hub_work"
 

@@ -1281,7 +1281,9 @@ impl SessionManager {
             | CommandBody::EditSchedule { .. }
             | CommandBody::PauseSchedule { .. }
             | CommandBody::RunSchedule { .. }
-            | CommandBody::DeleteSchedule { .. } => {
+            | CommandBody::DeleteSchedule { .. }
+            | CommandBody::GetScheduledJobs
+            | CommandBody::SetScheduledJobs { .. } => {
                 return Err(error(
                     ErrorCode::Unsupported,
                     "this machine is not a hub: scheduled jobs live on the hub it is linked to",

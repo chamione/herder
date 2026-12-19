@@ -336,12 +336,12 @@
 //! # Work from the hub
 //!
 //! A host linked to a hub runs the hub's scheduled jobs when the hub hands it one
-//! (`docs/specs/scheduled-jobs.md`), unless its owner turns that off here, as on a work
-//! laptop that must never run them. The hub never sends work to another person's host.
+//! (`docs/specs/scheduled-jobs.md`). Which machines get that work is the hub's: an owner
+//! ticks them in its Scheduled jobs integration, and the hub never sends work to another
+//! person's host. Here the owner caps the permission mode that work runs in.
 //!
 //! ```toml
 //! [hub_work]
-//! run = true                     # take work from the hub: Run work from hub; on by default
 //! max_permission = "full_access" # highest permission mode hub work runs in: read_only, ask,
 //!                                # auto_edit or full_access; full_access by default
 //! ```
@@ -818,13 +818,11 @@ impl Default for FollowUpsConfig {
     }
 }
 
-/// Whether the host takes work from its hub, and in what permission mode: the `[hub_work]`
-/// table. It reports both to the hub, which places work by them.
+/// In what permission mode the host runs work from its hub: the `[hub_work]` table. It
+/// reports it to the hub, which offers work in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HubWorkConfig {
-    /// Run work from hub: whether the host takes scheduled runs from its hub.
-    pub run: bool,
     /// The highest permission mode the host runs hub work in.
     pub max_permission: PermissionMode,
 }
@@ -832,7 +830,6 @@ pub struct HubWorkConfig {
 impl Default for HubWorkConfig {
     fn default() -> Self {
         Self {
-            run: true,
             max_permission: PermissionMode::FullAccess,
         }
     }
@@ -841,7 +838,6 @@ impl Default for HubWorkConfig {
 impl From<HubWorkConfig> for herder_protocol::HubWorkSettings {
     fn from(config: HubWorkConfig) -> Self {
         Self {
-            run: config.run,
             max_permission: config.max_permission,
         }
     }
@@ -850,7 +846,6 @@ impl From<HubWorkConfig> for herder_protocol::HubWorkSettings {
 impl From<herder_protocol::HubWorkSettings> for HubWorkConfig {
     fn from(settings: herder_protocol::HubWorkSettings) -> Self {
         Self {
-            run: settings.run,
             max_permission: settings.max_permission,
         }
     }
@@ -2389,7 +2384,6 @@ pub fn set_hub_work(path: &Path, work: HubWorkConfig) -> Result<()> {
             PermissionMode::AutoEdit => "auto_edit",
             PermissionMode::FullAccess => "full_access",
         };
-        edit.set(&["hub_work"], "run", Some(work.run.into()))?;
         edit.set(&["hub_work"], "max_permission", Some(mode.into()))
     })?;
     Ok(())
@@ -3148,22 +3142,20 @@ mod tests {
         assert_eq!(
             Config::load_file(&path).unwrap().hub_work,
             HubWorkConfig {
-                run: true,
                 max_permission: PermissionMode::FullAccess,
             }
         );
-        let path = write(
-            home.path(),
-            "[hub_work]\nrun = false\nmax_permission = \"auto_edit\"\n",
-        );
+        let path = write(home.path(), "[hub_work]\nmax_permission = \"auto_edit\"\n");
         assert_eq!(
             Config::load_file(&path).unwrap().hub_work,
             HubWorkConfig {
-                run: false,
                 max_permission: PermissionMode::AutoEdit,
             }
         );
         let path = write(home.path(), "[hub_work]\nmax_permission = \"root\"\n");
+        assert!(Config::load_file(&path).is_err());
+        // Which machines take work is the hub's now, not the host's.
+        let path = write(home.path(), "[hub_work]\nrun = false\n");
         assert!(Config::load_file(&path).is_err());
     }
 
@@ -3172,7 +3164,6 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let path = write(home.path(), "# mine\n[log]\nlevel = \"debug\"\n");
         let off = HubWorkConfig {
-            run: false,
             max_permission: PermissionMode::Ask,
         };
         set_hub_work(&path, off).unwrap();

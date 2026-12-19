@@ -1,8 +1,9 @@
 import Herder
 import SwiftUI
 
-/// A machine's hub work, for its owners: whether its hub sends it scheduled jobs and agents'
-/// work (Run work from hub), and the most that work may do there. A change goes to the
+/// A machine's hub work, for its owners: the most the scheduled jobs and agents' work its hub
+/// sends it may do there. Which machines get that work is ticked in the hub's Scheduled jobs
+/// integration. A change goes to the
 /// machine, which writes it to its config and tells its hub at once; on a refusal, this goes
 /// back to what the machine has.
 @MainActor @Observable
@@ -53,8 +54,7 @@ final class MachineHubWork {
     }
 }
 
-/// A machine's Hub work: Run work from hub and the highest permission for it, each set on the
-/// machine when changed.
+/// A machine's Hub work: the highest permission for it, set on the machine when changed.
 // screen: machine-hub-work
 struct HubWorkSection: View {
     let machine: Machine
@@ -77,22 +77,10 @@ struct HubWorkSection: View {
         SettingsList(title: "Hub work", caption: Self.caption) {
             switch work.settings {
             case .asking:
-                SettingRow(label: "Run work from hub") { ProgressView().controlSize(.small) }
+                SettingRow(label: "Highest permission for hub work") { ProgressView().controlSize(.small) }
             case .failed(let message):
                 Callout(.danger, title: "Couldn’t read the hub work", message: message)
             case .loaded(let settings):
-                SettingRow(label: "Run work from hub", hint: "Takes scheduled jobs and agents’ work from your hub",
-                           saved: saves["run"]) {
-                    Toggle("Run work from hub", isOn: Binding(get: { settings.run }, set: { on in
-                        var changed = settings
-                        changed.run = on
-                        apply(changed, row: "run")
-                    }))
-                    .labelsHidden()
-                    .toggleStyle(.settings)
-                }
-                .accessibilityIdentifier("hub-work-run")
-                RowDivider()
                 SettingRow(label: "Highest permission for hub work", hint: "Hub work never runs with more",
                            saved: saves["permission"]) {
                     ValueMenu(title: "Highest permission for hub work", selection: Binding(get: { settings.maxPermission }, set: { mode in

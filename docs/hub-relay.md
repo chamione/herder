@@ -17,7 +17,7 @@ Basecamp: P24 · The hub relays to every machine. Builds on
 - Every host that is linked to a hub keeps an outbound control connection to it
   (`herder-protocol::replication`). The relay below sends a host no command. Since
   [P36](specs/scheduled-jobs.md) the hub does send work (scheduled runs and children) over
-  this connection, but only to its owner's hosts that have **Run work from hub** on.
+  this connection, but only to its owner's hosts ticked in its **Scheduled jobs** integration.
 - The hub's CLIProxyAPI serves hosts' endpoint accounts at an address hosts must be able
   to dial (`cliproxyapi_endpoint`).
 

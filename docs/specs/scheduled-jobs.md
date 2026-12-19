@@ -49,25 +49,28 @@ may hand out work freely. Two guardrails remain:
 
 - The hub sends work only to hosts **owned by the hub's owner**. Another person's host
   linked to the same hub is never driven.
-- A host takes work only while **Run work from hub** is on. It is **on by default**. The
-  owner turns it off on a machine that must never run scheduled work, such as a work
-  laptop.
+- The hub sends work only to machines the owner ticked in its **Scheduled jobs**
+  integration. The integration is **off by default**, and every machine starts unticked,
+  so a machine that must never run scheduled work, such as a work laptop, is simply never
+  ticked (decided in P36.11, below; this replaced the per-machine Run work from hub switch,
+  which was on by default).
 
 The hub sends work over each host's existing outbound hub connection. Nothing new listens
 on a host, and laptops behind NAT work as they do today. The hub still runs no sessions.
 
-### Machines: no configuration beyond one switch
+### Machines: no configuration beyond a permission cap
 
 - Every host reports its facts to the hub on its own: OS, architecture, whether Xcode is
   installed, its providers and accounts with their headroom, and the projects it has
   cloned.
-- The owner sets two things per machine, once:
-  - **Run work from hub**: on or off.
-  - **Highest permission mode** for hub work, which defaults to full.
+- The owner sets one thing per machine, on its page: the **highest permission mode** for
+  hub work, which defaults to full. Which machines take work is ticked in the hub's
+  Scheduled jobs integration (P36.11).
 - Jobs and agents never name a machine. They say what they need: `needs` is a list of
   facts, for now `macos`, `linux` and `xcode`. The project and provider are always needed.
-- **Placement:** the hub picks any eligible machine that is connected, has Run work from
-  hub on, has the project, meets the `needs`, and has a usable account for the provider.
+- **Placement:** the hub picks any eligible machine that is connected, is ticked in the
+  Scheduled jobs integration, has the project, meets the `needs`, and has a usable account
+  for the provider.
   Among those it prefers the most account headroom, then the fewest running sessions.
 
 ### Agents place their own work
@@ -88,7 +91,8 @@ on a host, and laptops behind NAT work as they do today. The hub still runs no s
   - the CLI: `herder schedule add|list|show|edit|pause|resume|run|rm`
   - agents: the `schedule` task tool
   - the Mac, iPhone and Linux apps
-- Like Claude's scheduled tasks, the apps show a **Jobs** list. A job's page shows its
+- Like Claude's scheduled tasks, the apps show a **Jobs** list, on the Scheduled jobs
+  integration's page (P36.11). A job's page shows its
   schedule, its next run and its **run history**. Each run shows when it fired, the
   machine, its outcome (running, done, failed, skipped, missed) and the PRs it opened, and
   opens the run's session.
@@ -111,6 +115,8 @@ The owner has not reviewed these yet. Change them here before they are built:
 - Run work from hub and the permission cap are the host's own config (`daemon.toml`, built
   in P36.2). The hub keeps neither: the host reports both in its facts (`run_hub_work`,
   `max_permission` on `HostFacts`), with its owners' person ids, every time it connects.
+  P36.11 replaced Run work from hub with the hub's Scheduled jobs integration and dropped
+  `run_hub_work`.
 - Pause and resume are one command, `pause_schedule` with `paused`. `edit_schedule`
   replaces the whole job spec, as `put_bot` does.
 - The work messages are `offer_run`, `accept_run`/`decline_run`, `run_lease` (answering
@@ -122,7 +128,7 @@ The owner has not reviewed these yet. Change them here before they are built:
 ### Decided in P36.2
 
 - A host's switch and cap are the `[hub_work]` table of its `daemon.toml`: `run` (default
-  `true`) and `max_permission` (default `"full_access"`). It is a table of its own, not keys
+  `true`) and `max_permission` (default `"full_access"`). P36.11 dropped `run`. It is a table of its own, not keys
   of `[hub]`, so linking or unlinking a hub never rewrites it.
 - The hub's clock ticks every second and on every change. A job's last fire is its latest
   run's `fired_at`; a catch-up run carries the latest missed cron time. Resuming a job, or
@@ -204,6 +210,7 @@ The owner has not reviewed these yet. Change them here before they are built:
 
 - Owners read and set a host's switch and cap from a client with `get_hub_work` and
   `set_hub_work`, answered with `hub_work` (`HubWorkSettings { run, max_permission }`).
+  P36.11 dropped `run`: they carry the cap only.
   They are commands of their own, not keys of `get_settings`: they apply at once, and a hub,
   which takes no work, refuses them with `unsupported`. Members are refused.
 - The host writes the change to its `daemon.toml` `[hub_work]` table and applies it at
@@ -218,7 +225,8 @@ The owner has not reviewed these yet. Change them here before they are built:
 - The spawn checkpoint is `refs/herder/<primary>/spawn-<child>`, pushed on its own and
   waited for. It is not a turn checkpoint: it is never pruned, and a fork never restores it.
 - The child's machine runs the child as its first owner, as it runs a job, and refuses it
-  as `not_allowed` while Run work from hub is off. It uses the account of the provider that
+  as `not_allowed` while Run work from hub is off (P36.11: the hub no longer sends it then,
+  so the machine no longer checks). It uses the account of the provider that
   failover would pick (the most room), and the lower of the spawn's permission mode and its
   `[hub_work] max_permission`; the project's default permission mode does not apply.
 - No machine for the child: `host_busy` (retry after 60 seconds) when a connected machine
@@ -237,6 +245,44 @@ The owner has not reviewed these yet. Change them here before they are built:
   shows `idle` once it reported, `running` before. `status` shows a child on an unreachable
   machine as last known, with no marker: the tool's output is unchanged.
 
+### Decided in P36.11
+
+The owner moved scheduled jobs into Integrations. This replaces the decisions that made Run
+work from hub a per-machine switch, on by default (The hub sends work to machines, P36.1,
+P36.2, P36.9 and P36.10).
+
+- Integrations gains a **Scheduled jobs** row. It is **off by default**.
+- Turning it on: the owner picks the **hub** that owns the jobs (preselected when there is
+  only one), then ticks which of that hub's machines, owned by the hub's owners, run hub
+  work. **Every machine starts unticked**, including machines linked later. The
+  integration's page then holds everything: the jobs list, job pages with run history, New
+  job, the machine checkboxes, and turning the integration off.
+- While off, the hub fires nothing, ends nothing and places no run or `needs` child.
+  `herder schedule`, the `schedule` task tool and the schedule commands are refused with
+  `unsupported`, "Scheduled jobs is off on this hub: an owner turns it on in the herder app,
+  under Integrations, and ticks the machines that run its jobs" (the tool reports it as
+  `unavailable`). `spawn` with `needs` is refused `not_allowed` with that reason.
+- The per-machine Run work from hub switch is gone: the `[hub_work] run` key of
+  `daemon.toml` (a file that still has it no longer loads), `run_hub_work` on `HostFacts`,
+  `run` on `HubWorkSettings` and the switch on the machine page. No compatibility shim.
+- The **highest permission mode** for hub work stays per machine, on the machine's page and
+  in its `[hub_work] max_permission`: the host enforces it, so it stays the host's config,
+  and moving it would add a per-machine setting to the hub for no gain.
+- The Jobs row moves off the hub's page into the integration; the old entry point goes.
+- The enabled flag and the ticked machines live in the hub's store (`db/hub.db`, tables
+  `scheduled_jobs` and `scheduled_jobs_hosts`). Owners change them; members read them.
+  `get_scheduled_jobs` and `set_scheduled_jobs { enabled, hosts }` read and set them, each
+  answered with `scheduled_jobs` (`ScheduledJobs { enabled, machines }`). `hosts` replaces
+  the ticked machines; turning it off keeps them as sent.
+- The machines listed to tick are those the hub knows are its owners': connected now with
+  facts naming one of its owners, plus every ticked machine, each with its name, whether it
+  is online and whether it is ticked. The hub keeps a host's owners in memory only, so after
+  a hub restart a machine shows once it reconnects.
+- Turning it on catches up no fire from while it was off, as resuming a job does: the store
+  keeps when it came on, and fires before it are not caught up. Turning it off takes back
+  runs offered and not taken; runs already taken carry on. Unticking a machine takes back
+  its open offers only.
+
 ## Contract changes
 
 | Contract | Change |
@@ -245,6 +291,7 @@ The owner has not reviewed these yet. Change them here before they are built:
 | `herder-protocol` | Schedule commands and events. Host facts reported to the hub. Hub-to-host work messages: offer a run or child, lease renewal, release, takeover. Task commands and child reports carried through the hub. `parent_host` on `session_created`, `host_id` on `child_spawned`. |
 | `herder-protocol` (P36.8) | `schedule_command` from a host to its hub, for a person: one of the seven schedule commands, answered with `schedule_command_result`. The hub takes it only from a host whose facts name one of its owners, and authorizes it by the person's role on the hub. |
 | `herder-protocol` (P36.9) | `get_hub_work` and `set_hub_work`, owners only, answered with `hub_work`: a host's Run work from hub and permission cap, written to its `daemon.toml` and sent to its hub at once. |
+| `herder-protocol`, hub store (P36.11) | `get_scheduled_jobs` and `set_scheduled_jobs`, answered with `scheduled_jobs`: the hub's Scheduled jobs integration, kept in its store. `run_hub_work` and `HubWorkSettings.run` removed. |
 | `herder-tasktools` | The `schedule` tool. `needs` on `spawn`. |
 
 ## Layers
@@ -273,8 +320,14 @@ Each layer lands on a product that already works end to end.
 10. **[P36.10](https://github.com/herder-sh/herder/issues/1191) A machine's hub work settings in the apps.** Run work from hub and the
     permission cap on a machine's page, on Mac, iPhone and Linux.
 
-A machine's switch and cap are set on its page in the apps, or in its `daemon.toml`. Turn the switch
-off there on the work laptop before P36.2 ships, because it defaults to on.
+11. **[P36.11](https://github.com/herder-sh/herder/issues/1200) [CONTRACT] Scheduled jobs is a hub integration, off by default.** The hub
+    keeps whether it is on and the machines ticked to run its work, and fires and places
+    nothing while it is off. The per-machine switch is removed.
+12. **[P36.12](https://github.com/herder-sh/herder/issues/1201) Scheduled jobs in Integrations.** The Integrations row, turning it on (pick
+    the hub, tick machines) and its page with the jobs and the machines, on Mac, iPhone and
+    Linux. The Jobs row on the hub's page goes.
+
+A machine's permission cap is set on its page in the apps, or in its `daemon.toml`.
 
 ## Done when
 
@@ -284,7 +337,8 @@ off there on the work laptop before P36.2 ships, because it defaults to on.
       starts exactly one catch-up run.
 - [ ] A fire during an active run is recorded as skipped, and a run that no machine takes
       before its deadline is recorded as missed.
-- [ ] A machine with Run work from hub off, or owned by someone else, never gets work.
+- [ ] A machine not ticked in the Scheduled jobs integration, or owned by someone else,
+      never gets work, and while the integration is off nothing fires.
 - [ ] A run whose machine disconnects is taken over by another machine. A run whose
       machine runs out of accounts is released and finishes elsewhere.
 - [ ] A run on a Linux machine spawns a child with `needs: ["macos"]`. The child runs on a

@@ -45,7 +45,7 @@ struct JobsPage: View {
             case .loaded(let list) where list.isEmpty:
                 EmptyState(symbol: "alarm", title: "No jobs yet",
                            message: owned
-                               ? "A job runs a prompt on a project on a schedule, on one of your machines with Run work from hub on."
+                               ? "A job runs a prompt on a project on a schedule, on one of the machines ticked in Scheduled jobs."
                                : "The hub’s owners schedule them.") {
                     if owned {
                         Button("New job…") { editing = JobEditing(scheduleId: nil, form: JobForm(project: JobSheet.projects(fleet).first?.id)) }
@@ -372,7 +372,7 @@ struct JobSheet: View {
 
     var body: some View {
         SheetScaffold(title: editing.scheduleId == nil ? "New job" : "Edit job", subtitle: "On \(hubName)", height: 720,
-                      hint: "Runs on one of your machines with Run work from hub on.") {
+                      hint: "Runs on one of the machines ticked in Scheduled jobs.") {
             JobFormFields(form: $form, projects: Self.projects(fleet))
             if !problem.isEmpty { Callout(.danger, title: "Can’t save the job", message: problem) }
         } footer: {

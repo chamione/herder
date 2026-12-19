@@ -3576,7 +3576,6 @@ fn facts(owners: &[&UserId]) -> HostMessage {
             .iter()
             .map(|owner| herder_protocol::PersonId::new(owner.as_str()))
             .collect(),
-        run_hub_work: true,
         max_permission: PermissionMode::FullAccess,
     })
 }
@@ -3617,9 +3616,30 @@ async fn a_host_carries_schedule_commands_for_its_people_as_their_role_allows() 
         ErrorCode::Forbidden,
     );
 
-    // On the owner's machine, the owner's command reaches the hub's jobs, as their own
-    // client's would.
+    // On the owner's machine, while Scheduled jobs is off, the hub says so.
     say(&mut ws, &facts(&[&owner])).await;
+    let message = refused(
+        carry(&mut ws, owner.as_str(), ScheduleCommandBody::ListSchedules).await,
+        ErrorCode::Unsupported,
+    );
+    assert!(
+        message.contains("Scheduled jobs is off on this hub"),
+        "{message}"
+    );
+    let client = Client::open(
+        tmp.path().join("client").display().to_string(),
+        "test".into(),
+    )
+    .unwrap();
+    hub.join(&client).await;
+    let on = CommandBody::SetScheduledJobs {
+        enabled: true,
+        hosts: Vec::new(),
+    };
+    client.send(HostId::new("hub"), on).await.unwrap();
+
+    // Once it is on, the owner's command reaches the hub's jobs, as their own client's
+    // would.
     let message = refused(
         carry(&mut ws, owner.as_str(), delete()).await,
         ErrorCode::NotFound,

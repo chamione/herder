@@ -7,7 +7,7 @@ import Testing
 /// settings it is given unless `refusal` is set.
 @MainActor final class FakeHubWorkHost {
     var sent: [CommandBody] = []
-    var settings = HubWorkSettings(run: true, maxPermission: .fullAccess)
+    var settings = HubWorkSettings(maxPermission: .fullAccess)
     var refusal: String?
 
     func model() -> MachineHubWork {
@@ -35,22 +35,22 @@ struct HubWorkTests {
             Issue.record("not loaded")
             return
         }
-        #expect(settings == HubWorkSettings(run: true, maxPermission: .fullAccess))
+        #expect(settings == HubWorkSettings(maxPermission: .fullAccess))
         #expect(host.sent == [.getHubWork])
     }
 
-    @Test func turningRunWorkFromHubOffGoesToTheMachine() async throws {
+    @Test func loweringTheHighestPermissionGoesToTheMachine() async throws {
         let host = FakeHubWorkHost()
         let work = host.model()
         await work.reload()
-        let off = HubWorkSettings(run: false, maxPermission: .autoEdit)
-        try await work.apply(off)
-        #expect(host.sent.last == .setHubWork(settings: off))
+        let lower = HubWorkSettings(maxPermission: .autoEdit)
+        try await work.apply(lower)
+        #expect(host.sent.last == .setHubWork(settings: lower))
         guard case .loaded(let settings) = work.settings else {
             Issue.record("not loaded")
             return
         }
-        #expect(settings == off)
+        #expect(settings == lower)
     }
 
     @Test func aRefusedChangeGoesBackToWhatTheMachineHas() async {
@@ -59,13 +59,12 @@ struct HubWorkTests {
         let work = host.model()
         await work.reload()
         await #expect(throws: (any Error).self) {
-            try await work.apply(HubWorkSettings(run: false, maxPermission: .ask))
+            try await work.apply(HubWorkSettings(maxPermission: .ask))
         }
         guard case .loaded(let settings) = work.settings else {
             Issue.record("not loaded")
             return
         }
-        #expect(settings.run)
         #expect(settings.maxPermission == .fullAccess)
     }
 }

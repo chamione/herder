@@ -5,7 +5,8 @@
 //!
 //! - `spawn_child` from the primary's host goes to the host [`Schedules::place_now`] picks,
 //!   never the sender; with none, the hub answers the refusal itself: `host_busy` when a
-//!   host fits but has no account with room, `not_allowed` when none fits.
+//!   host fits but has no account with room, `not_allowed` when none fits or the Scheduled
+//!   jobs integration is off.
 //! - `child_spawn_result` goes back to the primary's host, `child_command` to the child's host
 //!   and its `child_command_result` back to the host that sent the command. A command for a
 //!   child whose host is not connected is refused `host_busy` by the hub.
@@ -26,7 +27,7 @@ use herder_protocol::{
 };
 use tracing::{debug, info};
 
-use super::schedules::{Schedules, Work};
+use super::schedules::{OFF, Schedules, Unplaced, Work};
 use super::{HubStore, blocking};
 
 /// Seconds a primary's host is told to wait when no host can take its child now, or the
@@ -173,7 +174,8 @@ impl Children {
         };
         let target = match self.schedules.place_now(work, host) {
             Ok(target) => target,
-            Err(true) => {
+            Err(Unplaced::Off) => return refuse(ChildRefusal::NotAllowed, OFF.into()),
+            Err(Unplaced::Busy) => {
                 return refuse(
                     ChildRefusal::HostBusy {
                         retry_after_secs: RETRY_AFTER_SECS,
@@ -185,7 +187,7 @@ impl Children {
                     ),
                 );
             }
-            Err(false) => {
+            Err(Unplaced::NoHost) => {
                 return refuse(ChildRefusal::NotAllowed, unplaced(&spawn));
             }
         };
@@ -235,9 +237,9 @@ fn unplaced(spawn: &ChildSpawn) -> String {
         format!(" and has {}", needs.join(", "))
     };
     format!(
-        "no machine of the hub's owners is connected with Run work from hub on, has project {} \
-         and a {} account{needs}; an owner can turn Run work from hub on, or clone the project, \
-         on a machine that has what the child needs",
+        "no machine ticked in the hub's Scheduled jobs integration is connected, has project {} \
+         and a {} account{needs}; an owner can tick, in Integrations, a machine that has what \
+         the child needs, or clone the project on one",
         spawn.project_id,
         spawn.provider.as_str()
     )

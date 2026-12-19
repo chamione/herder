@@ -63,7 +63,7 @@ import Testing
         let fleet = try await sampleFleet()
         let machine = try #require(fleet.machines.first { $0.hostId == "devbox" })
         let host = FakeHubWorkHost()
-        host.settings = HubWorkSettings(run: true, maxPermission: .autoEdit)
+        host.settings = HubWorkSettings(maxPermission: .autoEdit)
         let work = host.model()
         await work.reload()
         for scheme in [ColorScheme.dark, .light] {

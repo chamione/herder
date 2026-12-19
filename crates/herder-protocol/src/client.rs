@@ -627,15 +627,13 @@ pub enum CommandBody {
         /// When to restart, which ends the turns running then.
         when: UpdateWhen,
     },
-    /// Read whether this host takes work from its hub, and the highest permission mode it
-    /// runs that work in: the `[hub_work]` table of its config file. Owners only. Answered
-    /// with `hub_work`. It changes nothing, so a resend is answered afresh. Refused with
+    /// Read the highest permission mode this host runs work from its hub in: the
+    /// `[hub_work]` table of its config file. Owners only. Answered with `hub_work`. It changes nothing, so a resend is answered afresh. Refused with
     /// `unsupported` on a hub, which takes no work.
     GetHubWork,
-    /// Set whether this host takes work from its hub, and the highest permission mode it runs
-    /// that work in; owners only. Written to the `[hub_work]` table of its config file and
-    /// applied at once: the host reports them to its hub straight away, so the hub places
-    /// work by them from then on. A run the host holds already carries on. Answered with
+    /// Set the highest permission mode this host runs work from its hub in; owners only.
+    /// Written to the `[hub_work]` table of its config file and applied at once: the host
+    /// reports it to its hub straight away, so the hub offers work by it from then on. A run the host holds already carries on. Answered with
     /// `hub_work`, as applied. Refused with `unsupported` on a hub, which takes no work, and
     /// with `internal` when the config file cannot be written, changing nothing.
     SetHubWork {
@@ -1122,7 +1120,9 @@ pub enum CommandBody {
     },
     /// On a hub, schedule a job; owners only. Answered with `schedule`. Refused with
     /// `bad_request` for a cron expression that is not 5 fields, an unknown timezone or an
-    /// empty name or prompt, and `unsupported` on a daemon that is not a hub.
+    /// empty name or prompt, and `unsupported` on a daemon that is not a hub. This and every
+    /// other schedule command is refused with `unsupported` while the hub's Scheduled jobs
+    /// integration is off (`set_scheduled_jobs`).
     AddSchedule {
         /// The job.
         spec: crate::ScheduleSpec,
@@ -1171,6 +1171,23 @@ pub enum CommandBody {
     DeleteSchedule {
         /// The job.
         schedule_id: crate::ScheduleId,
+    },
+    /// On a hub, read the Scheduled jobs integration: whether it is on, and the owners'
+    /// machines with which of them run its work; owners and members. Answered with
+    /// `scheduled_jobs`. It changes nothing, so a resend is answered afresh. Refused with
+    /// `unsupported` on a daemon that is not a hub.
+    GetScheduledJobs,
+    /// On a hub, turn the Scheduled jobs integration on or off and set the machines that run
+    /// its work; owners only. `hosts` replaces the ticked machines: only those, and only while
+    /// it is on, get runs and children with `needs`. Turning it on catches up no fire from
+    /// while it was off; turning it off takes back the runs offered and not taken, and runs
+    /// already taken carry on. Answered with `scheduled_jobs`. Refused with `unsupported` on a
+    /// daemon that is not a hub.
+    SetScheduledJobs {
+        /// Whether it is on.
+        enabled: bool,
+        /// The machines that run its work.
+        hosts: Vec<crate::HostId>,
     },
     /// On a hub, list the provider logins its CLIProxyAPI holds, without their tokens;
     /// owners only. Answered with `provider_logins`. It changes nothing, so a resend is

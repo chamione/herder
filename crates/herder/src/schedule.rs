@@ -30,7 +30,7 @@ pub struct Args {
 #[derive(clap::Subcommand)]
 enum Command {
     /// Schedule a job: an agent runs its prompt on the project, once or on a cron schedule, on
-    /// one of your machines with Run work from hub on. Prints its id.
+    /// one of the machines ticked in the hub's Scheduled jobs integration. Prints its id.
     Add {
         /// The job's name.
         #[arg(long)]

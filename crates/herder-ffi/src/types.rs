@@ -20,21 +20,22 @@ use herder_protocol::{
     FailoverSettings, FailoverTotal, FleetHost, FollowUp, FollowUpReason, FollowUpSettings,
     HistoryPart, HostId, HostNeed, HostReplication, HostResources, HostUsage, HubFailoverTotal,
     HubStatus, HubUsageTotal, HubVolume, HubWorkSettings, Image, Item, ItemBody, ItemId,
-    LeftoverDecision, LibrarySkill, LinkedHub, LogFormat, LogSettings, McpServerSettings,
-    McpTransport, Mergeable, Need, NewPerson, PasskeyAssertion, PasskeyChallenge, PasskeyCreation,
-    PasskeyKey, PasskeyRegistration, PermissionMode, PersonCard, PersonId, PersonInfo,
-    PersonPasskey, PrState, Pressure, Project, ProjectDiscovery, ProjectId, PromptFile, PromptId,
-    Provider, ProviderBinary, ProviderLogin, ProviderLoginState, ProviderReload, ProviderStatus,
-    PublishedArtifact, PullRequest, PushEnvironment, PushRegistration, QuestionId, QueuedPrompt,
-    RefusedPasskey, RegistrationResponse, Relay, RelayGrant, RemoteAccess, RemoteAccessSettings,
-    ResourceSettings, ReviewStatus, Role, Route, RouteState, RouteStatus, RunId, RunState,
-    Schedule, ScheduleId, ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, SecretAccess,
-    SecretInfo, SecretRef, SecretRequest, SecretSet, SecretStoreRequest, SecretValue, SessionHead,
-    SessionId, SessionOrigin, SessionSkill, SessionStatus, SessionUsage, SignIn, SignInPass,
-    SignInRefusal, SkillFile, SkillReload, SkillSource, SkillsStatus, TelemetrySettings, Terminal,
-    TerminalId, TerminalPurpose, ThreadLink, Timestamp, TitleSettings, TitleSource, TurnError,
-    TurnId, TurnUsage, UpdateStage, UpdateWhen, UsagePeriod, UsageTotal, UsageWindow, UserDevice,
-    UserId, UserInfo, WebArtifactSettings, WebArtifactStorage, WebArtifacts, WebArtifactsCheck,
+    JobsMachine, LeftoverDecision, LibrarySkill, LinkedHub, LogFormat, LogSettings,
+    McpServerSettings, McpTransport, Mergeable, Need, NewPerson, PasskeyAssertion,
+    PasskeyChallenge, PasskeyCreation, PasskeyKey, PasskeyRegistration, PermissionMode, PersonCard,
+    PersonId, PersonInfo, PersonPasskey, PrState, Pressure, Project, ProjectDiscovery, ProjectId,
+    PromptFile, PromptId, Provider, ProviderBinary, ProviderLogin, ProviderLoginState,
+    ProviderReload, ProviderStatus, PublishedArtifact, PullRequest, PushEnvironment,
+    PushRegistration, QuestionId, QueuedPrompt, RefusedPasskey, RegistrationResponse, Relay,
+    RelayGrant, RemoteAccess, RemoteAccessSettings, ResourceSettings, ReviewStatus, Role, Route,
+    RouteState, RouteStatus, RunId, RunState, Schedule, ScheduleId, ScheduleRun, ScheduleSpec,
+    ScheduleSummary, ScheduleTime, ScheduledJobs, SecretAccess, SecretInfo, SecretRef,
+    SecretRequest, SecretSet, SecretStoreRequest, SecretValue, SessionHead, SessionId,
+    SessionOrigin, SessionSkill, SessionStatus, SessionUsage, SignIn, SignInPass, SignInRefusal,
+    SkillFile, SkillReload, SkillSource, SkillsStatus, TelemetrySettings, Terminal, TerminalId,
+    TerminalPurpose, ThreadLink, Timestamp, TitleSettings, TitleSource, TurnError, TurnId,
+    TurnUsage, UpdateStage, UpdateWhen, UsagePeriod, UsageTotal, UsageWindow, UserDevice, UserId,
+    UserInfo, WebArtifactSettings, WebArtifactStorage, WebArtifacts, WebArtifactsCheck,
     WebArtifactsProbe, WireGuardEnrollment, WireGuardOffer, WireGuardPass, WireGuardSettings,
 };
 use serde_json::Value as Json;
@@ -973,6 +974,11 @@ pub enum CommandBody {
     DeleteSchedule {
         schedule_id: ScheduleId,
     },
+    GetScheduledJobs,
+    SetScheduledJobs {
+        enabled: bool,
+        hosts: Vec<HostId>,
+    },
     ListProviderLogins,
     StartProviderLogin {
         provider: Provider,
@@ -1296,6 +1302,9 @@ pub enum CommandResult {
     },
     ScheduleRun {
         run: ScheduleRun,
+    },
+    ScheduledJobs {
+        integration: ScheduledJobs,
     },
     ProviderLogins {
         logins: Vec<ProviderLogin>,
@@ -2145,6 +2154,20 @@ pub struct ScheduleSummary {
     pub last_run: Option<ScheduleRun>,
 }
 
+#[uniffi::remote(Record)]
+pub struct ScheduledJobs {
+    pub enabled: bool,
+    pub machines: Vec<JobsMachine>,
+}
+
+#[uniffi::remote(Record)]
+pub struct JobsMachine {
+    pub host_id: HostId,
+    pub host_name: String,
+    pub online: bool,
+    pub allowed: bool,
+}
+
 #[uniffi::remote(Enum)]
 pub enum HostNeed {
     DeveloperTools,
@@ -2175,7 +2198,6 @@ pub struct DaemonSettings {
 
 #[uniffi::remote(Record)]
 pub struct HubWorkSettings {
-    pub run: bool,
     pub max_permission: PermissionMode,
 }
 

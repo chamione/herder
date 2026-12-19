@@ -2321,6 +2321,24 @@
           ]
         },
         {
+          "description": "A hub's Scheduled jobs integration, answering `get_scheduled_jobs` and\n`set_scheduled_jobs`.",
+          "type": "object",
+          "properties": {
+            "integration": {
+              "description": "The integration, as in effect.",
+              "$ref": "#/$defs/ScheduledJobs"
+            },
+            "type": {
+              "type": "string",
+              "const": "scheduled_jobs"
+            }
+          },
+          "required": [
+            "type",
+            "integration"
+          ]
+        },
+        {
           "description": "A hub's jobs, answering `list_schedules`.",
           "type": "object",
           "properties": {
@@ -4219,20 +4237,15 @@
       ]
     },
     "HubWorkSettings": {
-      "description": "The `[hub_work]` table of a host: whether it takes work from its hub, its scheduled runs\nand children placed on it (`docs/specs/scheduled-jobs.md`), and the highest permission\nmode it runs that work in. The host reports both to its hub in its facts.",
+      "description": "The `[hub_work]` table of a host: the highest permission mode it runs work from its hub\nin, its scheduled runs and children placed on it (`docs/specs/scheduled-jobs.md`). The\nhost reports it to its hub in its facts. Which machines take that work is the hub's\nScheduled jobs integration ([`crate::ScheduledJobs`]), not the host's.",
       "type": "object",
       "properties": {
         "max_permission": {
           "description": "Highest permission for hub work: the mode a run or child asks is capped at it; full\naccess unless the owner lowered it.",
           "$ref": "#/$defs/PermissionMode"
-        },
-        "run": {
-          "description": "Run work from hub; on unless the owner turned it off.",
-          "type": "boolean"
         }
       },
       "required": [
-        "run",
         "max_permission"
       ]
     },
@@ -4411,6 +4424,32 @@
     "ItemId": {
       "description": "Identifies an item within a session; a ULID string, opaque to receivers.",
       "type": "string"
+    },
+    "JobsMachine": {
+      "description": "A machine of the hub's owners, as the Scheduled jobs integration lists it.",
+      "type": "object",
+      "properties": {
+        "allowed": {
+          "description": "Whether it runs the hub's work: ticked by an owner. Every machine starts unticked.",
+          "type": "boolean"
+        },
+        "host_id": {
+          "description": "The host.",
+          "$ref": "#/$defs/HostId"
+        },
+        "host_name": {
+          "description": "Its display name, as its latest replication hello gave it.",
+          "type": "string"
+        },
+        "online": {
+          "description": "Whether it is connected to the hub now.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "host_id",
+        "host_name"
+      ]
     },
     "LibrarySkill": {
       "description": "A skill of the library.",
@@ -5947,6 +5986,26 @@
             "at"
           ]
         }
+      ]
+    },
+    "ScheduledJobs": {
+      "description": "The Scheduled jobs integration of a hub, answering `get_scheduled_jobs` and\n`set_scheduled_jobs`: whether it is on, and the machines that may run its work.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Whether it is on. Off until an owner turns it on; while off the hub fires no job,\nplaces no run or child, and refuses every schedule command.",
+          "type": "boolean"
+        },
+        "machines": {
+          "description": "The machines of the hub's owners it knows, connected now or ticked, ordered by name:\nthe ones an owner may tick.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JobsMachine"
+          }
+        }
+      },
+      "required": [
+        "enabled"
       ]
     },
     "SecretAccess": {

@@ -2,7 +2,7 @@
 
 > **Superseded in part by [P36 · Scheduled jobs](specs/scheduled-jobs.md) (2026-12-16).**
 > The owner reversed decision 1: the hub now sends work, including children, to the
-> owner's hosts that have **Run work from hub** on. Peer pairing (decisions 2 and 3,
+> owner's hosts an owner ticked in the hub's **Scheduled jobs** integration. Peer pairing (decisions 2 and 3,
 > §3, layer 2) is not built, and `spawn` takes `needs` instead of `machine`. The rest of
 > this document still holds, with the hub in place of the peer connection: the child is the
 > target's session (decision 4), the parent's host writes the task events (decision 5), the

@@ -1864,6 +1864,7 @@ pub fn authorize(role: Role, command: &CommandBody) -> Result<(), ErrorInfo> {
             | CommandBody::PauseSchedule { .. }
             | CommandBody::RunSchedule { .. }
             | CommandBody::DeleteSchedule { .. }
+            | CommandBody::SetScheduledJobs { .. }
     );
     if schedules && role != Role::Owner {
         return Err(forbidden(
@@ -2567,7 +2568,6 @@ mod tests {
             CommandBody::GetHubWork,
             CommandBody::SetHubWork {
                 settings: herder_protocol::HubWorkSettings {
-                    run: false,
                     max_permission: herder_protocol::PermissionMode::Ask,
                 },
             },
@@ -2728,10 +2728,15 @@ mod tests {
             },
             CommandBody::RunSchedule { schedule_id: id() },
             CommandBody::DeleteSchedule { schedule_id: id() },
+            CommandBody::SetScheduledJobs {
+                enabled: true,
+                hosts: vec![herder_protocol::HostId::new("01J9MAC")],
+            },
         ];
         let reads = [
             CommandBody::ListSchedules,
             CommandBody::GetSchedule { schedule_id: id() },
+            CommandBody::GetScheduledJobs,
         ];
         for command in changes.iter().chain(&reads) {
             assert!(authorize(Role::Owner, command).is_ok());

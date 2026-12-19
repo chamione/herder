@@ -1537,10 +1537,6 @@
             "$ref": "#/$defs/Provider"
           }
         },
-        "run_hub_work": {
-          "description": "Whether the host takes work from the hub: Run work from hub, on unless its owner\nturned it off. The hub offers no run to a host with it off.",
-          "type": "boolean"
-        },
         "running_sessions": {
           "description": "The host's sessions running a turn now.",
           "type": "integer",
@@ -1556,7 +1552,6 @@
       "required": [
         "os",
         "arch",
-        "run_hub_work",
         "max_permission"
       ]
     },
@@ -1943,7 +1938,7 @@
           "const": "no_account"
         },
         {
-          "description": "The host is shutting down or its owner turned Run work from hub off.",
+          "description": "The host is shutting down.",
           "type": "string",
           "const": "stopping"
         }

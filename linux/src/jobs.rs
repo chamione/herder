@@ -524,8 +524,8 @@ impl JobsPage {
             }
             Load::Loaded(jobs) if jobs.is_empty() => {
                 group.set_description(Some(if self.context.owned {
-                    "No jobs yet. A job runs a prompt on a project on a schedule, on one of your \
-                     machines with Run work from hub on. Add one with New job."
+                    "No jobs yet. A job runs a prompt on a project on a schedule, on one of the \
+                     machines ticked below. Add one with New job."
                 } else {
                     "No jobs yet. The hub's owners schedule them."
                 }));
@@ -994,8 +994,8 @@ pub fn editor(
     let runs = adw::PreferencesGroup::builder()
         .title("Runs on")
         .description(
-            "Any of your machines with Run work from hub on that has the project, the \
-             provider and what it needs.",
+            "Any machine ticked in Scheduled jobs that has the project, the provider and \
+             what it needs.",
         )
         .build();
     let mut provider_names = vec!["The project's".to_owned()];

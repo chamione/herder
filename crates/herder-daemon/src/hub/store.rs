@@ -208,6 +208,18 @@ CREATE INDEX schedule_runs_schedule ON schedule_runs (schedule_id);
 CREATE INDEX schedule_runs_active ON schedule_runs (state)
     WHERE state IN ('pending', 'running');
 ",
+    // The Scheduled jobs integration: on since when, if it is, and the machines that run its
+    // work. No row is off.
+    "
+CREATE TABLE scheduled_jobs (
+    id         INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    enabled_at TEXT    NOT NULL
+) STRICT;
+
+CREATE TABLE scheduled_jobs_hosts (
+    host_id TEXT NOT NULL PRIMARY KEY
+) STRICT;
+",
 ];
 
 /// Leaves out copies of sessions another host recovered; `s` is the `sessions` row.

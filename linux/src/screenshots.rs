@@ -1271,7 +1271,6 @@ fn machine_page_screenshots() {
                 },
                 CommandBody::GetHubWork => CommandResult::HubWork {
                     settings: herder_protocol::HubWorkSettings {
-                        run: true,
                         max_permission: herder_protocol::PermissionMode::AutoEdit,
                     },
                 },
@@ -1302,7 +1301,7 @@ fn machine_page_screenshots() {
     window.open_machine(&devbox.host_id);
     settle(Duration::from_millis(1500));
     capture(&window.root(), &dir.join("machine.png"));
-    // Hub work: Run work from hub and the highest permission for it, scrolled into view.
+    // Hub work: the highest permission for it, scrolled into view.
     let mut rows: Vec<adw::ComboRow> = Vec::new();
     crate::window::find_all_for_test(window.root().upcast_ref(), &mut rows);
     if let Some(row) = rows

@@ -928,6 +928,12 @@ pub enum CommandResult {
         /// older ones are left.
         entries: Vec<SecretAccess>,
     },
+    /// A hub's Scheduled jobs integration, answering `get_scheduled_jobs` and
+    /// `set_scheduled_jobs`.
+    ScheduledJobs {
+        /// The integration, as in effect.
+        integration: crate::ScheduledJobs,
+    },
     /// A hub's jobs, answering `list_schedules`.
     Schedules {
         /// Every job, ordered by name, then id.

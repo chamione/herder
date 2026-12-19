@@ -2,8 +2,10 @@
 //! host daemons running the fake adapter, each on its own runtime, over TLS on localhost. A
 //! cron job and a one-shot job run on the eligible host; a restarted hub keeps its jobs and
 //! catches up once; a fire during an active run is skipped and a run no host takes is missed;
-//! a host with Run work from hub off, or another person's, never gets work; and placement
-//! prefers the host whose accounts have the most room. Leases: a run whose daemon stops is
+//! a host not ticked in the hub's Scheduled jobs integration, or another person's, never gets
+//! work; and placement prefers the host whose accounts have the most room. While the
+//! integration is off nothing fires and every schedule command is refused, and only owners
+//! turn it on. Leases: a run whose daemon stops is
 //! taken over by another from its last pushed checkpoint; a run whose host runs out of
 //! accounts is released and finishes on another; and a host that lost its lease stops its
 //! session before the run moves, and does not take it back when it returns. A job an agent
@@ -33,7 +35,7 @@ use herder_protocol::{
     AccountHeadroom, AccountId, CommandBody, CommandResult, ErrorCode, HostFacts, HostHello,
     HostId, HostMessage, HubMessage, HubWorkSettings, PermissionMode, Project, ProjectId, Provider,
     REPLICATION_VERSION, Role, RunState, RunUpdate, ScheduleId, ScheduleRun, ScheduleSpec,
-    ScheduleTime, SessionId, SessionStatus, Timestamp, TurnId, UserId,
+    ScheduleTime, ScheduledJobs, SessionId, SessionStatus, Timestamp, TurnId, UserId,
 };
 use herder_store::Store;
 use rustls::pki_types::ServerName;
@@ -188,6 +190,40 @@ impl Hub {
         self.client.send(HostId::new("hub"), command).await.unwrap()
     }
 
+    /// What the hub refuses `command` with.
+    async fn refused(&self, command: CommandBody) -> herder_protocol::ErrorInfo {
+        refusal(self.client.send(HostId::new("hub"), command).await)
+    }
+
+    /// A client of `name`, a member of the hub, signed in to it.
+    async fn member(&self, name: &str) -> Client {
+        authenticator::enroll_known(&self.auth, name, Role::Member, &format!("fp-{name}"));
+        let dir = std::env::temp_dir().join(format!("herder-member-{}", ulid::Ulid::generate()));
+        let client = Client::open(dir.display().to_string(), "test".into()).unwrap();
+        authenticator::sign_in(
+            &self.auth,
+            &client,
+            vec![self.addr.to_string()],
+            &self.fingerprint,
+            name,
+        )
+        .await
+        .unwrap();
+        client
+    }
+
+    /// Turns the Scheduled jobs integration on, with `hosts` ticked to run its work.
+    async fn enable(&self, hosts: &[&str]) -> ScheduledJobs {
+        let command = CommandBody::SetScheduledJobs {
+            enabled: true,
+            hosts: hosts.iter().map(|host| HostId::new(*host)).collect(),
+        };
+        match self.send(command).await {
+            CommandResult::ScheduledJobs { integration } => integration,
+            other => panic!("not the integration: {other:?}"),
+        }
+    }
+
     async fn add(&self, spec: ScheduleSpec) -> ScheduleId {
         match self.send(CommandBody::AddSchedule { spec }).await {
             CommandResult::Schedule { schedule, .. } => schedule.schedule.schedule_id,
@@ -258,6 +294,14 @@ impl Hub {
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+}
+
+/// The daemon's refusal in `result`.
+fn refusal(result: Result<CommandResult, herder_client_core::Error>) -> herder_protocol::ErrorInfo {
+    match result {
+        Err(herder_client_core::Error::Rejected { info }) => info,
+        other => panic!("not refused: {other:?}"),
     }
 }
 
@@ -641,7 +685,7 @@ impl Proxy {
     }
 }
 
-/// Takes work, in full access; Run work from hub on.
+/// Takes work in full access.
 fn on() -> HubWorkConfig {
     HubWorkConfig::default()
 }
@@ -651,12 +695,11 @@ async fn a_cron_job_and_a_one_shot_job_run_on_the_eligible_host() {
     let tmp = tempfile::tempdir().unwrap();
     let clock = TestClock::at("2027-01-15T02:59:00Z");
     let hub = Hub::start(&tmp.path().join("hub"), 0, &clock).await;
-    let off = HubWorkConfig { run: false, ..on() };
     let laptop = HostDaemon::start(
         &tmp.path().join("laptop"),
         "laptop",
         "alice",
-        off,
+        on(),
         hub.host_config("laptop"),
     )
     .await;
@@ -669,6 +712,8 @@ async fn a_cron_job_and_a_one_shot_job_run_on_the_eligible_host() {
     )
     .await;
     hub.online(&["laptop", "devbox"]).await;
+    // Only the devbox is ticked: the laptop has room too, but never gets work.
+    hub.enable(&["devbox"]).await;
 
     let nightly = hub
         .add(job("Nightly", ScheduleTime::Cron("0 3 * * *".into()), 3600))
@@ -713,12 +758,12 @@ async fn a_cron_job_and_a_one_shot_job_run_on_the_eligible_host() {
     assert_eq!(hub.runs(&once).await.len(), 1, "a one-shot job fires once");
     assert!(
         laptop.sessions().await.is_empty(),
-        "a host with Run work from hub off gets no work"
+        "a host not ticked gets no work"
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_owner_turning_run_work_from_hub_off_stops_the_hub_placing_work_there() {
+async fn scheduled_jobs_is_off_until_an_owner_turns_it_on_and_fires_nothing_while_off() {
     let tmp = tempfile::tempdir().unwrap();
     let clock = TestClock::at("2027-01-15T02:59:00Z");
     let hub = Hub::start(&tmp.path().join("hub"), 0, &clock).await;
@@ -731,59 +776,109 @@ async fn an_owner_turning_run_work_from_hub_off_stops_the_hub_placing_work_there
     )
     .await;
     hub.online(&["devbox"]).await;
-    let settings = |run| CommandResult::HubWork {
-        settings: HubWorkSettings {
-            run,
-            max_permission: PermissionMode::AutoEdit,
-        },
-    };
+    let nightly = || job("Nightly", ScheduleTime::Cron("0 3 * * *".into()), 3600);
 
-    let off = CommandBody::SetHubWork {
-        settings: HubWorkSettings {
-            run: false,
-            max_permission: PermissionMode::AutoEdit,
-        },
-    };
-    assert_eq!(devbox.command(off).await, settings(false));
-    assert_eq!(
-        devbox.command(CommandBody::GetHubWork).await,
-        settings(false)
-    );
-    let file = std::fs::read_to_string(&devbox.config).unwrap();
-    assert!(
-        file.contains("[hub_work]") && file.contains("run = false"),
-        "kept in the config file: {file}"
-    );
-
-    // The hub hears of it at once, well before the next keepalive: offered the run, the host
-    // would decline it and be passed over for a minute.
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let job_id = hub
-        .add(job(
-            "Nightly",
-            ScheduleTime::At(at("2027-01-16T00:00:00Z")),
-            3600,
-        ))
+    // Off by default: every schedule command is refused, saying how to turn it on.
+    let refused = hub
+        .refused(CommandBody::AddSchedule { spec: nightly() })
         .await;
-    hub.run_now(&job_id).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(hub.runs(&job_id).await[0].state, RunState::Pending);
+    assert_eq!(refused.code, ErrorCode::Unsupported);
     assert!(
-        devbox.sessions().await.is_empty(),
-        "no work while it is off"
+        refused
+            .message
+            .contains("Scheduled jobs is off on this hub")
+            && refused.message.contains("Integrations"),
+        "{refused:?}"
     );
-
-    let back_on = CommandBody::SetHubWork {
-        settings: HubWorkSettings {
-            run: true,
-            max_permission: PermissionMode::AutoEdit,
-        },
+    let listed = hub.refused(CommandBody::ListSchedules).await;
+    assert_eq!(listed.code, ErrorCode::Unsupported);
+    // The owner's machine is listed to tick, unticked.
+    let CommandResult::ScheduledJobs { integration } =
+        hub.send(CommandBody::GetScheduledJobs).await
+    else {
+        panic!("not the integration");
     };
-    assert_eq!(devbox.command(back_on).await, settings(true));
+    assert!(!integration.enabled);
+    assert_eq!(integration.machines.len(), 1, "{integration:?}");
+    let machine = &integration.machines[0];
+    assert_eq!(machine.host_id, HostId::new("devbox"));
+    assert!(machine.online && !machine.allowed, "{machine:?}");
+
+    // A member reads it, but cannot turn it on.
+    let bob = hub.member("bob").await;
+    let read = bob
+        .send(HostId::new("hub"), CommandBody::GetScheduledJobs)
+        .await
+        .unwrap();
+    assert!(
+        matches!(read, CommandResult::ScheduledJobs { .. }),
+        "{read:?}"
+    );
+    let forbidden = refusal(
+        bob.send(
+            HostId::new("hub"),
+            CommandBody::SetScheduledJobs {
+                enabled: true,
+                hosts: vec![HostId::new("devbox")],
+            },
+        )
+        .await,
+    );
+    assert_eq!(forbidden.code, ErrorCode::Forbidden);
+
+    // On, with the devbox ticked: the job runs there.
+    let integration = hub.enable(&["devbox"]).await;
+    assert!(integration.enabled && integration.machines[0].allowed);
+    let job_id = hub.add(nightly()).await;
+    clock.set("2027-01-15T03:00:01Z");
     let runs = hub
-        .runs_when(&job_id, |runs| runs[0].state == RunState::Done)
+        .runs_when(&job_id, |runs| {
+            runs.first().is_some_and(|r| r.state == RunState::Done)
+        })
         .await;
     assert_eq!(runs[0].host_id, Some(HostId::new("devbox")));
+
+    // Off again: the next night's fire fires nothing, and the job is kept.
+    let off = CommandBody::SetScheduledJobs {
+        enabled: false,
+        hosts: vec![HostId::new("devbox")],
+    };
+    let CommandResult::ScheduledJobs { integration } = hub.send(off).await else {
+        panic!("not the integration");
+    };
+    assert!(!integration.enabled);
+    clock.set("2027-01-16T03:00:01Z");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let refused = hub
+        .refused(CommandBody::RunSchedule {
+            schedule_id: job_id.clone(),
+        })
+        .await;
+    assert_eq!(refused.code, ErrorCode::Unsupported);
+    hub.enable(&["devbox"]).await;
+    // Turned on after the fire, it catches up nothing from while it was off.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(hub.runs(&job_id).await.len(), 1, "nothing fired while off");
+    assert_eq!(devbox.sessions().await.len(), 1);
+
+    // The machine's own permission cap still applies, from its page.
+    let cap = CommandBody::SetHubWork {
+        settings: HubWorkSettings {
+            max_permission: PermissionMode::AutoEdit,
+        },
+    };
+    let capped = CommandResult::HubWork {
+        settings: HubWorkSettings {
+            max_permission: PermissionMode::AutoEdit,
+        },
+    };
+    assert_eq!(devbox.command(cap).await, capped);
+    assert_eq!(devbox.command(CommandBody::GetHubWork).await, capped);
+    let file = std::fs::read_to_string(&devbox.config).unwrap();
+    assert!(
+        file.contains("[hub_work]") && file.contains("max_permission = \"auto_edit\""),
+        "kept in the config file: {file}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -793,6 +888,7 @@ async fn a_restarted_hub_keeps_its_jobs_and_catches_up_once() {
     let clock = TestClock::at("2027-01-15T02:59:00Z");
     let hub = Hub::start(&dir, 0, &clock).await;
     let port = hub.addr.port();
+    hub.enable(&[]).await;
     let every_five = hub
         .add(job(
             "Often",
@@ -843,13 +939,12 @@ async fn overlap_is_skipped_and_work_for_no_eligible_host_is_missed() {
     let tmp = tempfile::tempdir().unwrap();
     let clock = TestClock::at("2027-01-15T02:59:00Z");
     let hub = Hub::start(&tmp.path().join("hub"), 0, &clock).await;
-    // One host has Run work from hub off; the other is bob's, not the hub owner's.
-    let off = HubWorkConfig { run: false, ..on() };
+    // One host is not ticked; the other is bob's, not the hub owner's, though ticked.
     let laptop = HostDaemon::start(
         &tmp.path().join("laptop"),
         "laptop",
         "alice",
-        off,
+        on(),
         hub.host_config("laptop"),
     )
     .await;
@@ -862,6 +957,17 @@ async fn overlap_is_skipped_and_work_for_no_eligible_host_is_missed() {
     )
     .await;
     hub.online(&["laptop", "bobs"]).await;
+    let integration = hub.enable(&["bobs"]).await;
+    let listed: Vec<&str> = integration
+        .machines
+        .iter()
+        .map(|machine| machine.host_id.as_str())
+        .collect();
+    assert_eq!(
+        listed,
+        ["bobs", "laptop"],
+        "bob's host only as it was ticked"
+    );
 
     let minutely = hub
         .add(job("Minutely", ScheduleTime::Cron("* * * * *".into()), 300))
@@ -985,7 +1091,6 @@ fn facts(hub: &Hub, headroom: u8) -> HostFacts {
         projects: vec![project()],
         running_sessions: 0,
         owners: vec![alice],
-        run_hub_work: true,
         max_permission: PermissionMode::AutoEdit,
     }
 }
@@ -1000,6 +1105,7 @@ async fn placement_prefers_the_host_with_the_most_account_headroom() {
     say(&mut tight, &HostMessage::HostFacts(facts(&hub, 10))).await;
     say(&mut roomy, &HostMessage::HostFacts(facts(&hub, 90))).await;
     hub.online(&["tight", "roomy"]).await;
+    hub.enable(&["tight", "roomy"]).await;
 
     let job_id = hub
         .add(job(
@@ -1123,6 +1229,7 @@ async fn a_run_is_taken_over_from_its_checkpoint_after_its_daemon_stops() {
     )
     .await;
     hub.online(&["laptop"]).await;
+    hub.enable(&["laptop", "desktop"]).await;
     let job_id = hub
         .add(job(
             "Nightly",
@@ -1205,6 +1312,7 @@ async fn a_run_whose_host_runs_out_of_accounts_is_released_and_finishes_elsewher
     )
     .await;
     hub.online(&["laptop"]).await;
+    hub.enable(&["laptop", "desktop"]).await;
     let job_id = hub
         .add(job(
             "Nightly",
@@ -1275,6 +1383,7 @@ async fn a_host_that_lost_its_lease_stops_before_the_run_moves_and_stays_stopped
     )
     .await;
     hub.online(&["laptop"]).await;
+    hub.enable(&["laptop", "desktop"]).await;
     let job_id = hub
         .add(job(
             "Nightly",
@@ -1338,6 +1447,7 @@ async fn a_stale_holder_is_withdrawn_and_cannot_finish_the_run() {
     let mut stale = replicating_as(&hub, "stale", &device, true).await;
     say(&mut stale, &HostMessage::HostFacts(facts(&hub, 50))).await;
     hub.online(&["stale"]).await;
+    hub.enable(&["stale", "fresh"]).await;
     let job_id = hub
         .add(job(
             "Later",
@@ -1450,6 +1560,18 @@ async fn call_tool(
     name: &str,
     arguments: serde_json::Value,
 ) -> serde_json::Value {
+    let result = call_tool_result(host, session, name, arguments).await;
+    assert_ne!(result["isError"], true, "{result}");
+    result["structuredContent"].clone()
+}
+
+/// Calls the task tool `name` as the agent of `session` on `host`: its whole result.
+async fn call_tool_result(
+    host: &HostDaemon,
+    session: &SessionId,
+    name: &str,
+    arguments: serde_json::Value,
+) -> serde_json::Value {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (dir, session) = (host.dir.clone(), session.clone());
     let request = serde_json::json!({
@@ -1479,9 +1601,7 @@ async fn call_tool(
             }
             shim.abort();
             let response: serde_json::Value = serde_json::from_str(&line).unwrap();
-            let result = &response["result"];
-            assert_ne!(result["isError"], true, "{response}");
-            result["structuredContent"].clone()
+            response["result"].clone()
         })
         .await
 }
@@ -1553,6 +1673,27 @@ async fn a_job_an_agent_schedules_runs_on_schedule() {
             }
         })
         .await;
+
+    // Off, the tool fails, saying how to turn it on.
+    let off = call_tool_result(
+        &devbox,
+        &agent,
+        "schedule",
+        serde_json::json!({ "action": "list" }),
+    )
+    .await;
+    assert_eq!(off["isError"], true, "{off}");
+    let error: serde_json::Value =
+        serde_json::from_str(off["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(error["code"], "unavailable", "{error}");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("Scheduled jobs is off on this hub"),
+        "{error}"
+    );
+    hub.enable(&["devbox"]).await;
 
     let created = call_tool(
         &devbox,

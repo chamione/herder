@@ -75,7 +75,8 @@
 //! [`HostMessage::ArtifactEditStatus`], and that session's publication names the edit.
 //!
 //! It carries scheduled work too (`docs/specs/scheduled-jobs.md`): this is the one place the
-//! hub drives a host, and only a host its own owner owns that has Run work from hub on. The
+//! hub drives a host, and only a host its own owner owns that an owner ticked in the hub's
+//! Scheduled jobs integration. The
 //! host reports its facts with [`HostMessage::HostFacts`]; the hub offers it runs of
 //! scheduled jobs with [`HubMessage::OfferRun`], and the host takes each in a new session of
 //! its own and holds a lease on it while it runs (see [`crate::RunOffer`]).
@@ -555,8 +556,9 @@ pub enum HubMessage {
         /// The logins.
         logins: Vec<crate::ProviderLogin>,
     },
-    /// Offer a run of a scheduled job. Sent only to a host its owner owns whose latest
-    /// [`HostMessage::HostFacts`] has `run_hub_work` on and meets the run's needs. The host
+    /// Offer a run of a scheduled job. Sent only to a host its owner owns, ticked in the hub's
+    /// Scheduled jobs integration, whose latest [`HostMessage::HostFacts`] meet the run's
+    /// needs. The host
     /// answers [`HostMessage::AcceptRun`] or [`HostMessage::DeclineRun`]; an offer it does
     /// not answer in a few seconds goes to another host.
     OfferRun(crate::RunOffer),

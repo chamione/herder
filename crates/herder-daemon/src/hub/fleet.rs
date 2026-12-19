@@ -611,7 +611,9 @@ impl Backend for Fleet {
             | CommandBody::EditSchedule { .. }
             | CommandBody::PauseSchedule { .. }
             | CommandBody::RunSchedule { .. }
-            | CommandBody::DeleteSchedule { .. } => {
+            | CommandBody::DeleteSchedule { .. }
+            | CommandBody::GetScheduledJobs
+            | CommandBody::SetScheduledJobs { .. } => {
                 return self.schedule_command(by, command).await;
             }
             CommandBody::ListProviderLogins
@@ -735,6 +737,8 @@ fn target(command: &CommandBody) -> Option<&SessionId> {
         | CommandBody::PauseSchedule { .. }
         | CommandBody::RunSchedule { .. }
         | CommandBody::DeleteSchedule { .. }
+        | CommandBody::GetScheduledJobs
+        | CommandBody::SetScheduledJobs { .. }
         | CommandBody::ListProviderLogins
         | CommandBody::StartProviderLogin { .. }
         | CommandBody::CompleteProviderLogin { .. }

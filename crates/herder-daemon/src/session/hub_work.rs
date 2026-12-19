@@ -1,6 +1,6 @@
 //! Work the hub hands this host: runs of the hub's scheduled jobs
 //! (`docs/specs/scheduled-jobs.md`). The host tells the hub what it is and has (its facts),
-//! takes the runs it is offered, unless its owner turned Run work from hub off, and runs each
+//! takes the runs it is offered, which the hub sends only to machines an owner ticked, and runs each
 //! in a new session on a fresh worktree of the job's project, as its first owner, in the
 //! permission mode the hub asks capped by `[hub_work] max_permission`. It holds a lease on
 //! each run it takes, which its hub connection renews, and reports the run's session started,
@@ -21,10 +21,10 @@
 //! The runs are kept in memory only: a restart closes the turns it cut short, and the run, its
 //! lease unrenewed, goes to another host.
 //!
-//! Owners change Run work from hub and the permission cap from a client (`set_hub_work`). The
-//! change is written to the config file's `[hub_work]` table and applies at once: the host's
-//! facts change, and its hub connection sends them straight away, so the hub places work by
-//! them. A run the host holds already carries on.
+//! Owners change the permission cap from a client (`set_hub_work`). The change is written to
+//! the config file's `[hub_work]` table and applies at once: the host's facts change, and its
+//! hub connection sends them straight away, so the hub offers work by them. A run the host
+//! holds already carries on.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -197,17 +197,12 @@ impl HubWork {
         *self.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether Run work from hub is on.
-    pub(crate) fn takes_work(&self) -> bool {
-        self.current().run
-    }
-
     /// The most a session the hub hands this host may do.
     pub(crate) fn max_permission(&self) -> PermissionMode {
         self.current().max_permission
     }
 
-    /// Run work from hub and the permission cap, as in effect.
+    /// The permission cap, as in effect.
     pub fn settings(&self) -> HubWorkSettings {
         self.current().into()
     }
@@ -225,7 +220,6 @@ impl HubWork {
         *config = new;
         *self.current.lock().unwrap_or_else(PoisonError::into_inner) = new;
         info!(
-            run = new.run,
             max_permission = ?new.max_permission,
             "an owner changed the host's hub work"
         );
@@ -303,7 +297,6 @@ impl HubWork {
                 .collect(),
             running_sessions: u32::try_from(running).unwrap_or(u32::MAX),
             owners: self.owners(),
-            run_hub_work: self.takes_work(),
             max_permission: self.max_permission(),
         }
     }
@@ -318,14 +311,11 @@ impl HubWork {
             .collect()
     }
 
-    /// Answers the hub's offer of a run: takes it, unless Run work from hub is off or this
-    /// host cannot run it. The hub offers only a run this host does not hold, so a session
+    /// Answers the hub's offer of a run: takes it, unless this host cannot run it. The hub offers only a run this host does not hold, so a session
     /// this host still has of it is stale, and stops.
     pub(crate) fn offered(&self, sessions: &SessionManager, offer: RunOffer) -> HostMessage {
         let run_id = offer.run_id.clone();
-        let refusal = if !self.takes_work() {
-            Some("Run work from hub is off")
-        } else if self.auth.owner().is_none() {
+        let refusal = if self.auth.owner().is_none() {
             Some("this host has no owner to run it as")
         } else if !sessions
             .project_list()

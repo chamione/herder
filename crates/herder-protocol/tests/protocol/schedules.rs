@@ -103,6 +103,15 @@ pub fn commands() -> Vec<CommandBody> {
         CommandBody::DeleteSchedule {
             schedule_id: schedule_id(),
         },
+        CommandBody::GetScheduledJobs,
+        CommandBody::SetScheduledJobs {
+            enabled: true,
+            hosts: vec![HostId::new("01J9HOST")],
+        },
+        CommandBody::SetScheduledJobs {
+            enabled: false,
+            hosts: Vec::new(),
+        },
     ]
 }
 
@@ -117,6 +126,37 @@ pub fn results() -> Vec<CommandResult> {
         },
         CommandResult::ScheduleRun {
             run: run(RunState::Pending),
+        },
+    ]
+}
+
+/// The Scheduled jobs integration's answers, which no host carries for a person.
+pub fn integration_results() -> Vec<CommandResult> {
+    vec![
+        CommandResult::ScheduledJobs {
+            integration: ScheduledJobs {
+                enabled: true,
+                machines: vec![
+                    JobsMachine {
+                        host_id: HostId::new("01J9HOST"),
+                        host_name: "studio".into(),
+                        online: true,
+                        allowed: true,
+                    },
+                    JobsMachine {
+                        host_id: HostId::new("01J9LAPTOP"),
+                        host_name: "work laptop".into(),
+                        online: false,
+                        allowed: false,
+                    },
+                ],
+            },
+        },
+        CommandResult::ScheduledJobs {
+            integration: ScheduledJobs {
+                enabled: false,
+                machines: Vec::new(),
+            },
         },
     ]
 }
@@ -150,7 +190,6 @@ pub fn host() -> Vec<HostMessage> {
                 projects: Vec::new(),
                 running_sessions: 0,
                 owners: Vec::new(),
-                run_hub_work: false,
                 max_permission,
             })
         })
@@ -169,7 +208,6 @@ pub fn host() -> Vec<HostMessage> {
             projects: vec![ProjectId::new("github.com/herder-sh/herder")],
             running_sessions: 2,
             owners: vec![PersonId::new("4f1c2b0e-0000-4000-8000-000000000001")],
-            run_hub_work: true,
             max_permission: PermissionMode::FullAccess,
         }),
         HostMessage::AcceptRun { run_id: run_id() },

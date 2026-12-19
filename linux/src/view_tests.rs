@@ -1511,7 +1511,6 @@ fn page_answers(command: &CommandBody) -> Result<CommandResult, String> {
         },
         CommandBody::GetHubWork => CommandResult::HubWork {
             settings: herder_protocol::HubWorkSettings {
-                run: true,
                 max_permission: PermissionMode::FullAccess,
             },
         },
@@ -1538,7 +1537,7 @@ fn page_answers(command: &CommandBody) -> Result<CommandResult, String> {
 }
 
 #[gtk::test]
-fn a_machine_page_sets_run_work_from_hub_and_its_highest_permission() {
+fn a_machine_page_sets_its_highest_permission_for_hub_work() {
     adw::init().expect("libadwaita initializes");
     let window = MainWindow::new(None);
     let sent: Rc<RefCell<Vec<(HostId, CommandBody)>>> = Rc::default();
@@ -1560,8 +1559,12 @@ fn a_machine_page_sets_run_work_from_hub_and_its_highest_permission() {
         rows.into_iter().find(|row| row.title() == title)
     };
     until("the hub work", || {
-        row("Run work from hub").is_some_and(|r| r.is::<adw::SwitchRow>())
+        row("Highest permission for hub work").is_some_and(|r| r.is::<adw::ComboRow>())
     });
+    assert!(
+        row("Run work from hub").is_none(),
+        "which machines take work is the hub's Scheduled jobs integration"
+    );
     assert!(has(&window.hub_texts(), "Hub work"));
     assert!(sent.borrow().iter().any(|(host, command)| {
         host == &HostId::new("devbox") && *command == CommandBody::GetHubWork
@@ -1575,19 +1578,6 @@ fn a_machine_page_sets_run_work_from_hub_and_its_highest_permission() {
         })
     };
 
-    let switch: adw::SwitchRow = row("Run work from hub").unwrap().downcast().unwrap();
-    assert!(switch.is_active(), "on, as the machine has it");
-    switch.set_active(false);
-    until("the switch sent", || set(&sent.borrow()).is_some());
-    assert_eq!(
-        set(&sent.borrow()),
-        Some(herder_protocol::HubWorkSettings {
-            run: false,
-            max_permission: PermissionMode::FullAccess,
-        })
-    );
-
-    sent.borrow_mut().clear();
     let cap: adw::ComboRow = row("Highest permission for hub work")
         .unwrap()
         .downcast()
@@ -1598,10 +1588,8 @@ fn a_machine_page_sets_run_work_from_hub_and_its_highest_permission() {
     assert_eq!(
         set(&sent.borrow()),
         Some(herder_protocol::HubWorkSettings {
-            run: false,
             max_permission: PermissionMode::AutoEdit,
-        }),
-        "keeping the switch as it was set"
+        })
     );
 }
 

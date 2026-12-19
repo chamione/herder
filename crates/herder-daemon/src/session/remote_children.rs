@@ -26,8 +26,8 @@
 //!
 //! # On the child's host
 //!
-//! `spawn_child` creates the child as the host's first owner, unless Run work from hub is
-//! off: in the project's clone, on the account of the provider with the most room, at most at
+//! `spawn_child` creates the child as the host's first owner, which the hub sends only to a
+//! machine an owner ticked in its Scheduled jobs integration: in the project's clone, on the account of the provider with the most room, at most at
 //! the spawn's permission ceiling and the host's `[hub_work] max_permission`. Its worktree
 //! starts from the checkpoint, fetched from `origin`, and its session names the primary and
 //! the primary's host as its parent. The spawn's prompt is its first prompt, from the primary.
@@ -744,8 +744,7 @@ impl SessionManager {
         }
         let work = self
             .hub_work()
-            .filter(|work| work.takes_work())
-            .ok_or_else(|| not_allowed("Run work from hub is off on the machine picked".into()))?;
+            .ok_or_else(|| not_allowed("the machine picked takes no work from a hub".into()))?;
         let by = work
             .runs_as()
             .ok_or_else(|| not_allowed("the machine picked has no owner to run it as".into()))?;

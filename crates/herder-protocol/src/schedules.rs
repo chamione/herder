@@ -3,8 +3,10 @@
 //!
 //! The hub keeps every [`Schedule`] and its [`ScheduleRun`]s and keeps the clock. Clients
 //! change schedules with the schedule commands (`add_schedule` and the rest), owners only;
-//! members may read them. The hub hands each run to one of its owner's hosts that has Run
-//! work from hub on, over that host's replication connection: [`crate::HubMessage::OfferRun`]
+//! members may read them. Scheduled jobs is an integration of the hub, off until an owner
+//! turns it on and ticks which of their machines run its work ([`ScheduledJobs`]). While it
+//! is off, the hub fires nothing and every schedule command is refused. The hub hands each
+//! run to one of the ticked machines, over that host's replication connection: [`crate::HubMessage::OfferRun`]
 //! offers it, the host takes it with [`crate::HostMessage::AcceptRun`] and holds a
 //! [`crate::HubMessage::RunLease`] on it, which it renews with
 //! [`crate::HostMessage::RenewRunLease`] until it reports the run ended with
@@ -162,6 +164,34 @@ pub struct ScheduleSummary {
     pub last_run: Option<ScheduleRun>,
 }
 
+/// The Scheduled jobs integration of a hub, answering `get_scheduled_jobs` and
+/// `set_scheduled_jobs`: whether it is on, and the machines that may run its work.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduledJobs {
+    /// Whether it is on. Off until an owner turns it on; while off the hub fires no job,
+    /// places no run or child, and refuses every schedule command.
+    pub enabled: bool,
+    /// The machines of the hub's owners it knows, connected now or ticked, ordered by name:
+    /// the ones an owner may tick.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<JobsMachine>,
+}
+
+/// A machine of the hub's owners, as the Scheduled jobs integration lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JobsMachine {
+    /// The host.
+    pub host_id: HostId,
+    /// Its display name, as its latest replication hello gave it.
+    pub host_name: String,
+    /// Whether it is connected to the hub now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub online: bool,
+    /// Whether it runs the hub's work: ticked by an owner. Every machine starts unticked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allowed: bool,
+}
+
 /// What a host is and has, as it reports it to its hub with
 /// [`crate::HostMessage::HostFacts`]: after the hub's hello, and again whenever any of it
 /// changes. Replaces what it reported before.
@@ -190,9 +220,6 @@ pub struct HostFacts {
     /// owns.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owners: Vec<PersonId>,
-    /// Whether the host takes work from the hub: Run work from hub, on unless its owner
-    /// turned it off. The hub offers no run to a host with it off.
-    pub run_hub_work: bool,
     /// The highest permission mode the host runs hub work in; a run asking for more runs in
     /// this one.
     pub max_permission: PermissionMode,
@@ -264,7 +291,7 @@ pub enum RunUpdate {
 pub enum ReleaseReason {
     /// Every account of the run's provider on the host hit a limit.
     NoAccount,
-    /// The host is shutting down or its owner turned Run work from hub off.
+    /// The host is shutting down.
     Stopping,
 }
 

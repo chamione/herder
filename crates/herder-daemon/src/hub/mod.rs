@@ -39,7 +39,8 @@
 //! sessions or for its own use, and keeps them in memory only ([`HostSecrets`]).
 //!
 //! The hub keeps its owners' scheduled jobs and their clock, and hands each run to one of the
-//! owners' hosts that has Run work from hub on, over that host's replication connection
+//! owners' hosts an owner ticked in its Scheduled jobs integration, over that host's
+//! replication connection
 //! ([`schedules`]); the host runs it in a session of its own
 //! ([`crate::session::hub_work`]).
 

@@ -23,9 +23,12 @@
 //! gets no work until it next reports its facts, so not before its accounts have room again.
 //! Each handover is noted in the run's `message`.
 //!
-//! Work goes only to a connected host one of the hub's owners owns, whose latest facts say
-//! Run work from hub is on, that has the job's project, meets its needs and has a usable
-//! account of its provider ([`eligible`]).
+//! Scheduled jobs is an integration of the hub, off until an owner turns it on
+//! (`set_scheduled_jobs`). While it is off the clock fires nothing, ends nothing and offers
+//! nothing, every schedule command is refused, and no child is placed; turning it on catches
+//! up no fire from before. Work goes only to a connected host one of the hub's owners owns,
+//! that an owner ticked in the integration, has the job's project, meets its needs and has a
+//! usable account of its provider ([`eligible`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -33,9 +36,9 @@ use std::time::Duration;
 
 use herder_protocol::{
     CommandBody, CommandResult, ErrorCode, ErrorInfo, HostFacts, HostId, HostMessage, HubMessage,
-    Need, PermissionMode, PersonId, ProjectId, Provider, ReleaseReason, Role, RunId, RunOffer,
-    RunState, RunUpdate, Schedule, ScheduleId, ScheduleRun, ScheduleSpec, ScheduleSummary,
-    ScheduleTime, Timestamp, UserId,
+    JobsMachine, Need, PermissionMode, PersonId, ProjectId, Provider, ReleaseReason, Role, RunId,
+    RunOffer, RunState, RunUpdate, Schedule, ScheduleId, ScheduleRun, ScheduleSpec,
+    ScheduleSummary, ScheduleTime, ScheduledJobs, Timestamp, UserId,
 };
 use jiff::SignedDuration;
 use tokio::sync::{Notify, mpsc};
@@ -66,6 +69,12 @@ pub const LEASE: SignedDuration = SignedDuration::from_mins(5);
 /// How often a host renews the lease on each run it holds.
 pub const RENEW_EVERY: Duration = Duration::from_secs(60);
 
+/// Why every schedule command, and every child with `needs`, is refused while the
+/// integration is off.
+pub(crate) const OFF: &str = "Scheduled jobs is off on this hub: an owner turns it on in the \
+                              herder app, under Integrations, and ticks the machines that run \
+                              its jobs";
+
 /// The hub's scheduled jobs, its clock, and the work it hands its hosts.
 pub(crate) struct Schedules {
     store: Arc<Mutex<HubStore>>,
@@ -91,6 +100,28 @@ struct State {
     /// Fires of a job before this time are not caught up: it was resumed, or its cron edited,
     /// then.
     since: HashMap<ScheduleId, Timestamp>,
+    /// The Scheduled jobs integration, as kept in the store.
+    integration: Integration,
+}
+
+/// The Scheduled jobs integration: whether it is on, and the machines that run its work.
+#[derive(Clone, Default)]
+struct Integration {
+    /// Since when it is on; `None` while off. Fires before it are not caught up.
+    enabled_at: Option<Timestamp>,
+    /// The machines an owner ticked; the only ones that get work.
+    hosts: HashSet<HostId>,
+}
+
+/// Why [`Schedules::place_now`] placed no work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unplaced {
+    /// The Scheduled jobs integration is off.
+    Off,
+    /// A connected host fits, but has no account with room now.
+    Busy,
+    /// No connected host fits.
+    NoHost,
 }
 
 /// A connected host.
@@ -124,14 +155,31 @@ pub(crate) struct Work<'a> {
 }
 
 impl Schedules {
+    /// The hub's scheduled jobs in `store`, with the integration as it keeps it; off when it
+    /// cannot be read.
     pub(crate) fn new(store: Arc<Mutex<HubStore>>, auth: Arc<Auth>, fanout: Arc<Fanout>) -> Self {
+        let kept = store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .scheduled_jobs();
+        let (enabled_at, hosts) = kept.unwrap_or_else(|err| {
+            warn!("cannot read the Scheduled jobs integration, so it is off: {err:#}");
+            (None, Vec::new())
+        });
+        let state = State {
+            integration: Integration {
+                enabled_at,
+                hosts: hosts.into_iter().collect(),
+            },
+            ..State::default()
+        };
         Self {
             store,
             auth,
             fanout,
             clock: OnceLock::new(),
             wake: Notify::new(),
-            state: Mutex::default(),
+            state: Mutex::new(state),
         }
     }
 
@@ -181,9 +229,19 @@ impl Schedules {
     /// and tells clients.
     async fn tick(&self) -> anyhow::Result<()> {
         let now = self.now();
-        let since = self.lock().since.clone();
-        let Advanced { ended, pending } =
-            blocking(&self.store, move |store| advance(store, now, &since)).await?;
+        let (since, enabled_at) = {
+            let state = self.lock();
+            (state.since.clone(), state.integration.enabled_at)
+        };
+        // Off, the clock fires, ends and offers nothing.
+        let Some(enabled_at) = enabled_at else {
+            self.publish().await;
+            return Ok(());
+        };
+        let Advanced { ended, pending } = blocking(&self.store, move |store| {
+            advance(store, now, enabled_at, &since)
+        })
+        .await?;
         for (run_id, host) in ended {
             self.withdraw(&run_id, host.as_ref());
         }
@@ -216,8 +274,12 @@ impl Schedules {
             hosts,
             offers,
             declined,
+            integration,
             ..
         } = &mut *state;
+        if integration.enabled_at.is_none() {
+            return;
+        }
         let pending_ids: HashSet<&RunId> = pending.iter().map(|(_, run)| &run.run_id).collect();
         offers.retain(|run_id, _| pending_ids.contains(run_id));
         declined.retain(|run_id, _| pending_ids.contains(run_id));
@@ -240,7 +302,8 @@ impl Schedules {
                 .iter()
                 .filter(|(host, connected)| !passed.contains_key(*host) && !connected.exhausted)
                 .filter_map(|(host, connected)| Some((host, connected.facts.as_ref()?)));
-            let Some(host) = place(candidates, &owners, work_of(&job.spec)) else {
+            let Some(host) = place(candidates, &owners, &integration.hosts, work_of(&job.spec))
+            else {
                 continue;
             };
             let Some(connected) = hosts.get(&host) else {
@@ -490,6 +553,16 @@ impl Schedules {
         command: CommandBody,
     ) -> Result<CommandResult, ErrorInfo> {
         let now = self.now();
+        match command {
+            CommandBody::GetScheduledJobs => return self.integration().await,
+            CommandBody::SetScheduledJobs { enabled, hosts } => {
+                return self.set_integration(enabled, hosts, now).await;
+            }
+            _ => {}
+        }
+        if self.lock().integration.enabled_at.is_none() {
+            return Err(error(ErrorCode::Unsupported, OFF.into()));
+        }
         let result = match command {
             CommandBody::AddSchedule { spec } => {
                 validate(&spec)?;
@@ -596,6 +669,78 @@ impl Schedules {
         result.ok_or_else(no_job)
     }
 
+    /// The Scheduled jobs integration, with the machines of the hub's owners it knows: those
+    /// connected now, and those ticked.
+    async fn integration(&self) -> Result<CommandResult, ErrorInfo> {
+        let records = self.store_call(|store| store.hosts()).await?;
+        let owners = self.owners();
+        let state = self.lock();
+        let mut machines: Vec<JobsMachine> = records
+            .into_iter()
+            .filter_map(|record| {
+                let connected = state.hosts.get(&record.host_id);
+                let online = connected.is_some();
+                let owned = connected
+                    .and_then(|connected| connected.facts.as_ref())
+                    .is_some_and(|facts| owned(facts, &owners));
+                let allowed = state.integration.hosts.contains(&record.host_id);
+                (owned || allowed).then_some(JobsMachine {
+                    host_id: record.host_id,
+                    host_name: record.host_name,
+                    online,
+                    allowed,
+                })
+            })
+            .collect();
+        machines.sort_by(|a, b| {
+            a.host_name
+                .to_lowercase()
+                .cmp(&b.host_name.to_lowercase())
+                .then_with(|| a.host_id.as_str().cmp(b.host_id.as_str()))
+        });
+        Ok(CommandResult::ScheduledJobs {
+            integration: ScheduledJobs {
+                enabled: state.integration.enabled_at.is_some(),
+                machines,
+            },
+        })
+    }
+
+    /// Turns the integration on or off and ticks `hosts`, as `set_scheduled_jobs` asks.
+    async fn set_integration(
+        &self,
+        enabled: bool,
+        hosts: Vec<HostId>,
+        now: Timestamp,
+    ) -> Result<CommandResult, ErrorInfo> {
+        // Turned on again while on, it keeps the time it came on.
+        let enabled_at = enabled.then(|| self.lock().integration.enabled_at.unwrap_or(now));
+        let kept = hosts.clone();
+        self.store_call(move |store| store.set_scheduled_jobs(enabled_at, &kept))
+            .await?;
+        let offered: Vec<RunId> = {
+            let mut state = self.lock();
+            state.integration = Integration {
+                enabled_at,
+                hosts: hosts.into_iter().collect(),
+            };
+            let allowed = &state.integration.hosts;
+            state
+                .offers
+                .iter()
+                .filter(|(_, offer)| !enabled || !allowed.contains(&offer.host))
+                .map(|(run_id, _)| run_id.clone())
+                .collect()
+        };
+        // Offers to a machine that may no longer take them are taken back; runs taken carry on.
+        for run_id in &offered {
+            self.withdraw(run_id, None);
+        }
+        info!(enabled, "an owner changed the Scheduled jobs integration");
+        self.wake.notify_one();
+        self.integration().await
+    }
+
     /// Runs `call` on the store, failing as an internal error.
     async fn store_call<T: Send + 'static>(
         &self,
@@ -612,19 +757,29 @@ impl Schedules {
 /// The connected hosts, for children on other machines ([`super::children`]).
 impl Schedules {
     /// Picks the connected host but `except` to run `work` as [`place`] does; when none is
-    /// eligible, whether one would be once an account of its has room (`true`) or none fits
-    /// (`false`).
-    pub(crate) fn place_now(&self, work: Work<'_>, except: &HostId) -> Result<HostId, bool> {
+    /// eligible, why: the integration is off, one would be once an account of its has room,
+    /// or none fits.
+    pub(crate) fn place_now(&self, work: Work<'_>, except: &HostId) -> Result<HostId, Unplaced> {
         let owners = self.owners();
         let state = self.lock();
+        if state.integration.enabled_at.is_none() {
+            return Err(Unplaced::Off);
+        }
+        let allowed = &state.integration.hosts;
         let facts = || {
             state
                 .hosts
                 .iter()
-                .filter(|(host, _)| *host != except)
+                .filter(|(host, _)| *host != except && allowed.contains(*host))
                 .filter_map(|(host, connected)| Some((host, connected.facts.as_ref()?)))
         };
-        place(facts(), &owners, work).ok_or_else(|| facts().any(|(_, f)| fits(f, &owners, work)))
+        place(facts(), &owners, allowed, work).ok_or_else(|| {
+            if facts().any(|(_, f)| fits(f, &owners, work)) {
+                Unplaced::Busy
+            } else {
+                Unplaced::NoHost
+            }
+        })
     }
 
     /// Whether `host` is connected and one of the hub's owners owns it, as its latest facts
@@ -664,10 +819,11 @@ struct Advanced {
 }
 
 /// Fires due jobs and ends the runs whose time ran out, as of `now`; fires of a job before
-/// its time in `since` are not caught up.
+/// `enabled_at`, when the integration came on, or its time in `since` are not caught up.
 fn advance(
     store: &mut HubStore,
     now: Timestamp,
+    enabled_at: Timestamp,
     since: &HashMap<ScheduleId, Timestamp>,
 ) -> super::store::Result<Advanced> {
     let jobs = store.schedules()?;
@@ -676,20 +832,17 @@ fn advance(
             .runs(&job.schedule_id)?
             .first()
             .map(|run| run.fired_at);
-        let base = [
-            Some(job.created_at),
-            last,
-            since.get(&job.schedule_id).copied(),
-        ]
-        .into_iter()
-        .flatten()
-        .max();
+        let since = since
+            .get(&job.schedule_id)
+            .map_or(enabled_at, |since| (*since).max(enabled_at));
+        let base = [Some(job.created_at), last, Some(since)]
+            .into_iter()
+            .flatten()
+            .max();
         let after = match job.spec.when {
-            // A one-shot job fires once, however late, unless resumed past its time.
-            ScheduleTime::At(_) => [last, since.get(&job.schedule_id).copied()]
-                .into_iter()
-                .flatten()
-                .max(),
+            // A one-shot job fires once, however late, unless resumed, or the integration
+            // turned on, past its time.
+            ScheduleTime::At(_) => [last, Some(since)].into_iter().flatten().max(),
             ScheduleTime::Cron(_) => base,
         };
         match due_fire(&job.spec.when, &job.spec.timezone, after, now) {
@@ -981,8 +1134,8 @@ pub(crate) fn validate(spec: &ScheduleSpec) -> Result<(), ErrorInfo> {
 }
 
 /// Whether the host whose latest facts are `facts` may run `work`: one of `owners`, the hub's
-/// owners, owns it, Run work from hub is on, and it has the project, what the work needs and
-/// a usable account of its provider.
+/// owners, owns it, and it has the project, what the work needs and a usable account of its
+/// provider. Whether an owner ticked it is [`place`]'s to check.
 pub(crate) fn eligible(facts: &HostFacts, owners: &[PersonId], work: Work<'_>) -> bool {
     fits(facts, owners, work) && headroom(facts, work.provider).is_some()
 }
@@ -991,7 +1144,6 @@ pub(crate) fn eligible(facts: &HostFacts, owners: &[PersonId], work: Work<'_>) -
 /// free: it is [`eligible`] but for the account.
 pub(crate) fn fits(facts: &HostFacts, owners: &[PersonId], work: Work<'_>) -> bool {
     owned(facts, owners)
-        && facts.run_hub_work
         && facts.projects.contains(work.project_id)
         && work.needs.iter().all(|need| match need {
             Need::Macos => facts.os == "macos",
@@ -1020,16 +1172,17 @@ fn headroom(facts: &HostFacts, provider: Option<&Provider>) -> Option<u8> {
 }
 
 /// Picks the host to run `work` among `hosts`, each with its latest facts: an [`eligible`]
-/// one, with the most account headroom, then the fewest running sessions; `None` when none
-/// is eligible.
+/// one an owner ticked, among `allowed`, with the most account headroom, then the fewest
+/// running sessions; `None` when none is eligible.
 pub(crate) fn place<'a>(
     hosts: impl IntoIterator<Item = (&'a HostId, &'a HostFacts)>,
     owners: &[PersonId],
+    allowed: &HashSet<HostId>,
     work: Work<'_>,
 ) -> Option<HostId> {
     hosts
         .into_iter()
-        .filter(|(_, facts)| eligible(facts, owners, work))
+        .filter(|(host, facts)| allowed.contains(*host) && eligible(facts, owners, work))
         .max_by(|(a_id, a), (b_id, b)| {
             headroom(a, work.provider)
                 .cmp(&headroom(b, work.provider))
@@ -1099,7 +1252,6 @@ mod tests {
             projects: vec![project()],
             running_sessions: running,
             owners: vec![alice()],
-            run_hub_work: true,
             max_permission: PermissionMode::FullAccess,
         }
     }
@@ -1269,15 +1421,11 @@ mod tests {
     }
 
     #[test]
-    fn only_an_owners_host_with_the_switch_on_and_what_the_work_needs_is_eligible() {
+    fn only_an_owners_host_with_what_the_work_needs_is_eligible() {
         let project = project();
         let any = work(None, &[], &project);
         assert!(eligible(&facts(None, 0), &[alice()], any));
         let refused = [
-            HostFacts {
-                run_hub_work: false,
-                ..facts(None, 0)
-            },
             HostFacts {
                 owners: vec![PersonId::new("bob")],
                 ..facts(None, 0)
@@ -1332,16 +1480,12 @@ mod tests {
         let hosts = [
             (a.clone(), facts(Some(30), 0)),
             (b.clone(), facts(Some(80), 5)),
-            (
-                c.clone(),
-                HostFacts {
-                    run_hub_work: false,
-                    ..facts(Some(100), 0)
-                },
-            ),
+            // The most room, but no owner ticked it.
+            (c.clone(), facts(Some(100), 0)),
         ];
+        let ticked: HashSet<HostId> = [a.clone(), b.clone()].into();
         let pick = |hosts: &[(HostId, HostFacts)]| {
-            place(hosts.iter().map(|(h, f)| (h, f)), &[alice()], any)
+            place(hosts.iter().map(|(h, f)| (h, f)), &[alice()], &ticked, any)
         };
         assert_eq!(pick(&hosts), Some(b.clone()));
         let even = [
@@ -1391,10 +1535,11 @@ mod tests {
             .put_run(&run("in-time", "2027-01-15T02:30:00Z"))
             .unwrap();
         let since = HashMap::new();
-        let advanced = advance(&mut store, at("2027-01-15T03:04:59Z"), &since).unwrap();
+        let on = at("2027-01-01T00:00:00Z");
+        let advanced = advance(&mut store, at("2027-01-15T03:04:59Z"), on, &since).unwrap();
         assert!(advanced.ended.is_empty(), "not while the lease lasts");
 
-        let advanced = advance(&mut store, at("2027-01-15T03:05:00Z"), &since).unwrap();
+        let advanced = advance(&mut store, at("2027-01-15T03:05:00Z"), on, &since).unwrap();
         assert_eq!(
             advanced.ended,
             [(RunId::new("in-time"), Some(HostId::new("laptop")))],
@@ -1411,7 +1556,7 @@ mod tests {
         assert_eq!(advanced.pending.len(), 1, "it is offered again");
 
         // No host took it over before its deadline, 03:30.
-        advance(&mut store, at("2027-01-15T03:30:00Z"), &since).unwrap();
+        advance(&mut store, at("2027-01-15T03:30:00Z"), on, &since).unwrap();
         let failed = store.run(&RunId::new("in-time")).unwrap().unwrap();
         assert_eq!(failed.state, RunState::Failed);
         assert_eq!(
@@ -1421,6 +1566,48 @@ mod tests {
                  before the job's deadline"
             )
         );
+    }
+
+    #[test]
+    fn turning_the_integration_on_catches_up_no_fire_from_while_it_was_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = HubStore::open(dir.path().join("hub.db")).unwrap();
+        let mut job = |id: &str, when: ScheduleTime| {
+            let job = Schedule {
+                schedule_id: ScheduleId::new(id),
+                spec: ScheduleSpec {
+                    name: id.into(),
+                    prompt: "Fix things.".into(),
+                    when,
+                    timezone: "UTC".into(),
+                    project_id: project(),
+                    provider: None,
+                    model: None,
+                    needs: Vec::new(),
+                    deadline_secs: 3600,
+                },
+                paused: false,
+                created_by: UserId::new("alice"),
+                created_at: at("2027-01-15T00:00:00Z"),
+            };
+            store.add_schedule(&job).unwrap();
+            job.schedule_id
+        };
+        let hourly = job("hourly", cron("0 * * * *"));
+        let once = job("once", ScheduleTime::At(at("2027-01-15T02:00:00Z")));
+        let since = HashMap::new();
+        // Off from midnight until 05:30: the fires at 01:00 to 05:00, and the one-shot job's
+        // at 02:00, are not caught up.
+        let on = at("2027-01-15T05:30:00Z");
+        advance(&mut store, at("2027-01-15T05:31:00Z"), on, &since).unwrap();
+        assert!(store.runs(&hourly).unwrap().is_empty());
+        assert!(store.runs(&once).unwrap().is_empty());
+
+        advance(&mut store, at("2027-01-15T06:00:00Z"), on, &since).unwrap();
+        let runs = store.runs(&hourly).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].fired_at, at("2027-01-15T06:00:00Z"));
+        assert!(store.runs(&once).unwrap().is_empty());
     }
 
     #[test]

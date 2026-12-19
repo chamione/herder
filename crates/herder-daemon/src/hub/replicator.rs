@@ -300,7 +300,7 @@ impl Replicator {
                     }
                     () = Working::changed(&mut working) => {
                         if let Some(working) = &mut working {
-                            // An owner's change of Run work from hub reaches the hub at once.
+                            // An owner's change of the permission cap reaches the hub at once.
                             working.send_facts(&self.sessions, &mut ws).await?;
                             working.send_updates(&mut ws).await?;
                         }

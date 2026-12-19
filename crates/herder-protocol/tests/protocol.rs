@@ -841,7 +841,6 @@ fn client_fixtures() -> Vec<ClientMessage> {
         command(CommandBody::GetHubWork),
         command(CommandBody::SetHubWork {
             settings: HubWorkSettings {
-                run: false,
                 max_permission: PermissionMode::AutoEdit,
             },
         }),
@@ -1308,7 +1307,6 @@ fn server_fixtures() -> Vec<ServerMessage> {
             command_id: CommandId::new("01J9COMMAND"),
             result: CommandResult::HubWork {
                 settings: HubWorkSettings {
-                    run: true,
                     max_permission: PermissionMode::FullAccess,
                 },
             },
@@ -2491,12 +2489,15 @@ fn server_fixtures() -> Vec<ServerMessage> {
         deflate: false,
     }));
     messages.extend(schedules::server());
-    messages.extend(schedules::results().into_iter().map(|result| {
-        ServerMessage::CommandAccepted {
-            command_id: CommandId::new("01J9COMMAND"),
-            result,
-        }
-    }));
+    messages.extend(
+        schedules::results()
+            .into_iter()
+            .chain(schedules::integration_results())
+            .map(|result| ServerMessage::CommandAccepted {
+                command_id: CommandId::new("01J9COMMAND"),
+                result,
+            }),
+    );
     messages
 }
 

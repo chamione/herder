@@ -225,7 +225,7 @@
       ]
     },
     {
-      "description": "Offer a run of a scheduled job. Sent only to a host its owner owns whose latest\n[`HostMessage::HostFacts`] has `run_hub_work` on and meets the run's needs. The host\nanswers [`HostMessage::AcceptRun`] or [`HostMessage::DeclineRun`]; an offer it does\nnot answer in a few seconds goes to another host.",
+      "description": "Offer a run of a scheduled job. Sent only to a host its owner owns, ticked in the hub's\nScheduled jobs integration, whose latest [`HostMessage::HostFacts`] meet the run's\nneeds. The host\nanswers [`HostMessage::AcceptRun`] or [`HostMessage::DeclineRun`]; an offer it does\nnot answer in a few seconds goes to another host.",
       "type": "object",
       "properties": {
         "type": {

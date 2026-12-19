@@ -1160,8 +1160,9 @@ impl Sections {
         });
     }
 
-    /// A machine's Hub work: whether its hub sends it scheduled jobs and agents' work, and
-    /// the most that work may do there. Each is set on the machine when changed.
+    /// A machine's Hub work: the most the scheduled jobs and agents' work its hub sends it
+    /// may do there, set on the machine when changed. Whether the hub sends it any is ticked
+    /// in the hub's Scheduled jobs integration.
     // screen: machine-hub-work
     fn hub_work(
         &self,
@@ -1174,7 +1175,9 @@ impl Sections {
             .build();
         match asked {
             None | Some(Asked::Asking) => {
-                let row = adw::ActionRow::builder().title("Run work from hub").build();
+                let row = adw::ActionRow::builder()
+                    .title("Highest permission for hub work")
+                    .build();
                 row.add_suffix(&gtk::Spinner::builder().spinning(true).build());
                 group.add(&row);
             }
@@ -1188,22 +1191,6 @@ impl Sections {
             }
             Some(Asked::Answered(settings)) => {
                 let settings = *settings;
-                let run = adw::SwitchRow::builder()
-                    .title("Run work from hub")
-                    .subtitle("Takes scheduled jobs and agents’ work from your hub")
-                    .active(settings.run)
-                    .build();
-                let this = self.clone();
-                let host_id = machine.host_id.clone();
-                run.connect_active_notify(move |row| {
-                    let settings = HubWorkSettings {
-                        run: row.is_active(),
-                        ..settings
-                    };
-                    this.hub_work_command(&host_id, CommandBody::SetHubWork { settings });
-                });
-                group.add(&run);
-
                 let modes = crate::project_settings::MODES;
                 let labels: Vec<&str> = modes
                     .iter()
@@ -1230,7 +1217,6 @@ impl Sections {
                     };
                     let settings = HubWorkSettings {
                         max_permission: mode,
-                        ..settings
                     };
                     this.hub_work_command(&host_id, CommandBody::SetHubWork { settings });
                 });
