@@ -1,15 +1,19 @@
 import Herder
 import SwiftUI
 
-/// A hub's Jobs, like Claude's scheduled tasks: a row per job with its schedule in words, its
-/// next run and how its last run went, each opening its page. Owners add jobs with New job;
-/// members see the same list without it. Opened from the hub's page.
+/// A hub's Scheduled jobs integration, opened from Integrations. While it is off, owners tick
+/// the machines that run its jobs and turn it on (`ScheduledJobsSetup`); members are told it is
+/// off. While it is on: the Jobs, like Claude's scheduled tasks, a row per job with its schedule
+/// in words, its next run and how its last run went, each opening its page; then the machines
+/// that run them (`JobsMachinesSection`), and for owners Turn off. Owners add jobs with New job;
+/// members see the same page without it.
 // screen: jobs
 struct JobsPage: View {
     let fleet: Fleet
     let hub: HostId
     @State private var jobs: HubJobs
     @State private var editing: JobEditing?
+    @State private var refusal: String?
     @Environment(\.pages) private var pages
 
     init(fleet: Fleet, hub: HostId) {
@@ -27,51 +31,99 @@ struct JobsPage: View {
         let machine = fleet.machines.first { $0.hostId == hub }
         let name = machine?.name ?? hub
         let owned = machine?.role == .owner
-        DetailPage(title: "Jobs", status: status(on: name)) {
-            IconButton(symbol: "arrow.clockwise", help: "Reload") { Task { await jobs.reload() } }
-            if owned {
+        let on = if case .loaded(let integration) = jobs.integration { integration.enabled } else { false }
+        DetailPage(title: "Scheduled jobs", status: on ? status(on: name) : "on \(name)") {
+            IconButton(symbol: "arrow.clockwise", help: "Reload") { Task { await reload() } }
+            if owned && on {
                 Button("New job…") { editing = JobEditing(scheduleId: nil, form: JobForm(project: JobSheet.projects(fleet).first?.id)) }
                     .buttonStyle(.primary)
                     .accessibilityIdentifier("jobs-new")
             }
         } content: {
-            switch jobs.jobs {
+            switch jobs.integration {
             case .asking:
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
             case .failed(let why):
-                Callout(tone: .danger, title: "Couldn’t load the jobs on \(name)", message: why) {
-                    Button("Try again") { Task { await jobs.reload() } }.buttonStyle(.secondary)
+                Callout(tone: .danger, title: "Couldn’t read Scheduled jobs on \(name)", message: why) {
+                    Button("Try again") { Task { await reload() } }.buttonStyle(.secondary)
                 }
-            case .loaded(let list) where list.isEmpty:
-                EmptyState(symbol: "alarm", title: "No jobs yet",
-                           message: owned
-                               ? "A job runs a prompt on a project on a schedule, on one of the machines ticked in Scheduled jobs."
-                               : "The hub’s owners schedule them.") {
-                    if owned {
-                        Button("New job…") { editing = JobEditing(scheduleId: nil, form: JobForm(project: JobSheet.projects(fleet).first?.id)) }
-                            .buttonStyle(.primary)
-                    }
-                }
-                .surface()
-            case .loaded(let list):
-                SettingsList(title: "Scheduled",
-                             caption: owned ? "" : "Only the hub’s owners create and change jobs; you can see them and their runs.") {
-                    ForEach(Array(list.enumerated()), id: \.element.schedule.scheduleId) { index, job in
-                        if index > 0 { RowDivider() }
-                        row(job)
+            case .loaded(let integration) where !integration.enabled:
+                ScheduledJobsSetup(jobs: jobs, integration: integration, hub: name, owned: owned)
+            case .loaded(let integration):
+                list(owned: owned, name: name)
+                JobsMachinesSection(jobs: jobs, integration: integration, owned: owned)
+                if owned {
+                    if let refusal { Callout(.danger, title: "The hub refused", message: refusal) }
+                    HStack {
+                        Text("Turning it off stops every job firing. The jobs and their runs are kept.")
+                            .font(Theme.meta).foregroundStyle(Theme.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: Space.p12)
+                        DangerButton(title: "Turn off") { turnOff(integration) }
+                            .accessibilityIdentifier("jobs-turn-off")
                     }
                 }
             }
         }
         .task {
-            await jobs.reload()
+            await reload()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
-                await jobs.reload()
+                await reload()
             }
         }
         .sheet(item: $editing) { editing in
             JobSheet(fleet: fleet, jobs: jobs, hubName: name, editing: editing)
+        }
+    }
+
+    /// Asks the hub how the integration stands, then, while it is on, for its jobs.
+    private func reload() async {
+        await jobs.reloadIntegration()
+        if case .loaded(let integration) = jobs.integration, integration.enabled {
+            await jobs.reload()
+        }
+    }
+
+    private func turnOff(_ integration: ScheduledJobs) {
+        let ticked = integration.machines.filter(\.allowed).map(\.hostId)
+        Task {
+            do {
+                try await jobs.setIntegration(enabled: false, hosts: ticked)
+                refusal = nil
+            } catch {
+                refusal = describe(error)
+            }
+        }
+    }
+
+    @ViewBuilder private func list(owned: Bool, name: String) -> some View {
+        switch jobs.jobs {
+        case .asking:
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
+        case .failed(let why):
+            Callout(tone: .danger, title: "Couldn’t load the jobs on \(name)", message: why) {
+                Button("Try again") { Task { await jobs.reload() } }.buttonStyle(.secondary)
+            }
+        case .loaded(let list) where list.isEmpty:
+            EmptyState(symbol: "alarm", title: "No jobs yet",
+                       message: owned
+                           ? "A job runs a prompt on a project on a schedule, on one of the machines ticked below."
+                           : "The hub’s owners schedule them.") {
+                if owned {
+                    Button("New job…") { editing = JobEditing(scheduleId: nil, form: JobForm(project: JobSheet.projects(fleet).first?.id)) }
+                        .buttonStyle(.primary)
+                }
+            }
+            .surface()
+        case .loaded(let list):
+            SettingsList(title: "Jobs",
+                         caption: owned ? "" : "Only the hub’s owners create and change jobs; you can see them and their runs.") {
+                ForEach(Array(list.enumerated()), id: \.element.schedule.scheduleId) { index, job in
+                    if index > 0 { RowDivider() }
+                    row(job)
+                }
+            }
         }
     }
 
@@ -465,5 +517,114 @@ struct JobFormFields: View {
                     .padding(.vertical, Space.p8)
             }
         }
+    }
+}
+
+/// Scheduled jobs while it is off on a hub. Owners tick the machines that run its jobs, every
+/// one unticked at first, and turn it on; members are told only the owners can.
+// screen: scheduled-jobs-setup
+struct ScheduledJobsSetup: View {
+    let jobs: HubJobs
+    let integration: ScheduledJobs
+    let hub: String
+    let owned: Bool
+    @State private var ticked: Set<HostId> = []
+    @State private var turning = false
+    @State private var refusal: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.p16) {
+            if owned {
+                Text("Run prompts on a schedule on your machines. \(hub) keeps the jobs and their clock, and sends each run to one of the machines you tick here. A machine you don’t tick never runs one.")
+                    .font(Theme.body).foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                SettingsList(title: "Machines", caption: "Machines of the hub’s owners. One linked later starts unticked.") {
+                    if integration.machines.isEmpty {
+                        EmptyRow(text: "No machine of yours is connected to \(hub)")
+                    }
+                    ForEach(Array(integration.machines.enumerated()), id: \.element.hostId) { index, machine in
+                        if index > 0 { RowDivider() }
+                        MachineTick(machine: machine, ticked: ticked.contains(machine.hostId)) {
+                            if ticked.contains(machine.hostId) { ticked.remove(machine.hostId) } else { ticked.insert(machine.hostId) }
+                        }
+                    }
+                }
+                if let refusal { Callout(.danger, title: "The hub refused", message: refusal) }
+                HStack {
+                    Spacer()
+                    Button("Turn on") { turnOn() }
+                        .buttonStyle(.primary)
+                        .disabled(turning)
+                        .accessibilityIdentifier("jobs-turn-on")
+                }
+            } else {
+                Callout(.neutral, title: "Scheduled jobs is off on \(hub)", message: "The hub’s owners turn it on.")
+            }
+        }
+        .accessibilityIdentifier("scheduled-jobs-setup")
+    }
+
+    private func turnOn() {
+        turning = true
+        let hosts = integration.machines.map(\.hostId).filter(ticked.contains)
+        Task {
+            do {
+                try await jobs.setIntegration(enabled: true, hosts: hosts)
+                refusal = nil
+            } catch {
+                refusal = describe(error)
+            }
+            turning = false
+        }
+    }
+}
+
+/// The machines that run a hub's scheduled jobs, each with its checkbox; owners tick and
+/// untick them, each change going to the hub at once.
+// screen: jobs-machines
+struct JobsMachinesSection: View {
+    let jobs: HubJobs
+    let integration: ScheduledJobs
+    let owned: Bool
+    @State private var saves = Autosave()
+
+    var body: some View {
+        SettingsList(title: "Machines",
+                     caption: owned ? "Ticked machines run the jobs. One linked later starts unticked."
+                                    : "The machines the hub’s owners ticked run the jobs.") {
+            if integration.machines.isEmpty {
+                EmptyRow(text: "No machine of the hub’s owners is connected")
+            }
+            ForEach(Array(integration.machines.enumerated()), id: \.element.hostId) { index, machine in
+                if index > 0 { RowDivider() }
+                MachineTick(machine: machine, ticked: machine.allowed, enabled: owned, saved: saves[machine.hostId]) {
+                    let (host, allowed) = (machine.hostId, !machine.allowed)
+                    Task { await saves.save(host) { try await jobs.setAllowed(host, allowed) } }
+                }
+            }
+        }
+    }
+}
+
+/// A machine with its checkbox: whether it runs the hub's scheduled jobs.
+struct MachineTick: View {
+    let machine: JobsMachine
+    let ticked: Bool
+    var enabled = true
+    var saved: SaveState?
+    let toggle: () -> Void
+
+    var body: some View {
+        SettingRow(label: machine.hostName, hint: machine.online ? "Online" : "Offline", saved: saved) {
+            Button(action: toggle) {
+                Image(systemName: ticked ? "checkmark.square.fill" : "square")
+                    .font(.title3)
+                    .foregroundStyle(ticked ? Theme.accent : Theme.secondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(!enabled)
+            .accessibilityLabel(ticked ? "Runs the jobs" : "Doesn’t run the jobs")
+        }
+        .accessibilityIdentifier("jobs-machine-\(machine.hostId)")
     }
 }

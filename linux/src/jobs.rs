@@ -1,22 +1,26 @@
-//! A hub's scheduled jobs, as the Mac app's `JobsPage`, `JobPage` and `JobSheet`
-//! (`docs/specs/scheduled-jobs.md`): the Jobs list, opened from the hub's page, with each
-//! job's schedule in words, its next run and how its last run went; a job's page with its
+//! A hub's Scheduled jobs integration, as the Mac app's `JobsPage`, `JobPage` and `JobSheet`
+//! (`docs/specs/scheduled-jobs.md`), opened from Integrations. While it is off, owners tick the
+//! machines that run its jobs and turn it on; members are told it is off. While it is on: the
+//! Jobs list, with each job's schedule in words, its next run and how its last run went, then
+//! the machines that run them, each with its checkbox, and Turn off; a job's page with its
 //! schedule, next run and run history, each run opening its session; and the sheet that
 //! creates or edits one. Owners create, edit, pause, resume, run now and delete; members
 //! see the same pages without the actions.
 //!
-//! The hub answers `list_schedules` and `get_schedule`; the pages ask again after every
-//! change, every 15 seconds while shown, and from their Reload button.
+//! The hub answers `get_scheduled_jobs`, `list_schedules` and `get_schedule`; the pages ask
+//! again after every change, every 15 seconds while shown, and from their Reload button.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
 use herder_protocol::{
-    CommandBody, CommandResult, HostId, Need, ProjectId, Provider, RunState, ScheduleId,
-    ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, SessionId, Timestamp,
+    CommandBody, CommandResult, HostId, JobsMachine, Need, ProjectId, Provider, Role, RunState,
+    ScheduleId, ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, ScheduledJobs,
+    SessionId, Timestamp,
 };
 
 use crate::design::{self, DestructiveAction, Kind, Scope, Tone};
@@ -306,6 +310,44 @@ pub struct Context {
 }
 
 impl Context {
+    /// The context of `hub`'s Scheduled jobs among `machines`, on `nav`; `None` when the hub
+    /// is not one of them.
+    pub fn of(
+        machines: &[herder_client_core::Machine],
+        hub: &HostId,
+        sender: Sender,
+        nav: adw::NavigationView,
+        open_session: OpenSession,
+    ) -> Option<Self> {
+        let machine = machines.iter().find(|m| &m.host_id == hub)?;
+        let mut projects: Vec<(ProjectId, String)> = Vec::new();
+        for project in machines.iter().flat_map(|m| &m.projects) {
+            if !projects.iter().any(|(id, _)| id == &project.project_id) {
+                projects.push((project.project_id.clone(), project.name.clone()));
+            }
+        }
+        projects.sort_by_key(|(_, name)| name.to_lowercase());
+        let mut hosts: Vec<(HostId, String)> = machines
+            .iter()
+            .map(|m| (m.host_id.clone(), m.name.clone()))
+            .collect();
+        for host in &machine.hosts {
+            if !hosts.iter().any(|(id, _)| id == &host.host_id) {
+                hosts.push((host.host_id.clone(), host.host_name.clone()));
+            }
+        }
+        Some(Self {
+            hub: hub.clone(),
+            hub_name: machine.name.clone(),
+            sender,
+            owned: machine.role == Some(Role::Owner),
+            projects,
+            hosts,
+            nav,
+            open_session,
+        })
+    }
+
     fn project_name(&self, id: &ProjectId) -> String {
         self.projects
             .iter()
@@ -423,29 +465,44 @@ fn poll(widget: &gtk::Box, reload: impl Fn() + 'static) {
     });
 }
 
-/// The Jobs list of a hub. Cheap to clone.
+/// A hub's Scheduled jobs: how to turn it on while it is off, else its Jobs list and the
+/// machines that run them. Cheap to clone.
 // screen: jobs
 #[derive(Clone)]
 pub struct JobsPage {
     root: gtk::Box,
     context: Rc<Context>,
+    integration: Rc<RefCell<Load<ScheduledJobs>>>,
     jobs: Rc<RefCell<Load<Vec<ScheduleSummary>>>>,
+    /// The machines ticked while it is off, to turn it on with.
+    ticked: Rc<RefCell<HashSet<HostId>>>,
+    /// Why the last change to the integration failed.
+    error: Rc<RefCell<Option<String>>>,
 }
 
 impl JobsPage {
-    /// Opens the Jobs list of `context`'s hub on its navigation.
+    /// Opens the Scheduled jobs of `context`'s hub on its navigation.
     pub fn open(context: Context) -> Self {
         let page = Self {
             root: column(),
             context: Rc::new(context),
+            integration: Rc::new(RefCell::new(Load::Asking)),
             jobs: Rc::new(RefCell::new(Load::Asking)),
+            ticked: Rc::default(),
+            error: Rc::default(),
         };
         let reload = design::icon_button("view-refresh-symbolic", "Reload");
         {
             let page = page.clone();
             reload.connect_clicked(move |_| page.reload());
         }
-        frame(&page.context.nav, "jobs", "Jobs", &page.root, &reload);
+        frame(
+            &page.context.nav,
+            "jobs",
+            "Scheduled jobs",
+            &page.root,
+            &reload,
+        );
         page.redraw();
         page.reload();
         let polled = page.clone();
@@ -453,8 +510,38 @@ impl JobsPage {
         page
     }
 
-    /// Asks the hub for its jobs.
+    /// Asks the hub how the integration stands, then, while it is on, for its jobs.
     pub fn reload(&self) {
+        let page = self.clone();
+        let ask = (self.context.sender)(self.context.hub.clone(), CommandBody::GetScheduledJobs);
+        glib::spawn_future_local(async move {
+            let integration = match ask.await {
+                Ok(CommandResult::ScheduledJobs { integration }) => Load::Loaded(integration),
+                Ok(_) => Load::Failed("the hub did not say how Scheduled jobs stands".to_owned()),
+                Err(err) => Load::Failed(err),
+            };
+            page.took(integration);
+        });
+    }
+
+    /// Takes how the integration stands: redraws when it changed, and asks for the jobs while
+    /// it is on.
+    fn took(&self, integration: Load<ScheduledJobs>) {
+        let on = matches!(&integration, Load::Loaded(i) if i.enabled);
+        // A failure to ask again keeps what was read.
+        let keep = matches!(integration, Load::Failed(_))
+            && matches!(*self.integration.borrow(), Load::Loaded(_));
+        if !keep && *self.integration.borrow() != integration {
+            *self.integration.borrow_mut() = integration;
+            self.redraw();
+        }
+        if on {
+            self.reload_jobs();
+        }
+    }
+
+    /// Asks the hub for its jobs.
+    fn reload_jobs(&self) {
         let page = self.clone();
         let ask = (self.context.sender)(self.context.hub.clone(), CommandBody::ListSchedules);
         glib::spawn_future_local(async move {
@@ -470,8 +557,226 @@ impl JobsPage {
         });
     }
 
+    /// Turns the integration on or off with `hosts` ticked; a refusal shows on the page.
+    fn set(&self, enabled: bool, hosts: Vec<HostId>) {
+        let page = self.clone();
+        let ask = (self.context.sender)(
+            self.context.hub.clone(),
+            CommandBody::SetScheduledJobs { enabled, hosts },
+        );
+        glib::spawn_future_local(async move {
+            match ask.await {
+                Ok(CommandResult::ScheduledJobs { integration }) => {
+                    *page.error.borrow_mut() = None;
+                    page.took(Load::Loaded(integration));
+                    page.redraw();
+                }
+                Ok(_) => {
+                    *page.error.borrow_mut() =
+                        Some("the hub did not say how Scheduled jobs stands".to_owned());
+                    page.redraw();
+                }
+                Err(err) => {
+                    *page.error.borrow_mut() = Some(err);
+                    page.redraw();
+                    page.reload();
+                }
+            }
+        });
+    }
+
     fn redraw(&self) {
         clear(&self.root);
+        let integration = self.integration.borrow().clone();
+        match integration {
+            Load::Asking => {
+                self.root.append(&heading(
+                    "Scheduled jobs",
+                    &format!("on {}", self.context.hub_name),
+                ));
+                self.root
+                    .append(&gtk::Spinner::builder().spinning(true).build());
+            }
+            Load::Failed(why) => {
+                self.root.append(&heading(
+                    "Scheduled jobs",
+                    &format!("on {}", self.context.hub_name),
+                ));
+                self.root.append(&design::callout(
+                    Tone::Danger,
+                    &format!("Couldn’t read Scheduled jobs on {}", self.context.hub_name),
+                    &why,
+                    &[],
+                ));
+            }
+            Load::Loaded(integration) if !integration.enabled => self.setup(&integration),
+            Load::Loaded(integration) => {
+                self.list();
+                self.root.append(&self.machines(&integration));
+                if self.context.owned {
+                    self.turn_off(&integration);
+                }
+            }
+        }
+    }
+
+    /// Scheduled jobs while it is off: for owners, the machines to tick, every one unticked at
+    /// first, and Turn on; for members, that it is off.
+    // screen: scheduled-jobs-setup
+    fn setup(&self, integration: &ScheduledJobs) {
+        self.root.append(&heading(
+            "Scheduled jobs",
+            &format!("Off on {}", self.context.hub_name),
+        ));
+        if !self.context.owned {
+            self.root.append(&design::callout(
+                Tone::Neutral,
+                &format!("Scheduled jobs is off on {}", self.context.hub_name),
+                "The hub's owners turn it on.",
+                &[],
+            ));
+            return;
+        }
+        self.root.append(&caption(&format!(
+            "Run prompts on a schedule on your machines. {} keeps the jobs and their clock, and \
+             sends each run to one of the machines you tick here. A machine you don't tick \
+             never runs one.",
+            self.context.hub_name
+        )));
+        let group = design::group(
+            "Machines",
+            Some("Machines of the hub's owners. One linked later starts unticked."),
+        );
+        if integration.machines.is_empty() {
+            group.add(
+                &adw::ActionRow::builder()
+                    .title(format!(
+                        "No machine of yours is connected to {}",
+                        self.context.hub_name
+                    ))
+                    .build(),
+            );
+        }
+        for machine in &integration.machines {
+            let ticked = self.ticked.borrow().contains(&machine.host_id);
+            let page = self.clone();
+            let host = machine.host_id.clone();
+            group.add(&tick_row(machine, ticked, true, move |on| {
+                let mut ticked = page.ticked.borrow_mut();
+                if on {
+                    ticked.insert(host.clone());
+                } else {
+                    ticked.remove(&host);
+                }
+            }));
+        }
+        self.root.append(&group);
+        if let Some(error) = self.error.borrow().as_ref() {
+            self.root.append(&design::callout(
+                Tone::Danger,
+                "The hub refused",
+                error,
+                &[],
+            ));
+        }
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        row.set_halign(gtk::Align::End);
+        let on = design::button("Turn on", Kind::Primary);
+        let page = self.clone();
+        let machines: Vec<HostId> = integration
+            .machines
+            .iter()
+            .map(|m| m.host_id.clone())
+            .collect();
+        on.connect_clicked(move |_| {
+            let ticked = page.ticked.borrow().clone();
+            let hosts = machines
+                .iter()
+                .filter(|host| ticked.contains(*host))
+                .cloned()
+                .collect();
+            page.set(true, hosts);
+        });
+        row.append(&on);
+        self.root.append(&row);
+    }
+
+    /// The machines that run the jobs, each with its checkbox; owners tick and untick them,
+    /// each change going to the hub at once.
+    // screen: jobs-machines
+    fn machines(&self, integration: &ScheduledJobs) -> adw::PreferencesGroup {
+        let group = design::group(
+            "Machines",
+            Some(if self.context.owned {
+                "Ticked machines run the jobs. One linked later starts unticked."
+            } else {
+                "The machines the hub's owners ticked run the jobs."
+            }),
+        );
+        if integration.machines.is_empty() {
+            group.add(
+                &adw::ActionRow::builder()
+                    .title("No machine of the hub's owners is connected")
+                    .build(),
+            );
+        }
+        let ticked: Vec<HostId> = integration
+            .machines
+            .iter()
+            .filter(|m| m.allowed)
+            .map(|m| m.host_id.clone())
+            .collect();
+        for machine in &integration.machines {
+            let page = self.clone();
+            let host = machine.host_id.clone();
+            let ticked = ticked.clone();
+            group.add(&tick_row(
+                machine,
+                machine.allowed,
+                self.context.owned,
+                move |on| {
+                    let mut hosts: Vec<HostId> =
+                        ticked.iter().filter(|h| **h != host).cloned().collect();
+                    if on {
+                        hosts.push(host.clone());
+                    }
+                    page.set(true, hosts);
+                },
+            ));
+        }
+        group
+    }
+
+    /// Turn off, for owners: the jobs and their runs stay.
+    fn turn_off(&self, integration: &ScheduledJobs) {
+        if let Some(error) = self.error.borrow().as_ref() {
+            self.root.append(&design::callout(
+                Tone::Danger,
+                "The hub refused",
+                error,
+                &[],
+            ));
+        }
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let said = caption("Turning it off stops every job firing. The jobs and their runs are kept.");
+        said.set_hexpand(true);
+        row.append(&said);
+        let off = design::button("Turn off", Kind::Danger);
+        off.set_valign(gtk::Align::Center);
+        let page = self.clone();
+        let ticked: Vec<HostId> = integration
+            .machines
+            .iter()
+            .filter(|m| m.allowed)
+            .map(|m| m.host_id.clone())
+            .collect();
+        off.connect_clicked(move |_| page.set(false, ticked.clone()));
+        row.append(&off);
+        self.root.append(&row);
+    }
+
+    /// The Jobs list, with New job for owners.
+    fn list(&self) {
         let now = Timestamp::now();
         let jobs = self.jobs.borrow().clone();
         let status = match &jobs {
@@ -490,7 +795,7 @@ impl JobsPage {
             _ => format!("on {}", self.context.hub_name),
         };
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let heading = heading("Jobs", &status);
+        let heading = heading("Scheduled jobs", &status);
         heading.set_hexpand(true);
         top.append(&heading);
         if self.context.owned {
@@ -510,7 +815,7 @@ impl JobsPage {
             top.append(&new);
         }
         self.root.append(&top);
-        let group = design::group("Scheduled", None);
+        let group = design::group("Jobs", None);
         match &jobs {
             Load::Asking => group.add(&gtk::Spinner::builder().spinning(true).build()),
             Load::Failed(why) => {
@@ -581,6 +886,28 @@ impl JobsPage {
         });
         row
     }
+}
+
+/// A machine with its checkbox, whether it runs the hub's jobs; `toggled` takes each change.
+fn tick_row(
+    machine: &JobsMachine,
+    ticked: bool,
+    sensitive: bool,
+    toggled: impl Fn(bool) + 'static,
+) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(glib::markup_escape_text(&machine.host_name))
+        .subtitle(if machine.online { "Online" } else { "Offline" })
+        .build();
+    let check = gtk::CheckButton::builder()
+        .active(ticked)
+        .sensitive(sensitive)
+        .valign(gtk::Align::Center)
+        .build();
+    check.connect_toggled(move |check| toggled(check.is_active()));
+    row.add_prefix(&check);
+    row.set_activatable_widget(Some(&check));
+    row
 }
 
 /// A job's page: its schedule, next run and run history, and for owners its actions.
@@ -1257,6 +1584,20 @@ pub mod fixtures {
         vec![weekly, nightly, once]
     }
 
+    /// Scheduled jobs on or off, with `ticked` among devbox and work-mbp.
+    pub fn integration(enabled: bool, ticked: &[HostId]) -> herder_protocol::ScheduledJobs {
+        let machine = |id: &str, online| herder_protocol::JobsMachine {
+            host_id: HostId::new(id),
+            host_name: id.to_owned(),
+            online,
+            allowed: ticked.contains(&HostId::new(id)),
+        };
+        herder_protocol::ScheduledJobs {
+            enabled,
+            machines: vec![machine("devbox", true), machine("work-mbp", false)],
+        }
+    }
+
     /// What the hub answers about its jobs; `None` for anything else.
     pub fn answer(command: &CommandBody) -> Option<CommandResult> {
         let find = |id: &herder_protocol::ScheduleId| {
@@ -1291,6 +1632,12 @@ pub mod fixtures {
                 }
             }
             CommandBody::DeleteSchedule { .. } => CommandResult::Applied,
+            CommandBody::GetScheduledJobs => CommandResult::ScheduledJobs {
+                integration: integration(true, &[HostId::new("devbox")]),
+            },
+            CommandBody::SetScheduledJobs { enabled, hosts } => CommandResult::ScheduledJobs {
+                integration: integration(*enabled, hosts),
+            },
             _ => return None,
         })
     }

@@ -87,7 +87,6 @@ struct HubPage: View {
                 HubSecretsTab(secrets: secrets, hub: machine)
             } else if let stats {
                 HubOverview(fleet: fleet, hub: stats)
-                JobsLink(hub: hub)
                 // This hub's own remote access: each hub of a fleet has its own.
                 if owned {
                     RemoteAccessReader(fleet: fleet, hub: hub) { access, _ in
@@ -251,21 +250,3 @@ private struct FreshnessCell: View {
     }
 }
 
-/// The hub's Jobs, one step in from its overview, for its owners and members alike.
-struct JobsLink: View {
-    let hub: HostId
-    @Environment(\.pages) private var pages
-
-    var body: some View {
-        SettingsList(title: "Jobs") {
-            SummaryRow(title: "Jobs", summary: "Prompts the hub runs on a schedule, on your machines") {
-                pages.open(.jobs(hub))
-            } leading: {
-                Image(systemName: "alarm").foregroundStyle(Theme.secondary).frame(width: 20)
-            } accessory: {
-                EmptyView()
-            }
-        }
-        .accessibilityIdentifier("hub-jobs")
-    }
-}

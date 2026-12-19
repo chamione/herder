@@ -36,8 +36,10 @@ enum Page: Hashable {
     case botIntegration(BotKind)
     /// The owned hubs' web artifacts, opened from Integrations with several hubs.
     case webArtifactHubs
-    /// A hub's scheduled jobs, opened from its page.
+    /// A hub's Scheduled jobs integration, opened from Integrations or Scheduled jobs.
     case jobs(HostId)
+    /// The hubs' Scheduled jobs, opened from Integrations with several hubs.
+    case scheduledJobsHubs
     /// One of a hub's jobs, with its runs, opened from its Jobs.
     case job(HostId, ScheduleId)
 }
@@ -85,8 +87,15 @@ extension Page {
             return Integration.of(kind)?.name ?? kind.label
         case .webArtifactHubs:
             return "Web artifacts"
-        case .jobs:
-            return "Jobs"
+        case .jobs(let hub):
+            // With several hubs, the title says whose.
+            let hubs = fleet.machines.filter(\.isHub)
+            guard hubs.count > 1, let name = hubs.first(where: { $0.hostId == hub })?.name else {
+                return "Scheduled jobs"
+            }
+            return "Scheduled jobs · \(name)"
+        case .scheduledJobsHubs:
+            return "Scheduled jobs"
         case .job:
             return "Job"
         }
@@ -110,6 +119,7 @@ extension Page {
         case .botIntegration(let kind): BotIntegrationPage(fleet: fleet, kind: kind, sheet: sheet)
         case .webArtifactHubs: WebArtifactHubsPage(fleet: fleet)
         case .jobs(let hub): JobsPage(fleet: fleet, hub: hub)
+        case .scheduledJobsHubs: ScheduledJobsHubsPage(fleet: fleet)
         case .job(let hub, let id): JobPage(fleet: fleet, hub: hub, id: id)
         }
     }

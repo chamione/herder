@@ -15,6 +15,9 @@ final class HubJobs {
     private(set) var jobs: Load<[ScheduleSummary]> = .asking
     /// The open job and its runs, newest first, by its id.
     private(set) var job: [ScheduleId: Load<(summary: ScheduleSummary, runs: [ScheduleRun])>] = [:]
+    /// The hub's Scheduled jobs integration: whether it is on, and its owners' machines with
+    /// which of them run its work.
+    private(set) var integration: Load<ScheduledJobs> = .asking
 
     init(hub: HostId, send: @escaping Send) {
         self.hub = hub
@@ -72,6 +75,38 @@ final class HubJobs {
         _ = try await send(.deleteSchedule(scheduleId: id))
         job[id] = nil
         await reload()
+    }
+
+    /// Asks the hub how its Scheduled jobs integration stands; a failure shows only while
+    /// nothing is known.
+    func reloadIntegration() async {
+        do {
+            integration = .loaded(try await integrationAnswer(.getScheduledJobs))
+        } catch {
+            if case .loaded = integration { return }
+            integration = .failed(describe(error))
+        }
+    }
+
+    /// Turns the integration on or off, with `hosts` the machines that run its work.
+    func setIntegration(enabled: Bool, hosts: [HostId]) async throws {
+        integration = .loaded(try await integrationAnswer(.setScheduledJobs(enabled: enabled, hosts: hosts)))
+        if enabled { await reload() }
+    }
+
+    /// Ticks or unticks `host`, keeping the integration as it is otherwise.
+    func setAllowed(_ host: HostId, _ allowed: Bool) async throws {
+        guard case .loaded(let now) = integration else { return }
+        var hosts = now.machines.filter(\.allowed).map(\.hostId).filter { $0 != host }
+        if allowed { hosts.append(host) }
+        try await setIntegration(enabled: now.enabled, hosts: hosts)
+    }
+
+    private func integrationAnswer(_ command: CommandBody) async throws -> ScheduledJobs {
+        guard case .scheduledJobs(let integration) = try await send(command) else {
+            throw HerderError.Local(detail: "the hub did not say how Scheduled jobs stands")
+        }
+        return integration
     }
 
     private func change(_ id: ScheduleId, _ command: CommandBody) async throws {

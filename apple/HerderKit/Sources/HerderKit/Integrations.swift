@@ -1,8 +1,8 @@
 import Herder
 import SwiftUI
 
-// Integrations, for the owners of a machine: one row for each of Slack, Telegram and web
-// artifacts, whatever number of bots or hubs they have, then the rest of the catalog, named and
+// Integrations, for the owners of a machine: one row for each of Slack, Telegram, web
+// artifacts and scheduled jobs, whatever number of bots or hubs they have, then the rest of the catalog, named and
 // coming soon (docs/integrations.md).
 
 /// An integration of the catalog.
@@ -48,6 +48,12 @@ extension Fleet {
     /// a hub stays listed through a connection's drops and retries (`knownHubs`).
     var webArtifactHubs: [Machine] {
         machines.filter { ($0.isHub || knownHubs.contains($0.hostId)) && $0.role == .owner }
+    }
+
+    /// The hubs whose Scheduled jobs Integrations lists: those this device owns or is a member
+    /// of. Members see how it stands; only owners change it.
+    var scheduledJobsHubs: [Machine] {
+        machines.filter { ($0.isHub || knownHubs.contains($0.hostId)) && $0.role != nil }
     }
 }
 
@@ -221,6 +227,108 @@ struct IntegrationStatus: Equatable {
     }
 }
 
+extension IntegrationStatus {
+    /// Scheduled jobs', from how it stands on each hub: "On · 2 machines", "On for 2 hubs",
+    /// "Off", "Can’t reach", or "Needs a hub" with none.
+    static func jobs(_ hubs: [HubJobsState]) -> IntegrationStatus {
+        guard !hubs.isEmpty else { return IntegrationStatus(text: "Needs a hub") }
+        let on = hubs.filter(\.isOn)
+        if on.count == 1 { return IntegrationStatus(text: on[0].label, tone: .success) }
+        if on.count > 1 { return IntegrationStatus(text: "On for \(on.count) hubs", tone: .success) }
+        if hubs.allSatisfy({ $0 == .unreachable }) { return IntegrationStatus(text: HubJobsState.unreachable.label, tone: .neutral) }
+        if hubs.contains(.asking) { return IntegrationStatus(text: "") }
+        if hubs.count == 1, case .failed = hubs[0] { return IntegrationStatus(text: hubs[0].label, tone: .warning) }
+        return IntegrationStatus(text: "Off", setUp: true)
+    }
+}
+
+/// How Scheduled jobs stands on a hub, for Integrations. A hub this device is not connected to
+/// can't be reached, steadily, whatever was last read of it.
+enum HubJobsState: Equatable {
+    case asking
+    /// On, with how many machines are ticked.
+    case on(Int)
+    case off
+    case unreachable
+    case failed(String)
+
+    @MainActor init(hub: Machine, jobs: HubJobs?) {
+        if case .disconnected = hub.connection {
+            self = .unreachable
+            return
+        }
+        switch jobs?.integration {
+        case .none, .some(.asking): self = .asking
+        case .some(.failed(let why)): self = .failed(why)
+        case .some(.loaded(let integration)):
+            self = integration.enabled ? .on(integration.machines.filter(\.allowed).count) : .off
+        }
+    }
+
+    var isOn: Bool {
+        if case .on = self { true } else { false }
+    }
+
+    /// "On · 2 machines", "On · no machine ticked", "Off", "Can’t reach", or why it couldn't
+    /// be read.
+    var label: String {
+        switch self {
+        case .asking: ""
+        case .on(0): "On · no machine ticked"
+        case .on(1): "On · 1 machine"
+        case .on(let count): "On · \(count) machines"
+        case .off: "Off"
+        case .unreachable: "Can’t reach"
+        case .failed(let why): why
+        }
+    }
+
+    var tone: Tone? {
+        switch self {
+        case .on(0): .warning
+        case .on: .success
+        case .unreachable: .neutral
+        case .failed: .warning
+        case .asking, .off: nil
+        }
+    }
+}
+
+/// A hub and how Scheduled jobs stands on it.
+struct ScheduledJobsHub: Identifiable, Equatable {
+    var id: HostId { hub.hostId }
+    let hub: Machine
+    let state: HubJobsState
+}
+
+/// Scheduled jobs on each hub, as each was last read, for Integrations and its hub list.
+@MainActor @Observable
+final class HubsScheduledJobs {
+    private(set) var models: [HostId: HubJobs]
+
+    init(_ models: [HostId: HubJobs] = [:]) {
+        self.models = models
+    }
+
+    func listed(_ hubs: [Machine]) -> [ScheduledJobsHub] {
+        hubs.map { ScheduledJobsHub(hub: $0, state: HubJobsState(hub: $0, jobs: models[$0.hostId])) }
+    }
+
+    /// Asks each of `hubs` this device is connected to again, all at once.
+    func reload(_ hubs: [Machine], fleet: Fleet) async {
+        let asked = hubs.filter { $0.connection == .connected }.map { hub in
+            let model = models[hub.hostId] ?? HubJobs(fleet: fleet, hub: hub.hostId)
+            models[hub.hostId] = model
+            return model
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for model in asked {
+                group.addTask { await model.reloadIntegration() }
+            }
+        }
+    }
+}
+
 /// How an owned hub's web artifacts stand, for Integrations. A hub this device is not connected
 /// to can't be reached, steadily, whatever was last read of it.
 enum HubWebState: Equatable {
@@ -360,13 +468,16 @@ struct IntegrationsView: View {
     let fleet: Fleet
     @Binding var sheet: AppSheet?
     @State private var web: HubsWebArtifacts
+    @State private var jobs: HubsScheduledJobs
     @Environment(\.pages) private var pages
 
-    /// Integrations, with `web` in place of the hubs' web artifacts for tests.
-    init(fleet: Fleet, sheet: Binding<AppSheet?>, web: [HostId: HubWebArtifacts] = [:]) {
+    /// Integrations, with `web` and `jobs` in place of the hubs' for tests.
+    init(fleet: Fleet, sheet: Binding<AppSheet?>, web: [HostId: HubWebArtifacts] = [:],
+         jobs: [HostId: HubJobs] = [:]) {
         self.fleet = fleet
         _sheet = sheet
         _web = State(initialValue: HubsWebArtifacts(web))
+        _jobs = State(initialValue: HubsScheduledJobs(jobs))
     }
 
     var body: some View {
@@ -376,6 +487,8 @@ struct IntegrationsView: View {
         let soon = Integration.catalog.filter { $0.installs == nil }
         // With no hub of yours there is nothing to open.
         let webOpen: (() -> Void)? = hubs.isEmpty ? nil : { openWeb(hubs) }
+        let jobHubs = jobs.listed(fleet.scheduledJobsHubs)
+        let jobsOpen: (() -> Void)? = jobHubs.isEmpty ? nil : { openJobs(jobHubs) }
         ScrollView {
             VStack(alignment: .leading, spacing: Space.p16) {
                 SettingsGroup {
@@ -392,6 +505,11 @@ struct IntegrationsView: View {
                     IntegrationRow(integration: nil, name: "Web artifacts", id: "web-artifacts",
                                    status: .web(hubs.map(\.state)), canSetUp: !hubs.isEmpty,
                                    setUp: { openWeb(hubs) }, open: webOpen)
+                    RowDivider()
+                    IntegrationRow(integration: nil, name: "Scheduled jobs", id: "scheduled-jobs", symbol: "alarm",
+                                   status: .jobs(jobHubs.map(\.state)),
+                                   canSetUp: jobHubs.contains { $0.hub.role == .owner },
+                                   setUp: { openJobs(jobHubs) }, open: jobsOpen)
                 }
                 if !soon.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: Space.p6) {
@@ -411,6 +529,7 @@ struct IntegrationsView: View {
         .refreshable {
             await fleet.bots.reload()
             await web.reload(fleet.webArtifactHubs, fleet: fleet)
+            await jobs.reload(fleet.scheduledJobsHubs, fleet: fleet)
         }
         #if os(iOS)
         .navigationTitle("Integrations")
@@ -419,6 +538,9 @@ struct IntegrationsView: View {
         // Asked again as hubs come and go, and as one this device could not reach answers.
         .task(id: fleet.webArtifactHubs.map { "\($0.hostId) \($0.connection == .connected)" }) {
             await web.reload(fleet.webArtifactHubs, fleet: fleet)
+        }
+        .task(id: fleet.scheduledJobsHubs.map { "\($0.hostId) \($0.connection == .connected)" }) {
+            await jobs.reload(fleet.scheduledJobsHubs, fleet: fleet)
         }
         // A bot added from here shows once Add Bot closes.
         .onChange(of: sheet) { if sheet == nil { Task { await fleet.bots.reload() } } }
@@ -429,16 +551,23 @@ struct IntegrationsView: View {
     private func openWeb(_ hubs: [WebArtifactHub]) {
         pages.open(hubs.count == 1 ? .webArtifacts(hubs[0].hub.hostId) : .webArtifactHubs)
     }
+
+    /// Scheduled jobs: the one hub's, or the list of several to pick from.
+    private func openJobs(_ hubs: [ScheduledJobsHub]) {
+        pages.open(hubs.count == 1 ? .jobs(hubs[0].hub.hostId) : .scheduledJobsHubs)
+    }
 }
 
 /// An integration's row: its tile, name and one line on every instance of it; Set up when it
 /// has none, else a chevron, opening its page.
 private struct IntegrationRow: View {
-    /// `nil` for web artifacts, which has a link glyph for a tile.
+    /// `nil` for web artifacts and scheduled jobs, which have a glyph for a tile.
     let integration: Integration?
     let name: String
     /// For its accessibility identifiers: "slack", "web-artifacts".
     let id: String
+    /// The glyph of a tile with no integration's logo.
+    var symbol = "link"
     let status: IntegrationStatus
     let canSetUp: Bool
     let setUp: () -> Void
@@ -446,7 +575,7 @@ private struct IntegrationRow: View {
 
     var body: some View {
         DataRow(title: name, subtitle: status.text, open: status.setUp ? nil : open) {
-            IntegrationLogo(integration: integration, symbol: "link", size: 28)
+            IntegrationLogo(integration: integration, symbol: symbol, size: 28)
         } accessories: {
             if status.setUp {
                 Button("Set up", action: setUp)
@@ -534,6 +663,44 @@ struct WebArtifactHubsPage: View {
         }
         .task(id: fleet.webArtifactHubs.map { "\($0.hostId) \($0.connection == .connected)" }) {
             await web.reload(fleet.webArtifactHubs, fleet: fleet)
+        }
+    }
+}
+
+/// Scheduled jobs, opened from Integrations with several hubs: one row for each, with how it
+/// stands there, opening that hub's Scheduled jobs (`JobsPage`), where an owner turns it on.
+// screen: scheduled-jobs-hubs
+struct ScheduledJobsHubsPage: View {
+    let fleet: Fleet
+    @State private var jobs: HubsScheduledJobs
+    @Environment(\.pages) private var pages
+
+    init(fleet: Fleet, jobs: [HostId: HubJobs] = [:]) {
+        self.fleet = fleet
+        _jobs = State(initialValue: HubsScheduledJobs(jobs))
+    }
+
+    var body: some View {
+        let hubs = jobs.listed(fleet.scheduledJobsHubs)
+        DetailPage(title: "Scheduled jobs") {
+            VStack(alignment: .leading, spacing: Space.p8) {
+                Text("Pick the hub that keeps the jobs.").font(Theme.meta).foregroundStyle(Theme.tertiary)
+                SettingsGroup {
+                    if hubs.isEmpty { EmptyRow(text: "No hub") }
+                    ForEach(Array(hubs.enumerated()), id: \.element.id) { index, entry in
+                        if index > 0 { RowDivider() }
+                        DataRow(title: entry.hub.name, subtitle: entry.state.label,
+                                open: { pages.open(.jobs(entry.hub.hostId)) }) {
+                            EmptyView()
+                        }
+                        .subtitleDot(entry.state.tone)
+                        .accessibilityIdentifier("scheduled-jobs-\(entry.hub.hostId)")
+                    }
+                }
+            }
+        }
+        .task(id: fleet.scheduledJobsHubs.map { "\($0.hostId) \($0.connection == .connected)" }) {
+            await jobs.reload(fleet.scheduledJobsHubs, fleet: fleet)
         }
     }
 }

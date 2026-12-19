@@ -25,8 +25,9 @@ import Testing
         for device in Self.devices {
             for scheme in Self.schemes {
                 let jobs = JobFixtures.Hub().model()
+                await jobs.reloadIntegration()
                 await jobs.reload()
-                try await shoot(JobsPage(fleet: try fleet(), jobs: jobs), width: device.width, height: device.width > 500 ? 520 : 900,
+                try await shoot(JobsPage(fleet: try fleet(), jobs: jobs), width: device.width, height: device.width > 500 ? 820 : 1300,
                                 scheme: scheme, named: "jobs-list-\(device.name)")
                 await jobs.reload("j-nightly")
                 try await shoot(JobPage(fleet: try fleet(), jobs: jobs, id: "j-nightly"), width: device.width,
@@ -37,9 +38,34 @@ import Testing
 
     @Test func drawsTheJobsAsAMember() async throws {
         let jobs = JobFixtures.Hub().model()
+        await jobs.reloadIntegration()
         await jobs.reload()
-        try await shoot(JobsPage(fleet: try fleet(member: true), jobs: jobs), width: 1040, height: 520, scheme: .dark,
+        try await shoot(JobsPage(fleet: try fleet(member: true), jobs: jobs), width: 1040, height: 820, scheme: .dark,
                         named: "jobs-member-mac")
+    }
+
+    /// Scheduled jobs while off: the machines to tick, every one unticked, and Turn on.
+    @Test func drawsTurningScheduledJobsOn() async throws {
+        for device in Self.devices {
+            for scheme in Self.schemes {
+                let jobs = JobFixtures.Hub(enabled: false).model()
+                await jobs.reloadIntegration()
+                try await shoot(JobsPage(fleet: try fleet(), jobs: jobs), width: device.width, height: device.width > 500 ? 520 : 800,
+                                scheme: scheme, named: "jobs-setup-\(device.name)")
+            }
+        }
+    }
+
+    /// Integrations with its Scheduled jobs row, on for the home hub.
+    @Test func drawsScheduledJobsInIntegrations() async throws {
+        let model = JobFixtures.Hub().model()
+        await model.reloadIntegration()
+        for device in Self.devices {
+            for scheme in Self.schemes {
+                let view = IntegrationsView(fleet: try fleet(), sheet: .constant(nil), jobs: ["h-hub": model])
+                try await shoot(view, width: device.width, height: 600, scheme: scheme, named: "jobs-integrations-\(device.name)")
+            }
+        }
     }
 
     @Test func drawsTheNewJobSheet() async throws {
