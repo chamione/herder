@@ -1,7 +1,7 @@
 //! How a [`Timestamp`] is kept in SQLite.
 
 use herder_protocol::Timestamp;
-use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Type, ValueRef};
+use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, Type, ValueRef};
 
 /// A [`Timestamp`] stored as RFC 3339 UTC text, such as `2026-11-27T10:00:00.5Z`.
 ///
@@ -11,8 +11,8 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 pub struct SqlTime(pub Timestamp);
 
 impl ToSql for SqlTime {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::from(self.0.to_string()))
+    fn to_sql(&self, assign: Assign<'_>) -> rusqlite::Result<()> {
+        self.0.to_string().into_sql(assign)
     }
 }
 
