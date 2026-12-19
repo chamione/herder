@@ -19,8 +19,8 @@ use adw::prelude::*;
 use gtk::glib;
 use herder_protocol::{
     CommandBody, CommandResult, HostId, JobsMachine, Need, ProjectId, Provider, Role, RunState,
-    ScheduleId, ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, ScheduledJobs,
-    SessionId, Timestamp,
+    ScheduleId, ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, ScheduledJobs, SessionId,
+    Timestamp,
 };
 
 use crate::design::{self, DestructiveAction, Kind, Scope, Tone};
@@ -376,9 +376,6 @@ enum Load<T> {
     Failed(String),
 }
 
-/// The tags of the pages here on Hub's navigation, so Hub tells them from its own.
-pub const TAGS: [&str; 2] = ["jobs", "job"];
-
 /// A page's frame, tagged `tag`: a header bar over a clamped, scrolling column.
 fn frame(
     nav: &adw::NavigationView,
@@ -643,10 +640,10 @@ impl JobsPage {
              never runs one.",
             self.context.hub_name
         )));
-        let group = design::group(
-            "Machines",
-            Some("Machines of the hub's owners. One linked later starts unticked."),
-        );
+        let group = design::group("Machines", None);
+        group.set_description(Some(
+            "Machines of the hub's owners. One linked later starts unticked.",
+        ));
         if integration.machines.is_empty() {
             group.add(
                 &adw::ActionRow::builder()
@@ -705,14 +702,12 @@ impl JobsPage {
     /// each change going to the hub at once.
     // screen: jobs-machines
     fn machines(&self, integration: &ScheduledJobs) -> adw::PreferencesGroup {
-        let group = design::group(
-            "Machines",
-            Some(if self.context.owned {
-                "Ticked machines run the jobs. One linked later starts unticked."
-            } else {
-                "The machines the hub's owners ticked run the jobs."
-            }),
-        );
+        let group = design::group("Machines", None);
+        group.set_description(Some(if self.context.owned {
+            "Ticked machines run the jobs. One linked later starts unticked."
+        } else {
+            "The machines the hub's owners ticked run the jobs."
+        }));
         if integration.machines.is_empty() {
             group.add(
                 &adw::ActionRow::builder()
@@ -758,7 +753,8 @@ impl JobsPage {
             ));
         }
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let said = caption("Turning it off stops every job firing. The jobs and their runs are kept.");
+        let said =
+            caption("Turning it off stops every job firing. The jobs and their runs are kept.");
         said.set_hexpand(true);
         row.append(&said);
         let off = design::button("Turn off", Kind::Danger);
@@ -1457,7 +1453,7 @@ pub fn editor(
 /// and a history of each outcome, a paused weekly one, and a one-shot that ran.
 #[cfg(test)]
 pub mod fixtures {
-    use herder_protocol::{CommandBody, CommandResult, ScheduleRun, ScheduleSummary};
+    use herder_protocol::{CommandBody, CommandResult, HostId, ScheduleRun, ScheduleSummary};
     use serde_json::json;
 
     pub const PROJECT: &str = "github.com/herder-sh/herder";

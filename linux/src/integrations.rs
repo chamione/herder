@@ -1,7 +1,8 @@
 //! Integrations, for the owners of a machine, as the Mac app's: one row each for Slack,
-//! Telegram and web artifacts, whatever number of bots and hubs they have, then the rest of the
-//! catalog, coming soon (docs/integrations.md). Slack's and Telegram's rows open their bots,
-//! each opening its page; web artifacts' opens each owned hub's settings (`web_artifacts`).
+//! Telegram, web artifacts and Scheduled jobs, whatever number of bots and hubs they have, then
+//! the rest of the catalog, coming soon (docs/integrations.md). Slack's and Telegram's rows
+//! open their bots, each opening its page; web artifacts' opens each owned hub's settings
+//! (`web_artifacts`); Scheduled jobs' opens each hub's (`jobs`).
 //! The logos are the Mac app's files, under their licences
 //! (`apple/HerderKit/Sources/HerderKit/Resources/IntegrationLogos/NOTICE.md`).
 
@@ -15,7 +16,7 @@ use gtk::{gdk, glib};
 use herder_client_core::{ConnectionState, Machine};
 use herder_protocol::{
     Bot, BotDefaults, BotId, BotKind, BotState, BotStatus, BotUser, CommandBody, CommandResult,
-    HostId, PermissionMode, Provider, Role, SecretRef, SecretValue, WebArtifacts,
+    HostId, PermissionMode, Provider, Role, ScheduledJobs, SecretRef, SecretValue, WebArtifacts,
 };
 
 use crate::design::Tone;
@@ -474,6 +475,99 @@ impl Summary {
     }
 }
 
+impl Summary {
+    /// Scheduled jobs', from how it stands on each hub: "On · 2 machines", "On for 2 hubs",
+    /// "Off", "Can’t reach", or "Needs a hub" with none.
+    pub fn jobs(hubs: &[HubJobs]) -> Self {
+        if hubs.is_empty() {
+            return Self::plain("Needs a hub");
+        }
+        let on: Vec<&HubJobs> = hubs.iter().filter(|hub| hub.is_on()).collect();
+        match on.len() {
+            0 => {}
+            1 => return Self::toned(on[0].label(), Tone::Success),
+            n => return Self::toned(format!("On for {n} hubs"), Tone::Success),
+        }
+        if hubs.iter().all(|hub| *hub == HubJobs::Unreachable) {
+            return Self::toned(HubJobs::Unreachable.label(), Tone::Neutral);
+        }
+        if hubs.contains(&HubJobs::Asking) {
+            return Self::plain("");
+        }
+        if let [HubJobs::Failed(why)] = hubs {
+            return Self::toned(why.clone(), Tone::Warning);
+        }
+        Self {
+            set_up: true,
+            ..Self::plain("Off")
+        }
+    }
+}
+
+/// How Scheduled jobs stands on a hub, for Integrations. A hub this device is not connected to
+/// can't be reached, steadily, whatever was last read of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HubJobs {
+    Asking,
+    /// On, with how many machines are ticked.
+    On(usize),
+    Off,
+    Unreachable,
+    Failed(String),
+}
+
+impl HubJobs {
+    fn of(hub: &Machine, jobs: Option<&Result<ScheduledJobs, String>>) -> Self {
+        if matches!(hub.connection, ConnectionState::Disconnected { .. }) {
+            return Self::Unreachable;
+        }
+        match jobs {
+            None => Self::Asking,
+            Some(Err(why)) => Self::Failed(why.clone()),
+            Some(Ok(jobs)) if jobs.enabled => {
+                Self::On(jobs.machines.iter().filter(|m| m.allowed).count())
+            }
+            Some(Ok(_)) => Self::Off,
+        }
+    }
+
+    fn is_on(&self) -> bool {
+        matches!(self, Self::On(_))
+    }
+
+    /// "On · 2 machines", "On · no machine ticked", "Off", "Can’t reach", or why it couldn't
+    /// be read.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Asking => String::new(),
+            Self::On(0) => "On · no machine ticked".to_owned(),
+            Self::On(1) => "On · 1 machine".to_owned(),
+            Self::On(n) => format!("On · {n} machines"),
+            Self::Off => "Off".to_owned(),
+            Self::Unreachable => "Can’t reach".to_owned(),
+            Self::Failed(why) => why.clone(),
+        }
+    }
+
+    fn tone(&self) -> Option<Tone> {
+        match self {
+            Self::On(0) | Self::Failed(_) => Some(Tone::Warning),
+            Self::On(_) => Some(Tone::Success),
+            Self::Unreachable => Some(Tone::Neutral),
+            Self::Asking | Self::Off => None,
+        }
+    }
+}
+
+/// A hub this device owns or is a member of, and how Scheduled jobs stands on it.
+#[derive(Clone, Debug, PartialEq)]
+struct JobsHub {
+    hub: HostId,
+    name: String,
+    owned: bool,
+    state: HubJobs,
+}
+
 /// A bot connection's tone: its dot's colour.
 fn state_tone(state: BotState) -> Tone {
     match state {
@@ -623,6 +717,9 @@ struct Drawn {
     slack: Summary,
     telegram: Summary,
     web: Summary,
+    jobs: Summary,
+    /// Whether an owner of a hub, to turn its Scheduled jobs on.
+    owns_hub: bool,
     /// Whether a machine of this device's could run a bot, for Set up.
     can_add: bool,
 }
@@ -633,6 +730,8 @@ struct Drawn {
 enum Listing {
     Bots(BotKind),
     Hubs,
+    /// The hubs' Scheduled jobs.
+    JobHubs,
 }
 
 /// Integrations, with the pages it opens. Cheap to clone.
@@ -658,6 +757,10 @@ struct State {
     drawn: Option<Drawn>,
     /// Each owned hub's web artifacts, as last asked while connected; `None` while asking.
     web: HashMap<HostId, Option<Result<WebArtifacts, String>>>,
+    /// Each hub's Scheduled jobs, as last asked while connected; `None` while asking.
+    jobs: HashMap<HostId, Option<Result<ScheduledJobs, String>>>,
+    /// Opens a session in the window: a job's run, from its page.
+    open_session: Option<crate::jobs::OpenSession>,
     groups: Vec<adw::PreferencesGroup>,
     /// The listing open over Integrations, the page its groups go in, and its navigation page.
     listing: Option<(Listing, adw::PreferencesPage, adw::NavigationPage)>,
@@ -677,6 +780,28 @@ impl State {
             .iter()
             .filter(|m| {
                 (is_hub(m) || self.known_hubs.contains(&m.host_id)) && m.role == Some(Role::Owner)
+            })
+            .collect()
+    }
+
+    /// The hubs whose Scheduled jobs Integrations lists: those this device owns or is a member
+    /// of, each seen to be a hub once. Members see how it stands; only owners change it.
+    fn member_hubs(&self) -> Vec<&Machine> {
+        self.machines
+            .iter()
+            .filter(|m| (is_hub(m) || self.known_hubs.contains(&m.host_id)) && m.role.is_some())
+            .collect()
+    }
+
+    /// Each hub with how Scheduled jobs stands on it.
+    fn jobs_hubs(&self) -> Vec<JobsHub> {
+        self.member_hubs()
+            .into_iter()
+            .map(|hub| JobsHub {
+                hub: hub.host_id.clone(),
+                name: hub.name.clone(),
+                owned: hub.role == Some(Role::Owner),
+                state: HubJobs::of(hub, self.jobs.get(&hub.host_id).and_then(Option::as_ref)),
             })
             .collect()
     }
@@ -788,7 +913,7 @@ impl IntegrationsPage {
             .iter()
             .map(|m| m.host_id.clone())
             .collect();
-        let (fresh, fresh_hubs): (Vec<HostId>, Vec<HostId>) = {
+        let (fresh, fresh_hubs, fresh_jobs): (Vec<HostId>, Vec<HostId>, Vec<HostId>) = {
             let mut state = self.state.borrow_mut();
             state.machines = machines.to_vec();
             let hubs: Vec<HostId> = machines
@@ -803,8 +928,15 @@ impl IntegrationsPage {
                 .filter(|m| m.connection == ConnectionState::Connected)
                 .map(|m| m.host_id.clone())
                 .collect();
+            let joined: Vec<HostId> = state
+                .member_hubs()
+                .iter()
+                .filter(|m| m.connection == ConnectionState::Connected)
+                .map(|m| m.host_id.clone())
+                .collect();
             state.bots.retain(|host_id, _| listed.contains(host_id));
             state.web.retain(|hub, _| connected.contains(hub));
+            state.jobs.retain(|hub, _| joined.contains(hub));
             (
                 listed
                     .into_iter()
@@ -813,6 +945,10 @@ impl IntegrationsPage {
                 connected
                     .into_iter()
                     .filter(|hub| !state.web.contains_key(hub))
+                    .collect(),
+                joined
+                    .into_iter()
+                    .filter(|hub| !state.jobs.contains_key(hub))
                     .collect(),
             )
         };
@@ -824,6 +960,9 @@ impl IntegrationsPage {
             for hub in fresh_hubs {
                 self.ask_web(&hub);
             }
+            for hub in fresh_jobs {
+                self.ask_jobs(&hub);
+            }
         }
         self.redraw();
     }
@@ -831,7 +970,7 @@ impl IntegrationsPage {
     /// Asks every machine whose bots this device lists for them again, and every owned hub
     /// it is connected to for its web artifacts.
     pub fn reload(&self) {
-        let (hosts, hubs): (Vec<HostId>, Vec<HostId>) = {
+        let (hosts, hubs, joined): (Vec<HostId>, Vec<HostId>, Vec<HostId>) = {
             let state = self.state.borrow();
             (
                 bot_machines(&state.machines)
@@ -844,6 +983,12 @@ impl IntegrationsPage {
                     .filter(|m| m.connection == ConnectionState::Connected)
                     .map(|m| m.host_id.clone())
                     .collect(),
+                state
+                    .member_hubs()
+                    .iter()
+                    .filter(|m| m.connection == ConnectionState::Connected)
+                    .map(|m| m.host_id.clone())
+                    .collect(),
             )
         };
         for host_id in hosts {
@@ -852,6 +997,75 @@ impl IntegrationsPage {
         for hub in hubs {
             self.ask_web(&hub);
         }
+        for hub in joined {
+            self.ask_jobs(&hub);
+        }
+    }
+
+    /// Asks `hub` how its Scheduled jobs stands, for its row.
+    pub(crate) fn ask_jobs(&self, hub: &HostId) {
+        self.state
+            .borrow_mut()
+            .jobs
+            .entry(hub.clone())
+            .or_insert(None);
+        let Some(reply) = self.send(hub, CommandBody::GetScheduledJobs) else {
+            return;
+        };
+        let page = self.clone();
+        let hub = hub.clone();
+        glib::spawn_future_local(async move {
+            let jobs = match reply.await {
+                Ok(CommandResult::ScheduledJobs { integration }) => Ok(integration),
+                Ok(other) => Err(format!("The hub answered {other:?}")),
+                Err(err) => Err(err),
+            };
+            page.state.borrow_mut().jobs.insert(hub, Some(jobs));
+            page.redraw();
+        });
+    }
+
+    /// What opens a session in the window, for a job's runs.
+    pub fn set_open_session(&self, open: crate::jobs::OpenSession) {
+        self.state.borrow_mut().open_session = Some(open);
+    }
+
+    /// Opens Scheduled jobs, as its row does: the one hub's, or the list of several.
+    // screen: scheduled-jobs-hubs
+    pub fn open_scheduled_jobs(&self) {
+        let hubs = self.state.borrow().jobs_hubs();
+        match hubs.as_slice() {
+            [] => {}
+            [hub] => self.open_jobs(&hub.hub),
+            _ => self.open_listing(Listing::JobHubs),
+        }
+    }
+
+    /// Opens the Scheduled jobs of `hub` over Integrations, or over its list of hubs.
+    pub fn open_jobs(&self, hub: &HostId) {
+        let (machines, sender, open_session, listed) = {
+            let state = self.state.borrow();
+            (
+                state.machines.clone(),
+                state.sender.clone(),
+                state.open_session.clone(),
+                matches!(state.listing, Some((Listing::JobHubs, ..))),
+            )
+        };
+        let Some(sender) = sender else {
+            return;
+        };
+        let open_session = open_session
+            .unwrap_or_else(|| Rc::new(|_: &HostId, _: &herder_protocol::SessionId| {}));
+        let Some(context) =
+            crate::jobs::Context::of(&machines, hub, sender, self.nav.clone(), open_session)
+        else {
+            return;
+        };
+        if !listed {
+            self.pop_to_root();
+        }
+        crate::jobs::JobsPage::open(context);
     }
 
     /// Asks `hub` how its web artifacts stand, for its row.
@@ -924,6 +1138,7 @@ impl IntegrationsPage {
                 kind_label(kind)
             }
             Listing::Hubs => "Web artifacts",
+            Listing::JobHubs => "Scheduled jobs",
         };
         view.add_top_bar(&header);
         view.set_content(Some(&page));
@@ -1020,6 +1235,14 @@ impl IntegrationsPage {
                         .map(|hub| hub.state)
                         .collect::<Vec<_>>(),
                 ),
+                jobs: Summary::jobs(
+                    &state
+                        .jobs_hubs()
+                        .into_iter()
+                        .map(|hub| hub.state)
+                        .collect::<Vec<_>>(),
+                ),
+                owns_hub: state.jobs_hubs().iter().any(|hub| hub.owned),
                 can_add: !bot_machines(&state.machines).is_empty(),
             }
         };
@@ -1064,6 +1287,17 @@ impl IntegrationsPage {
             has_hubs,
             move |_| page.open_web(),
             has_hubs.then(|| Box::new(move || opened.open_web()) as Box<dyn Fn()>),
+        ));
+        let page = self.clone();
+        let opened = self.clone();
+        let has_hubs = drawn.jobs.text != "Needs a hub";
+        group.add(&integration_row(
+            "Scheduled jobs",
+            &tile(None, "alarm-symbolic", 34),
+            &drawn.jobs,
+            drawn.owns_hub,
+            move |_| page.open_scheduled_jobs(),
+            has_hubs.then(|| Box::new(move || opened.open_scheduled_jobs()) as Box<dyn Fn()>),
         ));
         // The rest of the catalog is not ready: its names, in one quiet line.
         let soon: Vec<String> = CATALOG
@@ -1144,6 +1378,25 @@ impl IntegrationsPage {
                             &page, &page.nav, &hub.hub, &hub.name,
                         );
                     });
+                    group.add(&row);
+                }
+            }
+            Listing::JobHubs => {
+                let hubs = self.state.borrow().jobs_hubs();
+                if hubs.is_empty() {
+                    group.add(&adw::ActionRow::builder().title("No hub").build());
+                }
+                for hub in hubs {
+                    let row = crate::design::status_row(
+                        &hub.name,
+                        &hub.state.label(),
+                        hub.state.tone(),
+                        None,
+                        &[],
+                        true,
+                    );
+                    let page = self.clone();
+                    row.connect_activated(move |_| page.open_jobs(&hub.hub));
                     group.add(&row);
                 }
             }
@@ -2420,6 +2673,25 @@ mod tests {
 
     /// A hub this device is not connected to can't be reached, whatever was last read of it;
     /// one whose herder is too old says so, to be left out.
+    /// Scheduled jobs is one row whatever number of hubs: on for one, it says how many
+    /// machines run its jobs; off everywhere, it offers Set up; with no hub, it needs one.
+    #[test]
+    fn scheduled_jobs_is_one_row_whatever_number_of_hubs() {
+        assert_eq!(Summary::jobs(&[]).text, "Needs a hub");
+        assert_eq!(
+            Summary::jobs(&[HubJobs::On(2), HubJobs::Off]),
+            Summary::toned("On · 2 machines", Tone::Success)
+        );
+        assert_eq!(
+            Summary::jobs(&[HubJobs::On(1), HubJobs::On(0)]).text,
+            "On for 2 hubs"
+        );
+        let off = Summary::jobs(&[HubJobs::Off, HubJobs::Unreachable]);
+        assert_eq!((off.text.as_str(), off.set_up), ("Off", true));
+        assert_eq!(Summary::jobs(&[HubJobs::Unreachable]).text, "Can’t reach");
+        assert_eq!(HubJobs::On(0).tone(), Some(Tone::Warning));
+    }
+
     #[test]
     fn a_hubs_web_artifacts_stand_by_its_connection_first() {
         let mut hub = crate::lists::tests::machine("h-hub", "home-hub", Vec::new());

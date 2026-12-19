@@ -1297,8 +1297,8 @@ fn integrations_lists_the_machines_bots_then_the_catalog() {
     until("the bots", || {
         has(&window.integrations_texts(), "1 workspace · Connected")
     });
-    // One row each for Slack, Telegram and web artifacts, whatever number of bots; the nine
-    // others are named on one coming-soon line.
+    // One row each for Slack, Telegram, web artifacts and Scheduled jobs, whatever number of
+    // bots; the nine others are named on one coming-soon line.
     let texts = window.integrations_texts();
     for wanted in [
         "Slack",
@@ -1321,7 +1321,7 @@ fn integrations_lists_the_machines_bots_then_the_catalog() {
     );
     assert!(texts.iter().any(|text| text.starts_with("GitHub, Linear")));
     let rows = window.integrations_rows();
-    assert_eq!(rows.len(), 3, "one row per integration");
+    assert_eq!(rows.len(), 4, "one row per integration");
     assert!(window.integrations_row("GitHub").is_none());
 
     // Telegram's page lists the bot this device can't manage, which does not open.
@@ -4728,15 +4728,39 @@ fn jobs_fleet() -> Vec<herder_client_core::Machine> {
     machines
 }
 
-/// The window over `jobs_fleet`, answering the hubs' job commands from the fixtures, and
-/// the commands it sent.
+/// The window over `jobs_fleet` on Integrations, answering the hubs' job commands from the
+/// fixtures with Scheduled jobs on, and the commands it sent.
 pub(crate) fn jobs_window() -> (MainWindow, Sent) {
+    jobs_window_with(true)
+}
+
+/// `jobs_window` with Scheduled jobs on or off at first, devbox ticked when on; turning it on
+/// or off, or ticking machines, changes what the hubs answer after.
+pub(crate) fn jobs_window_with(enabled: bool) -> (MainWindow, Sent) {
     adw::init().expect("libadwaita initializes");
     let window = MainWindow::new(None);
     let sent = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&sent);
+    let ticked = if enabled {
+        vec![HostId::new("devbox")]
+    } else {
+        Vec::new()
+    };
+    let integration = Rc::new(RefCell::new(crate::jobs::fixtures::integration(
+        enabled, &ticked,
+    )));
     window.set_sender(Rc::new(move |host_id: HostId, command| {
-        let answer = crate::jobs::fixtures::answer(&command);
+        let answer = match &command {
+            CommandBody::GetScheduledJobs => Some(CommandResult::ScheduledJobs {
+                integration: integration.borrow().clone(),
+            }),
+            CommandBody::SetScheduledJobs { enabled, hosts } => {
+                let set = crate::jobs::fixtures::integration(*enabled, hosts);
+                *integration.borrow_mut() = set.clone();
+                Some(CommandResult::ScheduledJobs { integration: set })
+            }
+            _ => crate::jobs::fixtures::answer(&command),
+        };
         if answer.is_some() {
             log.borrow_mut().push((host_id, command));
         }
@@ -4744,15 +4768,16 @@ pub(crate) fn jobs_window() -> (MainWindow, Sent) {
     }));
     window.set_ops(Rc::new(FakeOps(Rc::default(), Rc::default())));
     window.show_machines(&jobs_fleet());
-    window.pick_for_test(crate::lists::Section::Hub);
+    window.pick_for_test(crate::lists::Section::Integrations);
     window.root().present();
     (window, sent)
 }
 
-/// Activates the row of Hub's open page that is named `name`, by the first text it draws.
-pub(crate) fn activate_hub_row(window: &MainWindow, name: &str) {
+/// Activates the row of Integrations' open page that is named `name`, by the first text it
+/// draws.
+pub(crate) fn activate_jobs_row(window: &MainWindow, name: &str) {
     window
-        .hub_rows()
+        .integrations_rows()
         .into_iter()
         .find(|row| {
             let mut texts = Vec::new();
@@ -4763,9 +4788,11 @@ pub(crate) fn activate_hub_row(window: &MainWindow, name: &str) {
         .emit_by_name::<()>("activated", &[]);
 }
 
-/// Presses the button labelled `label` on Hub's open page.
+/// Presses the button labelled `label` on Integrations' open page.
 pub(crate) fn press(window: &MainWindow, label: &str) {
-    let page = window.hub_page_for_test().expect("Hub's open page");
+    let page = window
+        .integrations_page_for_test()
+        .expect("Integrations' open page");
     let mut buttons: Vec<gtk::Button> = Vec::new();
     crate::window::find_all_for_test(page.upcast_ref(), &mut buttons);
     buttons
@@ -4775,6 +4802,137 @@ pub(crate) fn press(window: &MainWindow, label: &str) {
         .emit_clicked();
 }
 
+/// The checkboxes of Integrations' open page, by the machine each row names.
+fn ticks(window: &MainWindow) -> Vec<(String, gtk::CheckButton)> {
+    window
+        .integrations_rows()
+        .into_iter()
+        .filter_map(|row| {
+            let mut checks: Vec<gtk::CheckButton> = Vec::new();
+            crate::window::find_all_for_test(row.upcast_ref(), &mut checks);
+            Some((row.title().to_string(), checks.into_iter().next()?))
+        })
+        .collect()
+}
+
+#[gtk::test]
+fn scheduled_jobs_is_a_row_of_integrations_turned_on_with_the_machines_ticked() {
+    let (window, sent) = jobs_window_with(false);
+    window.root().set_visible(true);
+    until("the row", || {
+        settle(Duration::from_millis(10));
+        window.integrations_row("Scheduled jobs").is_some()
+    });
+    // Two hubs, one owned: the row offers Set up, and opens the list of hubs.
+    until("how it stands", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "Off")
+    });
+    press(&window, "Set up");
+    until("the hubs", || {
+        settle(Duration::from_millis(10));
+        window.integrations_row("office-hub").is_some()
+    });
+    activate_jobs_row(&window, "home-hub");
+    until("the setup", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "Turn on")
+    });
+    let texts = window.integrations_texts();
+    assert!(has(&texts, "Off on home-hub"), "{texts:?}");
+    assert!(!has(&texts, "New job…"), "{texts:?}");
+    // Every machine starts unticked.
+    let boxes = ticks(&window);
+    assert_eq!(
+        boxes
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["devbox", "work-mbp"]
+    );
+    assert!(boxes.iter().all(|(_, check)| !check.is_active()));
+    boxes[0].1.set_active(true);
+    press(&window, "Turn on");
+    until("the jobs", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "Nightly fixes")
+    });
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|(hub, command)| hub.as_str() == "home-hub"
+                && *command
+                    == CommandBody::SetScheduledJobs {
+                        enabled: true,
+                        hosts: vec![HostId::new("devbox")],
+                    })
+    );
+    // On: the jobs, then the machines with devbox ticked, then Turn off.
+    let texts = window.integrations_texts();
+    assert!(has(&texts, "Turn off"), "{texts:?}");
+    let boxes = ticks(&window);
+    assert_eq!(
+        boxes
+            .iter()
+            .map(|(name, check)| (name.as_str(), check.is_active()))
+            .collect::<Vec<_>>(),
+        [("devbox", true), ("work-mbp", false)]
+    );
+    boxes[1].1.set_active(true);
+    until("work-mbp ticked", || {
+        settle(Duration::from_millis(10));
+        sent.borrow().iter().any(|(_, command)| {
+            *command
+                == CommandBody::SetScheduledJobs {
+                    enabled: true,
+                    hosts: vec![HostId::new("devbox"), HostId::new("work-mbp")],
+                }
+        })
+    });
+    press(&window, "Turn off");
+    until("off again", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "Turn on")
+    });
+}
+
+#[gtk::test]
+fn a_member_is_told_scheduled_jobs_is_off() {
+    let (window, _) = jobs_window_with(false);
+    window.open_jobs_for_test(&HostId::new("office-hub"));
+    until("the page", || {
+        settle(Duration::from_millis(10));
+        has(
+            &window.integrations_texts(),
+            "Scheduled jobs is off on office-hub",
+        )
+    });
+    let texts = window.integrations_texts();
+    assert!(!has(&texts, "Turn on"), "{texts:?}");
+    assert!(ticks(&window).is_empty());
+}
+
+#[gtk::test]
+fn a_hubs_page_has_no_jobs_row() {
+    let (window, _) = jobs_window();
+    window.pick_for_test(crate::lists::Section::Hub);
+    window
+        .hub_rows()
+        .into_iter()
+        .find(|row| row.title() == "home-hub")
+        .expect("the hub's row")
+        .emit_activate();
+    settle(Duration::from_millis(100));
+    let texts = window.hub_texts();
+    assert!(
+        !has(
+            &texts,
+            "Prompts the hub runs on a schedule, on your machines"
+        ),
+        "{texts:?}"
+    );
+}
+
 #[gtk::test]
 fn an_owner_sees_the_hubs_jobs_opens_one_and_runs_pauses_and_opens_its_runs() {
     let (window, sent) = jobs_window();
@@ -4782,9 +4940,9 @@ fn an_owner_sees_the_hubs_jobs_opens_one_and_runs_pauses_and_opens_its_runs() {
     window.open_jobs_for_test(&hub);
     until("the jobs", || {
         settle(Duration::from_millis(10));
-        has(&window.hub_texts(), "Nightly fixes")
+        has(&window.integrations_texts(), "Nightly fixes")
     });
-    let texts = window.hub_texts();
+    let texts = window.integrations_texts();
     for wanted in [
         "3 jobs · 1 paused · on home-hub",
         "Every day at 03:00 · Europe/Vilnius · herder · Next",
@@ -4792,15 +4950,17 @@ fn an_owner_sees_the_hubs_jobs_opens_one_and_runs_pauses_and_opens_its_runs() {
         "Once, 16 Dec 2026, 10:00 · Europe/Vilnius",
         "Running",
         "New job…",
+        "Machines",
+        "Turn off",
     ] {
         assert!(has(&texts, wanted), "{wanted} in {texts:?}");
     }
-    activate_hub_row(&window, "Nightly fixes");
+    activate_jobs_row(&window, "Nightly fixes");
     until("the job's runs", || {
         settle(Duration::from_millis(10));
-        has(&window.hub_texts(), "cargo test failed")
+        has(&window.integrations_texts(), "cargo test failed")
     });
-    let texts = window.hub_texts();
+    let texts = window.integrations_texts();
     for wanted in [
         "Done · on work-mbp · took 42 min",
         "Failed · on devbox · took 5 min · cargo test failed in herder-daemon",
@@ -4825,7 +4985,7 @@ fn an_owner_sees_the_hubs_jobs_opens_one_and_runs_pauses_and_opens_its_runs() {
     }));
     assert!(sent.contains(&CommandBody::RunSchedule { schedule_id: id }));
     // The running run opens its session on devbox.
-    activate_hub_row(&window, "17 Dec 2026, 03:00");
+    activate_jobs_row(&window, "17 Dec 2026, 03:00");
     settle(Duration::from_millis(50));
     assert!(window.shows_session());
 }
@@ -4836,17 +4996,17 @@ fn a_member_sees_the_jobs_without_changing_them() {
     window.open_jobs_for_test(&HostId::new("office-hub"));
     until("the jobs", || {
         settle(Duration::from_millis(10));
-        has(&window.hub_texts(), "Nightly fixes")
+        has(&window.integrations_texts(), "Nightly fixes")
     });
-    let texts = window.hub_texts();
+    let texts = window.integrations_texts();
     assert!(has(&texts, "Only the hub's owners create and change jobs"));
     assert!(!has(&texts, "New job…"), "{texts:?}");
-    activate_hub_row(&window, "Nightly fixes");
+    activate_jobs_row(&window, "Nightly fixes");
     until("the job's runs", || {
         settle(Duration::from_millis(10));
-        has(&window.hub_texts(), "cargo test failed")
+        has(&window.integrations_texts(), "cargo test failed")
     });
-    let texts = window.hub_texts();
+    let texts = window.integrations_texts();
     for absent in ["Run now", "Pause", "Edit…", "Delete…"] {
         assert!(!texts.iter().any(|t| t == absent), "{absent} in {texts:?}");
     }

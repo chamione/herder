@@ -288,9 +288,27 @@ linux = { todo = "P26.46" }
 
 [[screen]]
 id = "jobs"
-name = "A hub's Jobs: each job's schedule, next run and last outcome, from the hub's page"
+name = "A hub's Scheduled jobs, from Integrations: its jobs with each one's schedule, next run and last outcome, its machines, and Turn off"
 apple = "JobsPage"
 linux = "linux/src/jobs.rs:JobsPage"
+
+[[screen]]
+id = "scheduled-jobs-setup"
+name = "Scheduled jobs while off: the hub's owners' machines to tick, and Turn on"
+apple = "ScheduledJobsSetup"
+linux = "linux/src/jobs.rs:setup"
+
+[[screen]]
+id = "jobs-machines"
+name = "Scheduled jobs' machines: each with its checkbox, whether it runs the hub's jobs"
+apple = "JobsMachinesSection"
+linux = "linux/src/jobs.rs:machines"
+
+[[screen]]
+id = "scheduled-jobs-hubs"
+name = "Scheduled jobs' hubs, from Integrations with several: how it stands on each"
+apple = "ScheduledJobsHubsPage"
+linux = "linux/src/integrations.rs:open_scheduled_jobs"
 
 [[screen]]
 id = "job-page"

@@ -12,8 +12,8 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use herder_client_core::{ConnectionState, FleetMachine, Machine, RouteKind, route_kind};
 use herder_protocol::{
-    CommandBody, CommandResult, HostId, PersonInfo, ProjectId, RemoteAccess, Role, SessionId,
-    SessionStatus, UpdateWhen, WireGuardSettings,
+    CommandBody, CommandResult, HostId, PersonInfo, RemoteAccess, Role, SessionStatus, UpdateWhen,
+    WireGuardSettings,
 };
 
 use crate::directory::Directory;
@@ -471,8 +471,6 @@ struct HubState {
     hub_page: Option<hub_page::HubPage>,
     /// The newest herder release, once asked.
     latest: Option<String>,
-    /// Opens a session in the window: a job's run, from its page.
-    open_session: Option<crate::jobs::OpenSession>,
 }
 
 impl HubPage {
@@ -557,14 +555,7 @@ impl HubPage {
         let shown = this.clone();
         this.nav.connect_map(move |_| shown.refresh());
         let closed = this.clone();
-        this.nav.connect_popped(move |_, popped| {
-            // Back from a hub's jobs is back on the hub's page, which stays open.
-            if popped
-                .tag()
-                .is_some_and(|tag| crate::jobs::TAGS.contains(&tag.as_str()))
-            {
-                return;
-            }
+        this.nav.connect_popped(move |_, _| {
             closed.state.borrow_mut().open = None;
             closed.state.borrow_mut().remote_page = None;
             closed.state.borrow_mut().hub_page = None;
@@ -882,9 +873,7 @@ impl HubPage {
             group.upcast()
         });
         let sender = self.state.borrow().sender.clone();
-        let (jobs, hub) = (self.clone(), host_id.clone());
-        let open_jobs: Rc<dyn Fn()> = Rc::new(move || jobs.open_jobs(&hub));
-        let page = hub_page::HubPage::new(host_id.clone(), sender, card, open_jobs);
+        let page = hub_page::HubPage::new(host_id.clone(), sender, card);
         self.pop_to_root();
         let settings = crate::design::icon_button("emblem-system-symbolic", "Machine settings");
         let (opener, hub) = (self.clone(), host_id.clone());
@@ -914,53 +903,6 @@ impl HubPage {
         self.state.borrow_mut().hub_page = Some(page);
         self.state.borrow_mut().drawn = None;
         self.refresh();
-    }
-
-    /// What opens a session in the window, for a job's runs.
-    pub fn set_open_session(&self, open: crate::jobs::OpenSession) {
-        self.state.borrow_mut().open_session = Some(open);
-    }
-
-    /// Opens the Jobs list of `hub`, over its page.
-    pub fn open_jobs(&self, hub: &HostId) {
-        let (machines, sender, open_session) = {
-            let state = self.state.borrow();
-            (
-                state.all.clone(),
-                state.sender.clone(),
-                state.open_session.clone(),
-            )
-        };
-        let (Some(machine), Some(sender)) = (machines.iter().find(|m| &m.host_id == hub), sender)
-        else {
-            return;
-        };
-        let mut projects: Vec<(ProjectId, String)> = Vec::new();
-        for project in machines.iter().flat_map(|m| &m.projects) {
-            if !projects.iter().any(|(id, _)| id == &project.project_id) {
-                projects.push((project.project_id.clone(), project.name.clone()));
-            }
-        }
-        projects.sort_by_key(|(_, name)| name.to_lowercase());
-        let mut hosts: Vec<(HostId, String)> = machines
-            .iter()
-            .map(|m| (m.host_id.clone(), m.name.clone()))
-            .collect();
-        for host in &machine.hosts {
-            if !hosts.iter().any(|(id, _)| id == &host.host_id) {
-                hosts.push((host.host_id.clone(), host.host_name.clone()));
-            }
-        }
-        crate::jobs::JobsPage::open(crate::jobs::Context {
-            hub: hub.clone(),
-            hub_name: machine.name.clone(),
-            sender,
-            owned: machine.role == Some(Role::Owner),
-            projects,
-            hosts,
-            nav: self.nav.clone(),
-            open_session: open_session.unwrap_or_else(|| Rc::new(|_: &HostId, _: &SessionId| {})),
-        });
     }
 
     /// Each hub's reach, or the fleet's with no hub.

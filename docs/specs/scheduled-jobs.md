@@ -283,6 +283,15 @@ P36.2, P36.9 and P36.10).
   runs offered and not taken; runs already taken carry on. Unticking a machine takes back
   its open offers only.
 
+## Decided in P36.12
+
+- Integrations' Scheduled jobs row lists the hubs this device owns or is a member of, so
+  members find it too; Set up shows only to a hub's owner. With one hub it opens that hub's
+  page, with several a list of them with how it stands on each.
+- Turning it on: the hub picked, its page shows the hub's owners' machines, every one
+  unticked, and Turn on, which sends the ticked ones. While on, ticking or unticking a
+  machine on the page goes to the hub at once; Turn off keeps the ticked machines.
+
 ## Contract changes
 
 | Contract | Change |

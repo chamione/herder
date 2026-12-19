@@ -518,7 +518,7 @@ impl MainWindow {
         this.session_view
             .set_opener(Rc::new(move |key| opener.open(&key)));
         let opener = this.clone();
-        this.hub
+        this.integrations
             .set_open_session(Rc::new(move |host_id, session_id| {
                 opener.open_run(host_id, session_id);
             }));
@@ -2113,9 +2113,9 @@ impl MainWindow {
         self.split.content().as_ref() == Some(self.session_view.page())
     }
 
-    /// Opens the Jobs list of `hub` on Hub, as its page's Jobs row does.
+    /// Opens the Scheduled jobs of `hub` on Integrations, as its row does.
     pub fn open_jobs_for_test(&self, hub: &HostId) {
-        self.hub.open_jobs(hub);
+        self.integrations.open_jobs(hub);
     }
 
     /// Every label's text on Hub, or the machine's page it shows, in order.

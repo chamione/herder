@@ -175,7 +175,7 @@ sidebar row in herder-gtk. Bots keeps its Add bot; its settings are here. No sea
 category chips while the catalog is this short.
 
 One list, with one row per integration whatever number of bots or hubs it has (P35.1): Slack,
-Telegram and Web artifacts, then GitHub, Linear, Jira, Sentry, Discord, Playwright, Figma,
+Telegram, Web artifacts and Scheduled jobs (P36.12), then GitHub, Linear, Jira, Sentry, Discord, Playwright, Figma,
 Postgres and PagerDuty on one *Coming soon* line. The header is just "Integrations". Each row
 has the tile, the name and one line on every instance (`IntegrationStatus`), with a dot only
 where there is a state to show:
@@ -184,6 +184,7 @@ where there is a state to show:
 |---|---|
 | Slack, Telegram | "Not set up", "1 workspace · Connected", "2 bots · 1 needs attention" (a bot whose state has a fix: waiting for the hub, token rejected, unsupported) |
 | Web artifacts | "On · herder.example.com" (on for one hub), "On for 2 hubs", "Not set up", "Can't reach" (no owned hub connected), "Needs a hub" (no hub of yours) |
+| Scheduled jobs | "On · 2 machines" (on for one hub; "On · no machine ticked" in warning), "On for 2 hubs", "Off", "Can't reach", "Needs a hub" (no hub you own or are a member of) |
 
 With none yet the row has **Set up**, else a chevron:
 
@@ -203,6 +204,13 @@ With none yet the row has **Set up**, else a chevron:
   Unpublish. It is the only place they are set up in the apps; herder-gtk has the same
   (`linux/src/web_artifacts.rs`). The TUI has no Integrations and keeps them in its hub
   settings. A hub whose herder is too old to serve them is not listed.
+- **Scheduled jobs** (`docs/specs/scheduled-jobs.md`) opens the one hub's Scheduled jobs
+  (`JobsPage`), or, with several hubs this device owns or is a member of, a page with one row
+  per hub and how it stands (`ScheduledJobsHubsPage`). While it is off, an owner ticks the
+  hub's owners' machines that run its jobs, every one unticked at first, and turns it on
+  (`ScheduledJobsSetup`); a member is told it is off. While it is on, the page has the Jobs
+  list and New job, the machines with their checkboxes (`JobsMachinesSection`), and Turn off.
+  Set up on the row shows only to a hub's owner. herder-gtk has the same (`linux/src/jobs.rs`).
 
 A hub is listed once seen to be one (`Fleet.knownHubs`): a hub with no hosts says it is one only
 through a live connection, so its row stays, as Can't reach, while the connection retries.
