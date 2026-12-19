@@ -99,7 +99,8 @@ final class HubJobs {
         guard case .loaded(let now) = integration else { return }
         var hosts = now.machines.filter(\.allowed).map(\.hostId).filter { $0 != host }
         if allowed { hosts.append(host) }
-        try await setIntegration(enabled: now.enabled, hosts: hosts)
+        // The jobs stay as they are: only who runs them changed.
+        integration = .loaded(try await integrationAnswer(.setScheduledJobs(enabled: now.enabled, hosts: hosts)))
     }
 
     private func integrationAnswer(_ command: CommandBody) async throws -> ScheduledJobs {
