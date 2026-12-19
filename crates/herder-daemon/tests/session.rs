@@ -4082,7 +4082,6 @@ async fn a_limit_on_one_account_rotates_the_turn_to_another_of_its_provider() {
             "-: assistant turn-1 Splitting the lexer out.",
             "-: turn_failed turn-1 LimitReached",
             "-: account_switched claude-b",
-            "alice: user turn-2 Refactor the parser.",
             "-: turn_started turn-2",
             "-: assistant turn-2 Refactored the parser.",
             "-: turn_completed turn-2",
@@ -4155,7 +4154,6 @@ async fn an_unreachable_endpoint_account_fails_over_to_a_login_account() {
             "-: turn_started turn-1",
             "-: turn_failed turn-1 Unreachable",
             "-: account_switched claude-login",
-            "alice: user turn-2 Refactor the parser.",
             "-: turn_started turn-2",
             "-: assistant turn-2 Refactored the parser.",
             "-: turn_completed turn-2",
@@ -4236,7 +4234,6 @@ async fn an_endpoint_key_the_hub_cannot_be_reached_for_fails_over_to_a_login_acc
             "-: turn_started turn-1",
             "-: turn_failed turn-1 Unreachable",
             "-: account_switched claude-login",
-            "alice: user turn-2 Refactor the parser.",
             "-: turn_started turn-2",
             "-: assistant turn-2 Refactored the parser.",
             "-: turn_completed turn-2",
@@ -4470,7 +4467,6 @@ async fn an_unreachable_codex_endpoint_account_fails_over_to_a_codex_login_accou
             "-: turn_started turn-1",
             "-: turn_failed turn-1 Unreachable",
             "-: account_switched codex-login",
-            "alice: user turn-2 Refactor the parser.",
             "-: turn_started turn-2",
             "-: assistant turn-2 Refactored the parser.",
             "-: turn_completed turn-2",
@@ -4932,7 +4928,6 @@ async fn a_signed_out_account_holds_prompts_until_it_is_logged_in_again() {
             "-: turn_failed turn-1 Auth",
             "-: status NeedsLogin",
             "-: status Running",
-            "alice: user turn-2 Refactor the parser.",
             "-: turn_started turn-2",
             "-: assistant turn-2 Refactored the parser.",
             "-: turn_completed turn-2",
@@ -4991,7 +4986,6 @@ async fn a_held_session_never_moves_account_by_itself_but_runs_on_the_one_it_is_
             "-: status NeedsLogin",
             "alice: account_switched claude-b",
             "-: status Running",
-            "alice: user turn-2 Refactor the parser.",
             "-: turn_started turn-2",
             "-: assistant turn-2 Refactored the parser.",
             "-: turn_completed turn-2",
@@ -5031,7 +5025,6 @@ async fn a_retry_that_hits_a_limit_too_is_not_retried_again() {
         [
             "-: turn_failed turn-1 LimitReached",
             "-: account_switched claude-b",
-            "alice: user turn-2 Refactor the parser.",
             "-: turn_started turn-2",
             "-: turn_failed turn-2 LimitReached",
             "-: status NeedsYou",
@@ -5119,7 +5112,7 @@ async fn failover_keeps_the_sessions_provider_and_model() {
         [
             "-: turn_failed turn-1 LimitReached",
             "-: account_switched claude-b",
-            "alice: user turn-2 Refactor the parser.",
+            "-: turn_started turn-2",
         ]
     );
     assert!(
@@ -5175,7 +5168,6 @@ async fn a_failover_target_that_rejects_the_model_leaves_the_session_needing_you
         [
             "-: turn_failed turn-1 LimitReached",
             "-: account_switched claude-b",
-            "alice: user turn-2 Refactor the parser.",
             "-: turn_started turn-2",
             "-: turn_failed turn-2 Fatal",
             "-: status NeedsYou",
@@ -5217,7 +5209,6 @@ async fn an_opencode_account_at_its_limit_fails_over_to_another_by_replay() {
             "-: turn_started turn-1",
             "-: turn_failed turn-1 LimitReached",
             "-: account_switched opencode-b",
-            "alice: user turn-2 reply with the word ok",
             "-: turn_started turn-2",
             "-: assistant turn-2 ok",
             "-: turn_completed turn-2",
@@ -6409,6 +6400,8 @@ async fn limit_reset_retries_at_the_deadline_and_releases_capacity() {
             .count(),
         2
     );
+    // The retry runs the prompt again without showing it again.
+    assert_eq!(user_messages(&journal), 1);
     assert!(
         Store::open(dir.path().join("herder.db"))
             .unwrap()
@@ -6444,6 +6437,8 @@ async fn limit_reset_wait_survives_a_restart_without_usage_in_memory() {
         .await;
     daemon.until_status(SessionStatus::Idle).await;
     assert_eq!(daemon.starts.lock().unwrap().len(), 1);
+    // Retried by a new daemon, the prompt still shows once.
+    assert_eq!(user_messages(&daemon.journal(&session).await), 1);
     daemon.stop().await;
     let daemon = Daemon::open(dir.path(), "failover_retry.jsonl", Default::default()).await;
     daemon.manager.resume().await.unwrap();
@@ -6934,4 +6929,15 @@ async fn a_turn_the_cli_starts_fails_on_a_spent_limit_without_a_retry() {
         ]
     );
     daemon.stop().await;
+}
+
+/// The user messages in `journal`.
+fn user_messages(journal: &[Event]) -> usize {
+    journal
+        .iter()
+        .filter(|event| {
+            matches!(&event.body, EventBody::ItemAdded { item }
+                if matches!(item.body, ItemBody::UserMessage { .. }))
+        })
+        .count()
 }

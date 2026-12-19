@@ -550,6 +550,10 @@ impl Actor {
                     self.retry_deadline = None;
                     if let Some(prompt) = self.queue.front_mut() {
                         prompt.retry_at = None;
+                        // Its turn started before, so the transcript shows it already.
+                        if prompt.retry {
+                            self.started.insert(prompt.prompt_id.clone());
+                        }
                         // A reset is a fresh opportunity, including reactive failover.
                         prompt.retry = false;
                     }
@@ -2038,7 +2042,9 @@ impl Actor {
                     .and_then(herder_telemetry::sentry_trace)
                     .unwrap_or_default(),
             );
-            self.started.insert(prompt.prompt_id.clone());
+            // A prompt whose turn started before, retried after a failover or put back to wait
+            // for a login, is in the transcript already: its retry does not show it again.
+            let shown = !self.started.insert(prompt.prompt_id.clone()) || prompt.retry;
             let original = prompt.clone();
             // The stored queue keeps the prompt until its transcript item takes it off, in one
             // transaction: a restart while the CLI starts runs it then, and never twice.
@@ -2058,7 +2064,7 @@ impl Actor {
                 super::tasks::rank(self.session.permission_mode)
                     > super::tasks::rank(message.permission_ceiling)
             }) {
-                if let Err(err) = self.user_message(&turn_id, &original).await {
+                if !shown && let Err(err) = self.user_message(&turn_id, &original).await {
                     warn!("cannot journal rejected agent message: {err:#}");
                     self.queue.push_front(original);
                     self.set_status(SessionStatus::Error).await;
@@ -2095,7 +2101,7 @@ impl Actor {
                     // has yet to come from the hub: the prompt fails over as for an endpoint
                     // that cannot be reached.
                     Err(error) if error.class == ErrorClass::Unreachable => {
-                        if let Err(err) = self.user_message(&turn_id, &original).await {
+                        if !shown && let Err(err) = self.user_message(&turn_id, &original).await {
                             warn!("cannot journal prompt: {err:#}");
                             self.queue.push_front(original);
                             self.set_status(SessionStatus::Error).await;
@@ -2135,7 +2141,7 @@ impl Actor {
             }
             let images = self.images(&attachments).await;
             let prompt_text = self.with_files(&text, &attachments);
-            if let Err(err) = self.user_message(&turn_id, &original).await {
+            if !shown && let Err(err) = self.user_message(&turn_id, &original).await {
                 warn!("cannot journal prompt: {err:#}");
                 self.queue.push_front(original);
                 self.set_status(SessionStatus::Error).await;
