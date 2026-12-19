@@ -4761,6 +4761,16 @@ pub(crate) fn jobs_window_with(enabled: bool) -> (MainWindow, Sent) {
             }
             _ => crate::jobs::fixtures::answer(&command),
         };
+        // The rest of Integrations: no bots, and hubs too old for web artifacts, not listed.
+        let rest = match &command {
+            CommandBody::ListBots => Some(Ok(CommandResult::Bots { bots: Vec::new() })),
+            CommandBody::GetBotStatus => Some(Ok(CommandResult::BotStatus { bots: Vec::new() })),
+            CommandBody::GetWebArtifacts => Some(Err(crate::app::NEWER_HERDER.to_owned())),
+            _ => None,
+        };
+        if let Some(rest) = rest {
+            return Box::pin(async move { rest });
+        }
         if answer.is_some() {
             log.borrow_mut().push((host_id, command));
         }
@@ -4802,6 +4812,20 @@ pub(crate) fn press(window: &MainWindow, label: &str) {
         .emit_clicked();
 }
 
+/// Presses Set up on Integrations' Scheduled jobs row.
+pub(crate) fn press_set_up(window: &MainWindow) {
+    let row = window
+        .integrations_row("Scheduled jobs")
+        .expect("Scheduled jobs' row");
+    let mut buttons: Vec<gtk::Button> = Vec::new();
+    crate::window::find_all_for_test(row.upcast_ref(), &mut buttons);
+    buttons
+        .iter()
+        .find(|button| button.label().as_deref() == Some("Set up"))
+        .expect("Set up on Scheduled jobs' row")
+        .emit_clicked();
+}
+
 /// The checkboxes of Integrations' open page, by the machine each row names.
 fn ticks(window: &MainWindow) -> Vec<(String, gtk::CheckButton)> {
     window
@@ -4828,7 +4852,7 @@ fn scheduled_jobs_is_a_row_of_integrations_turned_on_with_the_machines_ticked() 
         settle(Duration::from_millis(10));
         has(&window.integrations_texts(), "Off")
     });
-    press(&window, "Set up");
+    press_set_up(&window);
     until("the hubs", || {
         settle(Duration::from_millis(10));
         window.integrations_row("office-hub").is_some()

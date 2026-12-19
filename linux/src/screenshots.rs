@@ -2899,7 +2899,7 @@ fn jobs_screenshots() {
                 &window.root(),
                 &dir.join(format!("integrations-{name}.png")),
             );
-            crate::view_tests::press(&window, "Set up");
+            crate::view_tests::press_set_up(&window);
             settle(Duration::from_millis(800));
             capture(&window.root(), &dir.join(format!("jobs-hubs-{name}.png")));
             window.open_jobs_for_test(&hub);
