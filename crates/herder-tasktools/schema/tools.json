@@ -59,6 +59,10 @@
               }
             ]
           },
+          "project_id": {
+            "description": "A personal agent's helper only, which it must name: the project the helper works on,\non a new worktree and branch of this machine's clone of it, as `overview` lists them.\nAny other session's child works in its primary's repository, and passes none.",
+            "type": "string"
+          },
           "prompt": {
             "description": "Complete instructions for the child: the goal, the files and context it needs, constraints, and what to report back when done. The child sees nothing else of your conversation.",
             "type": "string"
@@ -3097,6 +3101,517 @@
         },
         "required": [
           "memory"
+        ]
+      }
+    },
+    {
+      "name": "ledger",
+      "description": "Your ledger, kept on the hub: one entry per piece of your person's work, with its goal, session, status, decisions, PRs and open questions. It is your working state, and you watch every session an active or blocked entry names: you get a note when its turn ends, when it asks something, and when your person writes to it. `list` it before you act on work, `put` an entry the moment something changes (a session started, a decision, a PR, a question answered, done), and `delete` old ones to make room: it holds 500. `put` with `entry_id` replaces every field, so pass the entry whole. Returns the whole ledger.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "description": "What to do.",
+            "oneOf": [
+              {
+                "description": "Every entry, most recently changed first.",
+                "type": "string",
+                "const": "list"
+              },
+              {
+                "description": "Add an entry, or with `entry_id` replace every field of one: pass `entry`.",
+                "type": "string",
+                "const": "put"
+              },
+              {
+                "description": "Drop the entry `entry_id`.",
+                "type": "string",
+                "const": "delete"
+              }
+            ]
+          },
+          "entry": {
+            "description": "The whole entry `put` keeps: its one-line goal, its session (`session_id` and\n`host_id`, as `overview` lists them), status (`active`, `blocked`, `done`, `dropped`),\nand its decisions, PR URLs and open questions as lists of short lines.",
+            "type": "object",
+            "properties": {
+              "decisions": {
+                "description": "Decisions made along the way, oldest first.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "goal": {
+                "description": "What the work is for, on one line.",
+                "type": "string"
+              },
+              "open_questions": {
+                "description": "Questions still open, for the agent or its person.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "prs": {
+                "description": "The pull requests it opened, by URL.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "session": {
+                "description": "The session doing it; absent before one starts.",
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "host_id": {
+                    "description": "The machine it runs on.",
+                    "type": "string"
+                  },
+                  "session_id": {
+                    "description": "The session.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "session_id",
+                  "host_id"
+                ]
+              },
+              "status": {
+                "description": "Where it stands.",
+                "oneOf": [
+                  {
+                    "description": "Being worked on.",
+                    "type": "string",
+                    "const": "active"
+                  },
+                  {
+                    "description": "Waiting: on its person's decision, a machine, or other work.",
+                    "type": "string",
+                    "const": "blocked"
+                  },
+                  {
+                    "description": "Finished: merged, deployed, or answered.",
+                    "type": "string",
+                    "const": "done"
+                  },
+                  {
+                    "description": "Given up, or no longer wanted.",
+                    "type": "string",
+                    "const": "dropped"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "goal",
+              "status"
+            ]
+          },
+          "entry_id": {
+            "description": "The entry `put` replaces or `delete` drops, from `list`.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "entries": {
+            "description": "Every entry, most recently changed first.",
+            "type": "array",
+            "items": {
+              "description": "One piece of work in a person's ledger.",
+              "type": "object",
+              "properties": {
+                "created_at": {
+                  "description": "When it was written first.",
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "decisions": {
+                  "description": "Decisions made along the way, oldest first.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "entry_id": {
+                  "description": "The entry.",
+                  "type": "string"
+                },
+                "goal": {
+                  "description": "What the work is for, on one line.",
+                  "type": "string"
+                },
+                "open_questions": {
+                  "description": "Questions still open, for the agent or its person.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "prs": {
+                  "description": "The pull requests it opened, by URL.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "session": {
+                  "description": "The session doing it; absent before one starts.",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "host_id": {
+                      "description": "The machine it runs on.",
+                      "type": "string"
+                    },
+                    "session_id": {
+                      "description": "The session.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "session_id",
+                    "host_id"
+                  ]
+                },
+                "status": {
+                  "description": "Where it stands.",
+                  "oneOf": [
+                    {
+                      "description": "Being worked on.",
+                      "type": "string",
+                      "const": "active"
+                    },
+                    {
+                      "description": "Waiting: on its person's decision, a machine, or other work.",
+                      "type": "string",
+                      "const": "blocked"
+                    },
+                    {
+                      "description": "Finished: merged, deployed, or answered.",
+                      "type": "string",
+                      "const": "done"
+                    },
+                    {
+                      "description": "Given up, or no longer wanted.",
+                      "type": "string",
+                      "const": "dropped"
+                    }
+                  ]
+                },
+                "updated_at": {
+                  "description": "When it was last changed.",
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "entry_id",
+                "goal",
+                "status",
+                "created_at",
+                "updated_at"
+              ]
+            }
+          },
+          "entry_id": {
+            "description": "The entry `put` kept.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entries"
+        ]
+      }
+    },
+    {
+      "name": "memory",
+      "description": "What you know about your person, kept on the hub: their preferences and how they like things done, at most 100 facts of one line each. `remember` a fact the moment you learn it, and say so in one line (\"noted: …\") so they can catch a wrong one; with `fact_id` it replaces that fact. When they say \"remember …\" or \"forget …\", do it. Never keep secrets, nor decisions about a product: those go in the repository, through the session doing the work. Returns everything you know.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "description": "What to do.",
+            "oneOf": [
+              {
+                "description": "Everything you know about your person.",
+                "type": "string",
+                "const": "list"
+              },
+              {
+                "description": "Keep a fact, `text`; with `fact_id`, replace that one.",
+                "type": "string",
+                "const": "remember"
+              },
+              {
+                "description": "Drop the fact `fact_id`.",
+                "type": "string",
+                "const": "forget"
+              }
+            ]
+          },
+          "fact_id": {
+            "description": "The fact `remember` replaces or `forget` drops, from `list`.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The fact `remember` keeps: one line of at most 300 characters, e.g. \"Prefers one PR\nper issue, squash-merged\".",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "fact_id": {
+            "description": "The fact `remember` kept.",
+            "type": "string"
+          },
+          "facts": {
+            "description": "Every fact, oldest first.",
+            "type": "array",
+            "items": {
+              "description": "One fact a person's agent remembers about them.",
+              "type": "object",
+              "properties": {
+                "id": {
+                  "description": "The fact, within its person's memory.",
+                  "type": "string"
+                },
+                "learned_at": {
+                  "description": "When it was learned, or last changed.",
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "text": {
+                  "description": "The fact: one line, at most [`MAX_PERSONAL_FACT_CHARS`].",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "text",
+                "learned_at"
+              ]
+            }
+          }
+        },
+        "required": [
+          "facts"
+        ]
+      }
+    },
+    {
+      "name": "search_history",
+      "description": "Search your past conversation with your person in herder's journal, newest first: what your context no longer holds, such as what was said before it was compacted. Every word of `query` must occur. Covers your sessions on this machine.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "description": "Most matches to return, newest first. Defaults to 20.",
+            "type": "integer",
+            "format": "uint32",
+            "maximum": 100,
+            "minimum": 1
+          },
+          "query": {
+            "description": "Words to look for, matched without regard to case; every word must occur.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "query"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "matches": {
+            "description": "The messages that match, newest first.",
+            "type": "array",
+            "items": {
+              "description": "A message of your past conversation.",
+              "type": "object",
+              "properties": {
+                "at": {
+                  "description": "When it was said.",
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "session_id": {
+                  "description": "Your session it is in.",
+                  "type": "string"
+                },
+                "text": {
+                  "description": "The message, cut to about 1,000 characters.",
+                  "type": "string"
+                },
+                "who": {
+                  "description": "`person` for your person's, `you` for yours, `note` for a session's or herder's.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "at",
+                "who",
+                "text"
+              ]
+            }
+          }
+        },
+        "required": [
+          "matches"
+        ]
+      }
+    },
+    {
+      "name": "start_session",
+      "description": "Start big work in a visible session of its own, owned by your person, which you watch: a top-level session that can run children of its own. Big means it touches more than one crate or app, needs design choices, likely needs more than one PR, or takes more than about 30 minutes; or your person asked for its own session. It runs on this machine when it has the project, else on the best machine the hub finds. Adds its ledger entry, active, and returns it. Small work goes to a helper with `spawn` and `project_id` instead.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "goal": {
+            "description": "One line on the work, its ledger entry's goal, e.g. \"Add dark mode to the settings screen\".",
+            "type": "string"
+          },
+          "model": {
+            "description": "Model, in the provider's own naming. Defaults to the provider's default.",
+            "type": "string"
+          },
+          "permission_mode": {
+            "description": "What it may do without asking. Defaults to the project's default.",
+            "oneOf": [
+              {
+                "description": "Reads only; every write or command is refused.",
+                "type": "string",
+                "const": "read_only"
+              },
+              {
+                "description": "Asks before every write or command.",
+                "type": "string",
+                "const": "ask"
+              },
+              {
+                "description": "Edits files freely; asks before commands.",
+                "type": "string",
+                "const": "auto_edit"
+              },
+              {
+                "description": "Does anything without asking.",
+                "type": "string",
+                "const": "full_access"
+              }
+            ]
+          },
+          "project_id": {
+            "description": "The project it works on, as `overview` lists it.",
+            "type": "string"
+          },
+          "prompt": {
+            "description": "Complete instructions: the goal, what you and your person decided, constraints, and\nwhat to report when done. It sees nothing of your conversation.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Vendor CLI it runs on, e.g. \"claude\". Defaults to the project's default account's.",
+            "type": "string",
+            "examples": [
+              "claude",
+              "codex",
+              "cursor",
+              "grok",
+              "opencode",
+              "gemini"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "project_id",
+          "goal",
+          "prompt"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "entry_id": {
+            "description": "Its ledger entry, which makes you watch it.",
+            "type": "string"
+          },
+          "host_id": {
+            "description": "The machine it runs on.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The session; message it with `send_session`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "host_id",
+          "entry_id"
+        ]
+      }
+    },
+    {
+      "name": "promote",
+      "description": "Promote one of your helpers to a visible top-level session of your person's, when its work grew big or your person asks to see it: it leaves your children and you watch it through its ledger entry, added here. Answer its waiting question or approval first. Returns the session and its entry.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "child": {
+            "description": "Your helper, as `spawn` returned it.",
+            "type": "string"
+          },
+          "goal": {
+            "description": "One line on its work, its ledger entry's goal. Defaults to its task.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "child"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "entry_id": {
+            "description": "Its ledger entry, which makes you watch it.",
+            "type": "string"
+          },
+          "host_id": {
+            "description": "The machine it runs on.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The session; message it with `send_session`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "host_id",
+          "entry_id"
         ]
       }
     }

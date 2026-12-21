@@ -1,6 +1,6 @@
 use std::sync::Mutex as StdMutex;
 
-use herder_tasktools::{CallToolResult, tools_list};
+use herder_tasktools::{CallToolResult, Kind, tools_list};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::task::JoinHandle;
@@ -10,6 +10,8 @@ use herder_tasktools::{ErrorCode, StatusOutput, ToolError};
 
 /// The session [`Unimplemented`] takes for a chat bot's.
 const BOT: &str = "01J0BOT";
+/// A personal agent's session, as [`Unimplemented::brief`] tells it.
+const AGENT: &str = "01J0AGENT";
 
 /// Tools that know no children: `status` reports none and every other tool fails.
 struct Unimplemented;
@@ -30,9 +32,19 @@ impl ToolHandler for Unimplemented {
         Box::pin(std::future::ready(result))
     }
 
-    /// `BOT` is a chat bot's session; no other is.
-    fn bot_brief(&self, caller: SessionId) -> BriefFuture {
-        let brief = (caller.as_str() == BOT).then(|| "You are the bot trash-can.".to_owned());
+    /// `BOT` is a chat bot's session and `AGENT` a personal agent; no other is either.
+    fn brief(&self, caller: SessionId) -> BriefFuture {
+        let brief = match caller.as_str() {
+            BOT => Some(Brief {
+                kind: Kind::Bot,
+                text: "You are the bot trash-can.".to_owned(),
+            }),
+            AGENT => Some(Brief {
+                kind: Kind::PersonalAgent,
+                text: "You are Collie.".to_owned(),
+            }),
+            _ => None,
+        };
         Box::pin(std::future::ready(brief))
     }
 
@@ -186,7 +198,7 @@ async fn a_session_lists_and_calls_the_tools_through_the_shim() {
     let list = client.request("tools/list", json!({})).await;
     assert_eq!(
         list["result"],
-        serde_json::to_value(tools_list(false)).unwrap(),
+        serde_json::to_value(tools_list(Kind::Plain)).unwrap(),
         "tools/list serves herder-tasktools as is"
     );
     let status = client.call("status", json!({})).await;
@@ -214,7 +226,11 @@ async fn a_session_lists_and_calls_the_tools_through_the_shim() {
 #[tokio::test]
 async fn only_a_bots_session_is_told_of_its_bot_and_gets_its_tools() {
     let daemon = daemon(Arc::new(Unimplemented));
-    for session in [BOT, "01J0SESSION"] {
+    for (session, kind) in [
+        (BOT, Kind::Bot),
+        (AGENT, Kind::PersonalAgent),
+        ("01J0SESSION", Kind::Plain),
+    ] {
         daemon.mcp.grant(&SessionId::new(session)).unwrap();
         let mut client = connect(&daemon, session);
         let bot = session == BOT;
@@ -229,10 +245,15 @@ async fn only_a_bots_session_is_told_of_its_bot_and_gets_its_tools() {
             bot,
             "{instructions}"
         );
+        assert_eq!(
+            instructions.ends_with("\n\nYou are Collie."),
+            kind == Kind::PersonalAgent,
+            "{instructions}"
+        );
         let list = client.request("tools/list", json!({})).await;
         assert_eq!(
             list["result"],
-            serde_json::to_value(tools_list(bot)).unwrap()
+            serde_json::to_value(tools_list(kind)).unwrap()
         );
         let remember = client
             .request(
@@ -244,6 +265,17 @@ async fn only_a_bots_session_is_told_of_its_bot_and_gets_its_tools() {
             assert!(remember["error"].is_null(), "{remember}");
         } else {
             assert_eq!(remember["error"]["code"], -32602, "{remember}");
+        }
+        let ledger = client
+            .request(
+                "tools/call",
+                json!({ "name": "ledger", "arguments": { "action": "list" } }),
+            )
+            .await;
+        if kind == Kind::PersonalAgent {
+            assert!(ledger["error"].is_null(), "{ledger}");
+        } else {
+            assert_eq!(ledger["error"]["code"], -32602, "{ledger}");
         }
         client.close().await.unwrap();
     }

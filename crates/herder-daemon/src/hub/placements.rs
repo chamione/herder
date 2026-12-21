@@ -112,7 +112,7 @@ impl Placements {
             request.passed.retain(|_, until| *until > now);
             let passed: HashSet<HostId> = request.passed.keys().cloned().collect();
             let work = Work {
-                project_id: &request.spec.project_id,
+                project_id: Some(&request.spec.project_id),
                 provider: Some(&request.spec.provider),
                 needs: &request.spec.needs,
                 person: Some(&request.placement.person_id),

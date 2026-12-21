@@ -522,6 +522,9 @@ async fn backup(ws: &mut Ws, shared: &Shared, host: &HostId, cap: Option<u64>) -
                             shared
                                 .pusher
                                 .stored(host, &session_id, &batch.events[fresh..]);
+                            shared
+                                .agents
+                                .stored(host, &session_id, &batch.events[fresh..]);
                         }
                         dirty = true;
                         HubMessage::Ack(Cursor {
@@ -807,7 +810,9 @@ async fn receive(
                 continue;
             }
             Ok(HostMessage::PlacedSessionStarted(result)) => {
-                shared.placements.started(host, result);
+                if !shared.agents.started(host, &result) {
+                    shared.placements.started(host, result);
+                }
                 continue;
             }
             Ok(HostMessage::ScheduleCommand(command)) => HubMessage::ScheduleCommandResult(

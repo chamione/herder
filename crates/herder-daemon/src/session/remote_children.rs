@@ -826,6 +826,7 @@ impl SessionManager {
                 parent_host: spawn.parent_host.clone(),
                 checkpoint: spawn.checkpoint.clone(),
             }),
+            personal_agent: None,
         };
         let (_, branch) = self
             .create_session(Some(by), request)

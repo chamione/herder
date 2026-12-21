@@ -46,9 +46,10 @@ use herder_protocol::{
 use herder_store::Session;
 use herder_tasktools::{
     AnswerInput, AnswerOutput, CallToolResult, ChildStatus, CommandInput, ErrorCode, EscalateInput,
-    EscalateOutput, OverviewInput, OverviewOutput, Request, RequestRef, SecretEntry, SecretsInput,
-    SecretsOutput, SendInput, SendOutput, SendSessionInput, SendSessionOutput, SpawnInput,
-    SpawnOutput, StatusInput, StatusOutput, ToolCall, ToolError, WaitForInput, WaitForOutput,
+    EscalateOutput, Kind, OverviewInput, OverviewOutput, Request, RequestRef, SecretEntry,
+    SecretsInput, SecretsOutput, SendInput, SendOutput, SendSessionInput, SendSessionOutput,
+    SpawnInput, SpawnOutput, StatusInput, StatusOutput, ToolCall, ToolError, WaitForInput,
+    WaitForOutput,
 };
 use serde::Serialize;
 use tokio::sync::{oneshot, watch};
@@ -57,7 +58,8 @@ use tokio::time::Instant;
 use super::actor::{self, PrimaryAct};
 use super::remote_children::{self, RemoteSpawnRequest};
 use super::{CreateRequest, Inner, SessionManager};
-use crate::mcp::{BriefFuture, Control, SecretsFuture, ToolFuture, ToolHandler};
+use crate::hub::schedules::cap_permission;
+use crate::mcp::{Brief, BriefFuture, Control, SecretsFuture, ToolFuture, ToolHandler};
 use crate::resources::admission::RETRY_AFTER_SECS;
 
 /// What every primary session waits for: its children's reports, and which children are
@@ -274,16 +276,35 @@ impl ToolHandler for TaskTools {
                 ToolCall::Schedule(input) => success(manager.schedule(caller, input).await),
                 ToolCall::Remember(input) => success(manager.remember(caller, input).await),
                 ToolCall::Forget(input) => success(manager.forget(caller, input).await),
+                ToolCall::Ledger(input) => success(manager.ledger(caller, input).await),
+                ToolCall::Memory(input) => success(manager.memory(caller, input).await),
+                ToolCall::SearchHistory(input) => {
+                    success(manager.search_history(caller, input).await)
+                }
+                ToolCall::StartSession(input) => {
+                    success(manager.start_session(caller, input).await)
+                }
+                ToolCall::Promote(input) => success(manager.promote(caller, input).await),
             };
             result.unwrap_or_else(CallToolResult::from)
         })
     }
 
-    fn bot_brief(&self, caller: SessionId) -> BriefFuture {
+    fn brief(&self, caller: SessionId) -> BriefFuture {
         let inner = self.inner.upgrade();
         Box::pin(async move {
             let manager = SessionManager { inner: inner? };
-            manager.bot_brief(&caller).await
+            if let Some(text) = manager.bot_brief(&caller).await {
+                return Some(Brief {
+                    kind: Kind::Bot,
+                    text,
+                });
+            }
+            let text = manager.agent_brief(&caller).await?;
+            Some(Brief {
+                kind: Kind::PersonalAgent,
+                text,
+            })
         })
     }
 
@@ -538,16 +559,57 @@ impl SessionManager {
                  yourself or report back to your primary session",
             ));
         }
-        let permission_mode = input.permission_mode.unwrap_or(primary.permission_mode);
-        if rank(permission_mode) > rank(primary.permission_mode) {
+        // A personal agent's helper works on a project of its own; any other child in its
+        // primary's repository.
+        let project = match (&primary.personal_agent, input.project_id.clone()) {
+            (Some(_), Some(project_id)) => Some(
+                self.resolve_repo(None, Some(project_id))
+                    .map_err(tool_error)?,
+            ),
+            (Some(_), None) => {
+                return Err(ToolError::new(
+                    ErrorCode::InvalidArguments,
+                    "a helper works on a project: pass its `project_id`, as `overview` lists \
+                     them",
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(ToolError::new(
+                    ErrorCode::InvalidArguments,
+                    "only a personal agent names a child's `project_id`: your children work in \
+                     your repository",
+                ));
+            }
+            (None, None) => None,
+        };
+        let authority = self.authority(&primary);
+        let default_mode = match &project {
+            Some((_, project)) => cap_permission(
+                project
+                    .as_ref()
+                    .and_then(|project| project.default_permission_mode)
+                    .unwrap_or(PermissionMode::Ask),
+                authority,
+            ),
+            None => primary.permission_mode,
+        };
+        let permission_mode = input.permission_mode.unwrap_or(default_mode);
+        if rank(permission_mode) > rank(authority) {
             return Err(ToolError::new(
                 ErrorCode::NotAllowed,
                 format!(
                     "a child's permission mode may not exceed yours ({}); pass {} or lower, or \
                      omit it",
-                    mode_name(primary.permission_mode),
-                    mode_name(primary.permission_mode)
+                    mode_name(authority),
+                    mode_name(authority)
                 ),
+            ));
+        }
+        if project.is_some() && !self.meets(&input.needs) {
+            return Err(ToolError::new(
+                ErrorCode::NotAllowed,
+                "a helper runs on this machine, which lacks what it needs; start work that \
+                 needs another machine with `start_session`",
             ));
         }
         // A machine that has what the child needs takes it: this one, or one the hub picks.
@@ -604,7 +666,9 @@ impl SessionManager {
             (None, Some(_)) => String::new(),
         };
         let request = CreateRequest {
-            repo: primary.repo.clone(),
+            repo: project
+                .as_ref()
+                .map_or_else(|| primary.repo.clone(), |(repo, _)| repo.clone()),
             branch: None,
             account_id,
             model: Some(model).filter(|model| !model.is_empty()),
@@ -613,11 +677,13 @@ impl SessionManager {
             task: Some(input.task.clone()),
             // The task fails over, or stays put, as one.
             failover_pin: settings.failover_pin,
-            // A chat's child chats too, in a folder of its own.
-            chat: primary.chat,
+            // A chat's child chats too, in a folder of its own; a personal agent's helper
+            // works on its project.
+            chat: primary.chat && project.is_none(),
             // Its primary's origin tells which bot started the task.
             origin: None,
             remote: None,
+            personal_agent: None,
         };
         let (child, branch) = self
             .create_session(None, request)
@@ -683,11 +749,12 @@ impl SessionManager {
                 }
             })
             .flatten();
-        let (hops, inherited) = context.unwrap_or((0, source.permission_mode));
-        let permission_ceiling = if rank(inherited) < rank(source.permission_mode) {
+        let authority = self.authority(&source);
+        let (hops, inherited) = context.unwrap_or((0, authority));
+        let permission_ceiling = if rank(inherited) < rank(authority) {
             inherited
         } else {
-            source.permission_mode
+            authority
         };
         if hops >= 8 {
             return Err(super::error(
@@ -739,13 +806,28 @@ impl SessionManager {
             .await
             .map_err(tool_error)?;
         // A session this host does not have may be on another machine of its hub.
-        let here = self
+        let target = self
             .inner
             .journal
             .session(input.session_id.clone())
             .await
-            .map_err(|err| tool_internal(format!("{err:#}")))?
-            .is_some();
+            .map_err(|err| tool_internal(format!("{err:#}")))?;
+        // A personal agent orders the top of each tree: another session's child gets orders
+        // from its parent only.
+        if source.personal_agent.is_some()
+            && let Some(parent) = target.as_ref().and_then(|target| target.parent.as_ref())
+            && *parent != caller
+        {
+            return Err(ToolError::new(
+                ErrorCode::NotAllowed,
+                format!(
+                    "session {} is a child of session {parent}, which runs it: message the \
+                     parent instead",
+                    input.session_id
+                ),
+            ));
+        }
+        let here = target.is_some();
         if !here
             && let Some(sent) = self
                 .send_hub_session(
@@ -977,7 +1059,11 @@ impl SessionManager {
     }
 
     /// `child`, when it is one of `caller`'s children.
-    async fn child(&self, caller: &SessionId, child: &SessionId) -> Result<Session, ToolError> {
+    pub(super) async fn child(
+        &self,
+        caller: &SessionId,
+        child: &SessionId,
+    ) -> Result<Session, ToolError> {
         let session = self
             .inner
             .journal

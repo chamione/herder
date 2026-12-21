@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use herder_protocol::{SecretRef, SessionId};
-use herder_tasktools::{Tool, ToolCall, tools_list};
+use herder_tasktools::{Kind, Tool, ToolCall, tools_list};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tokio_util::codec::{FramedRead, LinesCodec};
 use tokio_util::sync::CancellationToken;
 
-use super::{FETCH_SECRETS, Hello, Mcp, TIMEOUT, Welcome, digest};
+use super::{Brief, FETCH_SECRETS, Hello, Mcp, TIMEOUT, Welcome, digest};
 
 /// Longest message accepted, in bytes.
 const MAX_MESSAGE: usize = 4 * 1024 * 1024;
@@ -32,7 +32,7 @@ const DEFAULT_VERSION: &str = "2025-06-18";
 /// adapter's PreToolUse hook would deny, proves its work with `publish` unasked, and knows
 /// `publish` delivers the file itself into a chat that drives the session, and reads how to
 /// style a page before writing it, since a client may load `publish`'s description only later. A chat bot's session
-/// is told what the bot knows after them ([`super::ToolHandler::bot_brief`]).
+/// is told what the bot knows after them, a personal agent its rules ([`super::ToolHandler::brief`]).
 const INSTRUCTIONS: &str = "herder runs this session. To delegate work that edits files, \
 builds, or opens pull requests, call `spawn`: one child per independent piece of work, each \
 with a complete prompt, then collect results with `wait_for`. Use `send_session` for \
@@ -89,7 +89,7 @@ pub(super) async fn connection(
         return refuse(&mut write, message).await;
     }
     send(&mut write, &Welcome::Ok).await?;
-    let bot = mcp.tools.bot_brief(hello.session_id.clone()).await;
+    let brief = mcp.tools.brief(hello.session_id.clone()).await;
 
     // Ends the calls still running when the shim goes.
     let done = shutdown.child_token();
@@ -108,7 +108,7 @@ pub(super) async fn connection(
         mcp,
         out,
         done: done.clone(),
-        bot,
+        brief,
     };
     loop {
         let line = tokio::select! {
@@ -140,8 +140,8 @@ struct Caller {
     mcp: Arc<Mcp>,
     out: mpsc::UnboundedSender<Value>,
     done: CancellationToken,
-    /// What the session is told of the chat bot that started it, if one did.
-    bot: Option<String>,
+    /// What the session is told beyond herder's own instructions, if anything.
+    brief: Option<Brief>,
 }
 
 #[derive(Deserialize)]
@@ -157,6 +157,10 @@ struct CallParams {
 }
 
 impl Caller {
+    fn kind(&self) -> Kind {
+        self.brief.as_ref().map_or(Kind::Plain, |brief| brief.kind)
+    }
+
     /// Handles one incoming message; a tool call runs on its own task and answers when done.
     fn message(&self, line: &str) {
         let message: Value = match serde_json::from_str(line) {
@@ -175,9 +179,12 @@ impl Caller {
         };
         let params = object.get("params").cloned().unwrap_or(Value::Null);
         match method {
-            "initialize" => self.reply(id, initialize(&params, self.bot.as_deref())),
+            "initialize" => {
+                let brief = self.brief.as_ref().map(|brief| brief.text.as_str());
+                self.reply(id, initialize(&params, brief))
+            }
             "ping" => self.reply(id, json!({})),
-            "tools/list" => match serde_json::to_value(tools_list(self.bot.is_some())) {
+            "tools/list" => match serde_json::to_value(tools_list(self.kind())) {
                 Ok(list) => self.reply(id, list),
                 Err(err) => self.error(id, INTERNAL_ERROR, err.to_string()),
             },
@@ -192,8 +199,7 @@ impl Caller {
             Ok(params) => params,
             Err(err) => return self.error(id, INVALID_PARAMS, err.to_string()),
         };
-        let tool = Tool::from_name(&params.name)
-            .filter(|tool| self.bot.is_some() || !Tool::BOT.contains(tool));
+        let tool = Tool::from_name(&params.name).filter(|tool| tool.for_kind(self.kind()));
         let Some(tool) = tool else {
             return self.error(id, INVALID_PARAMS, format!("unknown tool {}", params.name));
         };
@@ -269,8 +275,8 @@ fn error_message(id: Value, code: i64, message: String) -> Value {
 }
 
 /// The `initialize` result: the client's protocol version when this server speaks it, and
-/// [`INSTRUCTIONS`] followed by what a chat bot's session is told of the bot.
-fn initialize(params: &Value, bot: Option<&str>) -> Value {
+/// [`INSTRUCTIONS`] followed by the session's [`Brief`].
+fn initialize(params: &Value, brief: Option<&str>) -> Value {
     let asked = params.get("protocolVersion").and_then(Value::as_str);
     let version = VERSIONS
         .into_iter()
@@ -280,8 +286,8 @@ fn initialize(params: &Value, bot: Option<&str>) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": {} },
         "serverInfo": { "name": "herder", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": match bot {
-            Some(bot) => format!("{INSTRUCTIONS}\n\n{bot}"),
+        "instructions": match brief {
+            Some(brief) => format!("{INSTRUCTIONS}\n\n{brief}"),
             None => INSTRUCTIONS.to_owned(),
         },
     })

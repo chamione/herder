@@ -1169,6 +1169,32 @@ impl<B: Backend> Control for AgentControl<B> {
             }
         })
     }
+
+    fn personal_agent(
+        &self,
+        session_id: SessionId,
+        user_id: UserId,
+        command: herder_protocol::PersonalAgentCommandBody,
+    ) -> ControlFuture<CommandResult> {
+        let shared = self.shared();
+        Box::pin(async move {
+            let shared = shared?;
+            let (user_id, role) = shared.sender(user_id, &session_id).await?;
+            auth::authorize(role, &command.clone().into())?;
+            let Some(person) = shared.auth.person_of(&user_id) else {
+                return Err(ErrorInfo {
+                    code: ErrorCode::Forbidden,
+                    message: "your person has not signed in with a passkey on this machine, so \
+                              the hub does not know them"
+                        .to_owned(),
+                });
+            };
+            match shared.link.get() {
+                Some(link) => link.personal_agent(person, command).await,
+                None => Err(crate::hub::no_hub()),
+            }
+        })
+    }
 }
 
 impl<B: Backend> Server<B> {

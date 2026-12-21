@@ -134,6 +134,21 @@ impl HubStore {
         Ok(kept == 1)
     }
 
+    /// The people whose ledger has `session` in an active or blocked entry: whose agents
+    /// watch it.
+    pub fn ledger_watchers(&self, session: &SessionId) -> Result<Vec<UserId>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT DISTINCT person_id FROM ledger_entries
+                 WHERE session_id = ?1 AND status IN ('active', 'blocked') ORDER BY person_id",
+            )?
+            .query_map([session.as_str()], |row| {
+                Ok(UserId::new(row.get::<_, String>(0)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Drops an entry of `person`'s ledger; false for one not theirs.
     pub fn delete_ledger_entry(&mut self, person: &UserId, id: &LedgerEntryId) -> Result<bool> {
         let deleted = self

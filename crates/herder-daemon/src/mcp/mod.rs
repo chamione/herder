@@ -24,8 +24,8 @@
 //! Newline-delimited JSON-RPC 2.0, as MCP's stdio transport: `initialize`, `ping`, `tools/list`
 //! and `tools/call`; notifications are ignored. Calls run concurrently, since `wait_for` blocks,
 //! and go to a [`ToolHandler`]. A session a chat bot started is told what the bot knows in its
-//! `initialize` instructions, and gets the bot's own tools, `remember` and `forget`
-//! ([`ToolHandler::bot_brief`]).
+//! `initialize` instructions, and gets the bot's own tools, `remember` and `forget`; a personal
+//! agent is told its rules and gets its own tools ([`ToolHandler::brief`]).
 //!
 //! # Secrets
 //!
@@ -106,10 +106,11 @@ pub trait ToolHandler: Send + Sync + 'static {
     /// for `herder secret run` only: no tool returns a value.
     fn fetch_secrets(&self, caller: SessionId, secrets: Vec<SecretRef>) -> SecretsFuture;
 
-    /// What `caller` is told beyond herder's own instructions when a chat bot started it: the
-    /// bot's instructions and memory. `None` for any other session, which gets no
-    /// [`herder_tasktools::Tool::BOT`] tools either.
-    fn bot_brief(&self, caller: SessionId) -> BriefFuture {
+    /// What `caller` is told beyond herder's own instructions, and which tools it gets beyond
+    /// everyone's: a chat bot's session its bot's instructions and memory and the
+    /// [`herder_tasktools::Tool::BOT`] tools, a personal agent its rules and the
+    /// [`herder_tasktools::Tool::AGENT`] tools. `None` for any other session.
+    fn brief(&self, caller: SessionId) -> BriefFuture {
         let _ = caller;
         Box::pin(std::future::ready(None))
     }
@@ -118,8 +119,17 @@ pub trait ToolHandler: Send + Sync + 'static {
 /// What [`ToolHandler::call`] returns.
 pub type ToolFuture = Pin<Box<dyn Future<Output = CallToolResult> + Send>>;
 
-/// What [`ToolHandler::bot_brief`] returns.
-pub type BriefFuture = Pin<Box<dyn Future<Output = Option<String>> + Send>>;
+/// What [`ToolHandler::brief`] returns.
+pub type BriefFuture = Pin<Box<dyn Future<Output = Option<Brief>> + Send>>;
+
+/// What a session is told beyond herder's own instructions, and the tools it gets for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Brief {
+    /// Which tools it gets beyond everyone's.
+    pub kind: herder_tasktools::Kind,
+    /// What it is told after herder's own instructions.
+    pub text: String,
+}
 
 /// What [`ToolHandler::fetch_secrets`] returns.
 pub type SecretsFuture =
@@ -152,6 +162,23 @@ pub trait Control: Send + Sync + 'static {
         user_id: UserId,
         command: ScheduleCommandBody,
     ) -> ControlFuture<CommandResult>;
+
+    /// Runs the personal agent command `command` on this host's hub as `user_id`, whose
+    /// personal agent `session_id` is: authorized by their role here, then carried to the hub
+    /// for the person they are, as [`Control::schedule`] does. Refused with `unsupported` by
+    /// a daemon without personal agents.
+    fn personal_agent(
+        &self,
+        session_id: SessionId,
+        user_id: UserId,
+        command: herder_protocol::PersonalAgentCommandBody,
+    ) -> ControlFuture<CommandResult> {
+        let _ = (session_id, user_id, command);
+        Box::pin(std::future::ready(Err(ErrorInfo {
+            code: herder_protocol::ErrorCode::Unsupported,
+            message: "this daemon runs no personal agents".to_owned(),
+        })))
+    }
 }
 
 /// What [`Control`] returns.

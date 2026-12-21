@@ -253,6 +253,7 @@ mod hub_sessions;
 pub mod hub_work;
 pub(crate) mod journal;
 mod merge;
+mod personal_agent;
 pub mod publish;
 pub mod remote_children;
 mod request_secret;
@@ -958,6 +959,7 @@ impl SessionManager {
                     chat,
                     origin,
                     remote: None,
+                    personal_agent: None,
                 };
                 let (session_id, _) = self.create_session(Some(by), request).await?;
                 return Ok(CommandResult::SessionCreated { session_id });
@@ -2898,7 +2900,7 @@ impl SessionManager {
             failover_pin: request.failover_pin,
             chat: request.chat,
             origin: request.origin,
-            personal_agent: None,
+            personal_agent: request.personal_agent,
         };
         inner
             .journal
@@ -3049,6 +3051,8 @@ struct CreateRequest {
     origin: Option<SessionOrigin>,
     /// For a child whose primary is on another machine: what the hub's spawn named.
     remote: Option<RemoteSpawn>,
+    /// The person whose personal agent the session is.
+    personal_agent: Option<herder_protocol::PersonId>,
 }
 
 /// What a child whose primary is on another machine is created with

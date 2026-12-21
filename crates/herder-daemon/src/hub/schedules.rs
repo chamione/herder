@@ -85,6 +85,8 @@ pub(crate) struct Schedules {
     /// Woken on every change the clock acts on.
     wake: Notify,
     state: Mutex<State>,
+    /// Told of each run a host reports ended, with its job.
+    ended: OnceLock<mpsc::UnboundedSender<(Schedule, ScheduleRun)>>,
 }
 
 #[derive(Default)]
@@ -146,8 +148,9 @@ struct Offer {
 /// another machine (P36.5), or a session a person asked for on the best machine (P39.1).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Work<'a> {
-    /// The project it works on; the host must have a clone of it.
-    pub(crate) project_id: &'a ProjectId,
+    /// The project it works on; the host must have a clone of it. Absent for a chat, such as a
+    /// personal agent, which any host runs.
+    pub(crate) project_id: Option<&'a ProjectId>,
     /// The provider it runs on; absent takes any the host has a usable account of.
     pub(crate) provider: Option<&'a Provider>,
     /// What the host must be or have besides.
@@ -181,6 +184,7 @@ impl Schedules {
             auth,
             fanout,
             clock: OnceLock::new(),
+            ended: OnceLock::new(),
             wake: Notify::new(),
             state: Mutex::new(state),
         }
@@ -478,16 +482,18 @@ impl Schedules {
         })
     }
 
-    /// Records what `host` reports of a run it holds.
+    /// Records what `host` reports of a run it holds, and tells [`Self::on_run_end`] of one
+    /// that ended.
     async fn update(&self, host: &HostId, run_id: RunId, update: RunUpdate) -> anyhow::Result<()> {
         let (holder, now) = (host.clone(), self.now());
-        blocking(&self.store, move |store| {
+        let ended = blocking(&self.store, move |store| {
             let Some(mut run) = store.run(&run_id)? else {
-                return Ok(());
+                return Ok(None);
             };
             if run.state != RunState::Running || run.host_id.as_ref() != Some(&holder) {
-                return Ok(());
+                return Ok(None);
             }
+            let ends = !matches!(update, RunUpdate::Started { .. });
             match update {
                 RunUpdate::Started { session_id } => run.session_id = Some(session_id),
                 RunUpdate::Done => end(&mut run, RunState::Done, now, None),
@@ -496,9 +502,26 @@ impl Schedules {
                 }
             }
             store.put_run(&run)?;
-            Ok(())
+            if !ends {
+                return Ok(None);
+            }
+            Ok(store.schedule(&run.schedule_id)?.map(|job| (job, run)))
         })
-        .await
+        .await?;
+        if let (Some(ended), Some(tell)) = (ended, self.ended.get()) {
+            let _ = tell.send(ended);
+        }
+        Ok(())
+    }
+
+    /// Tells `ended` of each run a host reports done or failed, with its job; once.
+    pub(crate) fn on_run_end(&self, ended: mpsc::UnboundedSender<(Schedule, ScheduleRun)>) {
+        let _ = self.ended.set(ended);
+    }
+
+    /// Whether `host` is connected now.
+    pub(crate) fn connected(&self, host: &HostId) -> bool {
+        self.lock().hosts.contains_key(host)
     }
 
     /// Puts a run `host` gives back up for another host, to take over. A host out of accounts
@@ -846,7 +869,7 @@ impl Schedules {
 
 fn work_of(spec: &ScheduleSpec) -> Work<'_> {
     Work {
-        project_id: &spec.project_id,
+        project_id: Some(&spec.project_id),
         provider: spec.provider.as_ref(),
         needs: &spec.needs,
         person: None,
@@ -1189,7 +1212,9 @@ pub(crate) fn fits(facts: &HostFacts, owners: &[PersonId], work: Work<'_>) -> bo
     owned(facts, owners)
         && has_person(facts, work)
         && meets(facts, work.needs)
-        && facts.projects.contains(work.project_id)
+        && work
+            .project_id
+            .is_none_or(|project| facts.projects.contains(project))
 }
 
 /// Whether the person `work` runs as, if any, is an owner or member of the host.
@@ -1216,7 +1241,7 @@ pub(crate) fn waiting<'a>(
     owners: &[PersonId],
     work: Work<'_>,
 ) -> (WaitReason, String) {
-    let project = project_name(work.project_id);
+    let project = work.project_id.map(project_name);
     let provider = work.provider.map_or("provider", provider_name);
     let mut left: Vec<&HostFacts> = hosts
         .into_iter()
@@ -1238,13 +1263,16 @@ pub(crate) fn waiting<'a>(
             format!("no online machine is {}", needs.join(" and ")),
         );
     }
-    left.retain(|facts| facts.projects.contains(work.project_id));
-    if left.is_empty() {
-        return (
-            WaitReason::NotCloned,
-            format!("no online machine has {project} cloned"),
-        );
+    if let (Some(project_id), Some(project)) = (work.project_id, project) {
+        left.retain(|facts| facts.projects.contains(project_id));
+        if left.is_empty() {
+            return (
+                WaitReason::NotCloned,
+                format!("no online machine has {project} cloned"),
+            );
+        }
     }
+    let with = project.map_or_else(String::new, |project| format!(" with {project} cloned"));
     let of_provider = |facts: &&HostFacts| {
         facts.accounts.iter().any(|account| {
             work.provider.is_none_or(|p| *p == account.provider)
@@ -1255,15 +1283,12 @@ pub(crate) fn waiting<'a>(
     if left.is_empty() {
         return (
             WaitReason::NoAccount,
-            format!("no online machine with {project} cloned has a {provider} account"),
+            format!("no online machine{with} has a {provider} account"),
         );
     }
     (
         WaitReason::NoRoom,
-        format!(
-            "every {provider} account on the online machines with {project} cloned has hit its \
-             limit"
-        ),
+        format!("every {provider} account on the online machines{with} has hit its limit"),
     )
 }
 
@@ -1420,7 +1445,7 @@ mod tests {
         project: &'a ProjectId,
     ) -> Work<'a> {
         Work {
-            project_id: project,
+            project_id: Some(project),
             provider,
             needs,
             person: None,
@@ -1664,7 +1689,7 @@ mod tests {
                 [&with_bob],
                 &[alice()],
                 Work {
-                    project_id: &other,
+                    project_id: Some(&other),
                     ..placed
                 }
             ),
@@ -1687,6 +1712,35 @@ mod tests {
             ..facts(Some(0), 0)
         };
         assert_eq!(reason(&[full], placed), WaitReason::NoRoom);
+    }
+
+    #[test]
+    fn a_chat_needs_no_clone_and_waits_without_naming_a_project() {
+        let project = project();
+        let chat = Work {
+            project_id: None,
+            ..work(None, &[], &project)
+        };
+        let bare = HostFacts {
+            projects: Vec::new(),
+            ..facts(None, 0)
+        };
+        assert!(eligible(&bare, &[alice()], chat));
+        let codex = Provider::Codex;
+        assert_eq!(
+            waiting(
+                [&bare],
+                &[alice()],
+                Work {
+                    provider: Some(&codex),
+                    ..chat
+                }
+            ),
+            (
+                WaitReason::NoAccount,
+                "no online machine has a Codex account".into()
+            )
+        );
     }
 
     #[test]

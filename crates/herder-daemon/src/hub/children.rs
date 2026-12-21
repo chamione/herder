@@ -168,7 +168,7 @@ impl Children {
             );
         }
         let work = Work {
-            project_id: &spawn.project_id,
+            project_id: Some(&spawn.project_id),
             provider: Some(&spawn.provider),
             needs: &spawn.needs,
             person: None,

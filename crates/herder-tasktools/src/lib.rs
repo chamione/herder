@@ -5,7 +5,9 @@
 //!
 //! - [`tools_list`] is the MCP `tools/list` result: name, description, `inputSchema` and
 //!   `outputSchema` of every tool, generated from the types in this crate. A chat bot's
-//!   sessions also get the [`Tool::BOT`] tools, which keep the bot's memory.
+//!   sessions also get the [`Tool::BOT`] tools, which keep the bot's memory, and a personal
+//!   agent's the [`Tool::AGENT`] tools, which keep its ledger and its person's memory and run
+//!   its person's work.
 //! - [`ToolCall::parse`] turns a `tools/call` request into typed arguments.
 //! - [`CallToolResult`] is a `tools/call` result: [`CallToolResult::success`] for a tool's
 //!   output, [`ToolError`] for a failure the agent can act on.
@@ -20,12 +22,14 @@ use serde_json::{Map, Value};
 
 pub use tools::{
     AnswerArgs, AnswerInput, AnswerOutput, ChildStatus, CommandInput, EscalateArgs, EscalateInput,
-    EscalateOutput, ForgetInput, ForgetOutput, MemoryFact, OverviewInput, OverviewOutput,
-    PublishInput, PublishOutput, RememberInput, RememberOutput, Request, RequestRef,
-    RequestSecretInput, RequestSecretOutcome, RequestSecretOutput, ScheduleAction, ScheduleInput,
-    ScheduleOutput, SecretEntry, SecretsInput, SecretsOutput, SendInput, SendOutput,
-    SendSessionInput, SendSessionOutput, SpawnInput, SpawnOutput, StatusInput, StatusOutput,
-    StoreSecretInput, StoreSecretOutput, WaitForInput, WaitForOutput,
+    EscalateOutput, ForgetInput, ForgetOutput, HistoryMatch, LedgerAction, LedgerInput,
+    LedgerOutput, MemoryAction, MemoryFact, MemoryInput, MemoryOutput, OverviewInput,
+    OverviewOutput, PromoteInput, PublishInput, PublishOutput, RememberInput, RememberOutput,
+    Request, RequestRef, RequestSecretInput, RequestSecretOutcome, RequestSecretOutput,
+    ScheduleAction, ScheduleInput, ScheduleOutput, SearchHistoryInput, SearchHistoryOutput,
+    SecretEntry, SecretsInput, SecretsOutput, SendInput, SendOutput, SendSessionInput,
+    SendSessionOutput, SpawnInput, SpawnOutput, StartSessionInput, StartSessionOutput, StatusInput,
+    StatusOutput, StoreSecretInput, StoreSecretOutput, WaitForInput, WaitForOutput,
 };
 
 /// One of the task tools.
@@ -63,11 +67,32 @@ pub enum Tool {
     Remember,
     /// Drop a fact from the bot's memory; a bot's sessions only.
     Forget,
+    /// Read and change a personal agent's ledger; a personal agent only.
+    Ledger,
+    /// Read and change what a personal agent knows about its person; a personal agent only.
+    Memory,
+    /// Search a personal agent's past conversation; a personal agent only.
+    SearchHistory,
+    /// Start a visible session a personal agent watches; a personal agent only.
+    StartSession,
+    /// Promote a personal agent's helper to a visible session; a personal agent only.
+    Promote,
+}
+
+/// Which tools a session gets beyond everyone's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// Any session.
+    Plain,
+    /// A chat bot's session: the [`Tool::BOT`] tools too.
+    Bot,
+    /// A personal agent: the [`Tool::AGENT`] tools too.
+    PersonalAgent,
 }
 
 impl Tool {
     /// Every tool, in `tools/list` order.
-    pub const ALL: [Tool; 16] = [
+    pub const ALL: [Tool; 21] = [
         Tool::Spawn,
         Tool::Send,
         Tool::SendSession,
@@ -84,10 +109,35 @@ impl Tool {
         Tool::Schedule,
         Tool::Remember,
         Tool::Forget,
+        Tool::Ledger,
+        Tool::Memory,
+        Tool::SearchHistory,
+        Tool::StartSession,
+        Tool::Promote,
     ];
 
     /// The tools only a chat bot's sessions get.
     pub const BOT: [Tool; 2] = [Tool::Remember, Tool::Forget];
+
+    /// The tools only a personal agent gets.
+    pub const AGENT: [Tool; 5] = [
+        Tool::Ledger,
+        Tool::Memory,
+        Tool::SearchHistory,
+        Tool::StartSession,
+        Tool::Promote,
+    ];
+
+    /// Whether a session of `kind` gets the tool.
+    pub fn for_kind(self, kind: Kind) -> bool {
+        if Tool::BOT.contains(&self) {
+            kind == Kind::Bot
+        } else if Tool::AGENT.contains(&self) {
+            kind == Kind::PersonalAgent
+        } else {
+            true
+        }
+    }
 
     /// Name the agent calls the tool by.
     pub fn name(self) -> &'static str {
@@ -108,6 +158,11 @@ impl Tool {
             Tool::Schedule => "schedule",
             Tool::Remember => "remember",
             Tool::Forget => "forget",
+            Tool::Ledger => "ledger",
+            Tool::Memory => "memory",
+            Tool::SearchHistory => "search_history",
+            Tool::StartSession => "start_session",
+            Tool::Promote => "promote",
         }
     }
 
@@ -338,6 +393,46 @@ impl Tool {
                  Returns the whole memory. Fails with `not_found` for an unknown id, and with \
                  `not_allowed` as `remember` does."
             }
+            Tool::Ledger => {
+                "Your ledger, kept on the hub: one entry per piece of your person's work, with its \
+                 goal, session, status, decisions, PRs and open questions. It is your working \
+                 state, and you watch every session an active or blocked entry names: you get a \
+                 note when its turn ends, when it asks something, and when your person writes \
+                 to it. `list` it before you act on work, `put` an entry the moment something \
+                 changes (a session started, a decision, a PR, a question answered, done), and \
+                 `delete` old ones to make room: it holds 500. `put` with `entry_id` replaces \
+                 every field, so pass the entry whole. Returns the whole ledger."
+            }
+            Tool::Memory => {
+                "What you know about your person, kept on the hub: their preferences and how \
+                 they like things done, at most 100 facts of one line each. `remember` a fact \
+                 the moment you learn it, and say so in one line (\"noted: …\") so they can \
+                 catch a wrong one; with `fact_id` it replaces that fact. When they say \
+                 \"remember …\" or \"forget …\", do it. Never keep secrets, nor decisions \
+                 about a product: those go in the repository, through the session doing the \
+                 work. Returns everything you know."
+            }
+            Tool::SearchHistory => {
+                "Search your past conversation with your person in herder's journal, newest \
+                 first: what your context no longer holds, such as what was said before it \
+                 was compacted. Every word of `query` must occur. Covers your sessions on \
+                 this machine."
+            }
+            Tool::StartSession => {
+                "Start big work in a visible session of its own, owned by your person, which \
+                 you watch: a top-level session that can run children of its own. Big means \
+                 it touches more than one crate or app, needs design choices, likely needs \
+                 more than one PR, or takes more than about 30 minutes; or your person asked \
+                 for its own session. It runs on this machine when it has the project, else \
+                 on the best machine the hub finds. Adds its ledger entry, active, and \
+                 returns it. Small work goes to a helper with `spawn` and `project_id` instead."
+            }
+            Tool::Promote => {
+                "Promote one of your helpers to a visible top-level session of your person's, \
+                 when its work grew big or your person asks to see it: it leaves your \
+                 children and you watch it through its ledger entry, added here. Answer its \
+                 waiting question or approval first. Returns the session and its entry."
+            }
         }
     }
 
@@ -360,6 +455,11 @@ impl Tool {
             Tool::Schedule => tool_schema::<ScheduleInput>(),
             Tool::Remember => tool_schema::<RememberInput>(),
             Tool::Forget => tool_schema::<ForgetInput>(),
+            Tool::Ledger => tool_schema::<LedgerInput>(),
+            Tool::Memory => tool_schema::<MemoryInput>(),
+            Tool::SearchHistory => tool_schema::<SearchHistoryInput>(),
+            Tool::StartSession => tool_schema::<StartSessionInput>(),
+            Tool::Promote => tool_schema::<PromoteInput>(),
         }
     }
 
@@ -381,6 +481,10 @@ impl Tool {
             Tool::Schedule => tool_schema::<ScheduleOutput>(),
             Tool::Remember => tool_schema::<RememberOutput>(),
             Tool::Forget => tool_schema::<ForgetOutput>(),
+            Tool::Ledger => tool_schema::<LedgerOutput>(),
+            Tool::Memory => tool_schema::<MemoryOutput>(),
+            Tool::SearchHistory => tool_schema::<SearchHistoryOutput>(),
+            Tool::StartSession | Tool::Promote => tool_schema::<StartSessionOutput>(),
             Tool::Command => json_schema!({
                 "type": "object",
                 "properties": {
@@ -473,13 +577,14 @@ pub struct ToolsList {
     pub tools: Vec<ToolDefinition>,
 }
 
-/// The `tools/list` result the daemon serves an agent: every tool for a chat bot's session
-/// (`bot`), every tool but the [`Tool::BOT`] ones for any other.
-pub fn tools_list(bot: bool) -> ToolsList {
+/// The `tools/list` result the daemon serves a session of `kind`: everyone's tools, and the
+/// [`Tool::BOT`] ones for a chat bot's session or the [`Tool::AGENT`] ones for a personal
+/// agent.
+pub fn tools_list(kind: Kind) -> ToolsList {
     ToolsList {
         tools: Tool::ALL
             .into_iter()
-            .filter(|tool| bot || !Tool::BOT.contains(tool))
+            .filter(|tool| tool.for_kind(kind))
             .map(Tool::definition)
             .collect(),
     }
@@ -520,6 +625,16 @@ pub enum ToolCall {
     Remember(RememberInput),
     /// `forget`.
     Forget(ForgetInput),
+    /// `ledger`.
+    Ledger(LedgerInput),
+    /// `memory`.
+    Memory(MemoryInput),
+    /// `search_history`.
+    SearchHistory(SearchHistoryInput),
+    /// `start_session`.
+    StartSession(StartSessionInput),
+    /// `promote`.
+    Promote(PromoteInput),
 }
 
 impl ToolCall {
@@ -556,6 +671,11 @@ impl ToolCall {
             Tool::Schedule => serde_json::from_value(arguments).map(ToolCall::Schedule),
             Tool::Remember => serde_json::from_value(arguments).map(ToolCall::Remember),
             Tool::Forget => serde_json::from_value(arguments).map(ToolCall::Forget),
+            Tool::Ledger => serde_json::from_value(arguments).map(ToolCall::Ledger),
+            Tool::Memory => serde_json::from_value(arguments).map(ToolCall::Memory),
+            Tool::SearchHistory => serde_json::from_value(arguments).map(ToolCall::SearchHistory),
+            Tool::StartSession => serde_json::from_value(arguments).map(ToolCall::StartSession),
+            Tool::Promote => serde_json::from_value(arguments).map(ToolCall::Promote),
         };
         call.map_err(|error| {
             let mut message = error.to_string();
@@ -588,6 +708,11 @@ impl ToolCall {
             ToolCall::Schedule(_) => Tool::Schedule,
             ToolCall::Remember(_) => Tool::Remember,
             ToolCall::Forget(_) => Tool::Forget,
+            ToolCall::Ledger(_) => Tool::Ledger,
+            ToolCall::Memory(_) => Tool::Memory,
+            ToolCall::SearchHistory(_) => Tool::SearchHistory,
+            ToolCall::StartSession(_) => Tool::StartSession,
+            ToolCall::Promote(_) => Tool::Promote,
         }
     }
 }

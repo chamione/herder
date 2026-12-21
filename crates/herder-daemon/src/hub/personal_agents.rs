@@ -1,0 +1,898 @@
+//! Each person's personal agent, run by the hub (`docs/specs/personal-agent.md`, Decided in
+//! P39.6).
+//!
+//! # One per person
+//!
+//! While the hub places work (its Scheduled jobs integration is on), every person on it has
+//! one personal agent: a chat session on one of the integration's machines that has the person
+//! on it, marked as theirs. [`PersonalAgents::run`] looks at each person every [`TICK`]. A
+//! person with no agent gets one: the hub picks the machine as it places any session
+//! ([`Schedules::place_for`], with no project), and sends it `start_personal_agent` with the
+//! agent's first prompt, [`seed`]. A machine that refuses, or does not answer within
+//! [`OFFER_TIMEOUT`], is passed over for a minute. While no machine fits, the person's agent
+//! waits, with why.
+//!
+//! An agent whose machine has been disconnected for the grace period ([`GRACE`]) is placed
+//! again, on another machine: the new session carries on from the ledger and memory, and is
+//! seeded with the old one's recent conversation, condensed as a handoff condenses it
+//! ([`crate::handoff::transcript`]). One its person archived is replaced at once, without the
+//! old conversation. The agent the hub knows of is the newest session of the person's marked
+//! as theirs in its index that is not archived or moved, so a hub restart finds it again.
+//!
+//! # Notes
+//!
+//! The agent hears about the work it runs from the hub, which sees every machine's journals as
+//! they replicate ([`PersonalAgents::stored`]): about each session its person's ledger names
+//! while the entry is active or blocked, and each of its helpers (its children). It gets a
+//! note when such a session's turn ends, when it asks a question or an approval, and when its
+//! person writes to it directly. Each note is an agent message from that session, delivered
+//! to the agent's machine as a `session_message` from another machine is, keyed by the
+//! session and the event's seq, so a batch sent again delivers nothing twice. The runs of
+//! scheduled jobs its person created report to it the same way when they end.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use herder_protocol::{
+    AgentMessage, EventBody, HostId, HubMessage, ItemBody, JournalRecord, LedgerEntry,
+    LedgerSession, LedgerStatus, PermissionMode, PersonId, PersonalAgentStart, PersonalFact,
+    PlacedSessionOutcome, PlacedSessionResult, PlacementId, Route, RunState, Schedule, ScheduleRun,
+    SessionId, SessionMessage, SessionStatus, SessionSummary, UserId,
+};
+use tokio::sync::{Notify, mpsc};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+
+use super::schedules::{OFF, OFFER_TIMEOUT, Schedules, Work};
+use super::{HubStore, blocking};
+use crate::auth::Auth;
+
+/// How often each person's agent is looked at besides when something changed.
+const TICK: Duration = Duration::from_secs(1);
+
+/// How long an agent's machine may be disconnected before the agent is placed again elsewhere.
+pub const GRACE: Duration = Duration::from_secs(5 * 60);
+
+/// How long a host that refused an agent, or did not answer, is passed over for it.
+const PASSED_FOR: Duration = Duration::from_secs(60);
+
+/// Tokens of the old conversation a moved agent is seeded with.
+const RECENT_TOKENS: usize = 8_000;
+
+/// Events of the old conversation read to seed a moved agent.
+const RECENT_EVENTS: usize = 2_000;
+
+/// Characters of a session's message a note quotes.
+const QUOTED: usize = 1_500;
+
+/// The first of the ids the hub numbers its notes with; the ids it forwards messages under
+/// count up from 1, so the two never meet.
+const FIRST_NOTE: u64 = 1 << 48;
+
+/// The hub's personal agents: where each person's runs, and the notes it is sent.
+pub(crate) struct PersonalAgents {
+    schedules: Arc<Schedules>,
+    auth: Arc<Auth>,
+    store: Arc<Mutex<HubStore>>,
+    grace: Mutex<Duration>,
+    wake: Notify,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    /// Whether the agents in the index were read.
+    loaded: bool,
+    agents: HashMap<PersonId, Agent>,
+    /// What the hub follows of each session it sends notes about.
+    turns: HashMap<SessionId, Turn>,
+    /// The id of the last note.
+    last_note: u64,
+}
+
+#[derive(Default)]
+struct Agent {
+    /// Where it runs.
+    current: Option<LedgerSession>,
+    /// The agent before, whose conversation the next one carries on from.
+    previous: Option<LedgerSession>,
+    /// Since when `current`'s machine is disconnected.
+    gone_since: Option<Instant>,
+    /// The request out to a host.
+    starting: Option<Starting>,
+    /// The hosts passed over, each until when.
+    passed: HashMap<HostId, Instant>,
+    /// Why none runs.
+    waiting: Option<String>,
+}
+
+struct Starting {
+    placement_id: PlacementId,
+    host: HostId,
+    answer_by: Instant,
+}
+
+/// What the hub follows of a session's current turn, for its report.
+#[derive(Default)]
+struct Turn {
+    /// The turn's latest message.
+    message: Option<String>,
+    /// The relay depth of the prompt that started it.
+    hops: u32,
+}
+
+impl PersonalAgents {
+    pub(crate) fn new(
+        schedules: Arc<Schedules>,
+        auth: Arc<Auth>,
+        store: Arc<Mutex<HubStore>>,
+    ) -> Self {
+        Self {
+            schedules,
+            auth,
+            store,
+            grace: Mutex::new(GRACE),
+            wake: Notify::new(),
+            state: Mutex::default(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // Every change is a few field writes, so a poisoned state is consistent.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sets how long an agent's machine may be gone before the agent moves; [`GRACE`] unless
+    /// set.
+    pub(crate) fn set_grace(&self, grace: Duration) {
+        *self.grace.lock().unwrap_or_else(PoisonError::into_inner) = grace;
+    }
+
+    fn grace(&self) -> Duration {
+        *self.grace.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps every person's agent running until `shutdown`, and tells each its person's
+    /// scheduled runs as they end.
+    pub(crate) async fn run(self: Arc<Self>, shutdown: CancellationToken) {
+        let (ended, mut runs) = mpsc::unbounded_channel();
+        self.schedules.on_run_end(ended);
+        loop {
+            if let Err(err) = self.turn().await {
+                warn!("cannot look after the personal agents: {err:#}");
+            }
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                () = self.wake.notified() => {}
+                () = tokio::time::sleep(TICK) => {}
+                Some((job, run)) = runs.recv() => self.run_ended(&job, &run),
+            }
+        }
+    }
+
+    /// One look at every person's agent: start those that have none, move those whose machine
+    /// is gone, and give up on starts no host answered.
+    async fn turn(&self) -> anyhow::Result<()> {
+        if !self.lock().loaded {
+            let found = blocking(&self.store, |store| store.index()).await?;
+            let mut state = self.lock();
+            for (host, summary) in found {
+                if let Some(person) = live_agent(&summary) {
+                    let agent = state.agents.entry(person).or_default();
+                    let newer = agent
+                        .current
+                        .as_ref()
+                        .is_none_or(|current| current.session_id < summary.session_id);
+                    if newer {
+                        agent.current = Some(LedgerSession {
+                            session_id: summary.session_id,
+                            host_id: host,
+                        });
+                    }
+                }
+            }
+            state.loaded = true;
+        }
+        if !self.schedules.enabled() {
+            for agent in self.lock().agents.values_mut() {
+                agent.waiting = Some(OFF.into());
+            }
+            return Ok(());
+        }
+        let now = Instant::now();
+        let grace = self.grace();
+        let people: Vec<PersonId> = self
+            .auth
+            .people()
+            .into_iter()
+            .map(|person| person.person_id)
+            .collect();
+        for person in people {
+            let current = {
+                let mut state = self.lock();
+                let agent = state.agents.entry(person.clone()).or_default();
+                agent.passed.retain(|_, until| *until > now);
+                if let Some(starting) = &agent.starting {
+                    if starting.answer_by > now {
+                        continue;
+                    }
+                    info!(%person, host_id = %starting.host, "a host did not start a personal agent");
+                    let host = starting.host.clone();
+                    agent.passed.insert(host, now + PASSED_FOR);
+                    agent.starting = None;
+                }
+                agent.current.clone()
+            };
+            if let Some(current) = current {
+                let (host, session) = (current.host_id.clone(), current.session_id.clone());
+                let summary =
+                    blocking(&self.store, move |store| store.summary(&host, &session)).await?;
+                let archived = summary.as_ref().is_some_and(|summary| {
+                    matches!(
+                        summary.status,
+                        SessionStatus::Archived | SessionStatus::Moved
+                    )
+                });
+                let connected = self.schedules.connected(&current.host_id);
+                let mut state = self.lock();
+                let agent = state.agents.entry(person.clone()).or_default();
+                if archived {
+                    info!(%person, session_id = %current.session_id, "a personal agent was archived; starting another");
+                    agent.current = None;
+                    agent.previous = None;
+                } else if connected {
+                    agent.gone_since = None;
+                    agent.waiting = None;
+                    continue;
+                } else {
+                    let since = *agent.gone_since.get_or_insert(now);
+                    if now.duration_since(since) < grace {
+                        continue;
+                    }
+                    info!(%person, host_id = %current.host_id, "a personal agent's machine is gone; moving the agent");
+                    agent.previous = agent.current.take();
+                    agent.gone_since = None;
+                }
+            }
+            self.place(&person, now).await?;
+        }
+        Ok(())
+    }
+
+    /// Sends `person`'s agent to the host the placement picks, or notes why none fits.
+    async fn place(&self, person: &PersonId, now: Instant) -> anyhow::Result<()> {
+        let (passed, previous) = {
+            let mut state = self.lock();
+            let agent = state.agents.entry(person.clone()).or_default();
+            let passed = agent.passed.keys().cloned().collect();
+            (passed, agent.previous.clone())
+        };
+        let work = Work {
+            project_id: None,
+            provider: None,
+            needs: &[],
+            person: Some(person),
+        };
+        let host = match self.schedules.place_for(work, &passed) {
+            Ok(host) => host,
+            Err((_, message)) => {
+                let mut state = self.lock();
+                state.agents.entry(person.clone()).or_default().waiting = Some(message);
+                return Ok(());
+            }
+        };
+        let user = UserId::new(person.as_str());
+        let prompt = blocking(&self.store, move |store| {
+            seed(store, &user, previous.as_ref())
+        })
+        .await?;
+        let placement_id = PlacementId::new(ulid::Ulid::generate().to_string());
+        let start = PersonalAgentStart {
+            placement_id: placement_id.clone(),
+            person_id: person.clone(),
+            prompt,
+        };
+        if !self
+            .schedules
+            .send_to(&host, HubMessage::StartPersonalAgent(start))
+        {
+            return Ok(());
+        }
+        info!(%person, host_id = %host, %placement_id, "starting a personal agent");
+        let mut state = self.lock();
+        let agent = state.agents.entry(person.clone()).or_default();
+        agent.starting = Some(Starting {
+            placement_id,
+            host,
+            answer_by: now + OFFER_TIMEOUT,
+        });
+        agent.waiting = None;
+        Ok(())
+    }
+
+    /// Takes `host`'s answer to an agent it was sent; false when `result` is not about one.
+    pub(crate) fn started(&self, host: &HostId, result: &PlacedSessionResult) -> bool {
+        let mut state = self.lock();
+        let Some((person, agent)) = state.agents.iter_mut().find(|(_, agent)| {
+            agent.starting.as_ref().is_some_and(|starting| {
+                starting.placement_id == result.placement_id && starting.host == *host
+            })
+        }) else {
+            return false;
+        };
+        agent.starting = None;
+        match &result.outcome {
+            PlacedSessionOutcome::Started { session_id } => {
+                info!(%person, host_id = %host, %session_id, "personal agent started");
+                agent.current = Some(LedgerSession {
+                    session_id: session_id.clone(),
+                    host_id: host.clone(),
+                });
+                agent.previous = None;
+                agent.waiting = None;
+            }
+            PlacedSessionOutcome::Refused { message } => {
+                info!(%person, host_id = %host, %message, "a host refused a personal agent");
+                agent
+                    .passed
+                    .insert(host.clone(), Instant::now() + PASSED_FOR);
+                agent.waiting = Some(message.clone());
+            }
+        }
+        drop(state);
+        self.wake.notify_one();
+        true
+    }
+
+    /// Where `person`'s agent runs, and why none does.
+    pub(crate) fn agent_of(&self, person: &PersonId) -> (Option<LedgerSession>, Option<String>) {
+        let state = self.lock();
+        let Some(agent) = state.agents.get(person) else {
+            return (None, None);
+        };
+        let waiting = agent
+            .waiting
+            .clone()
+            .filter(|_| agent.current.is_none() && agent.starting.is_none());
+        (agent.current.clone(), waiting)
+    }
+
+    /// The person whose agent `session` is, of the agents running now.
+    fn person_of_agent(&self, session: &SessionId) -> Option<(PersonId, LedgerSession)> {
+        self.lock().agents.iter().find_map(|(person, agent)| {
+            let current = agent.current.as_ref()?;
+            (current.session_id == *session).then(|| (person.clone(), current.clone()))
+        })
+    }
+
+    /// Takes `events` of `host`'s `session`, new to the hub, and sends the notes they make to
+    /// the agents that watch it. Not awaited: the batch's ack does not wait on it.
+    pub(crate) fn stored(
+        self: &Arc<Self>,
+        host: &HostId,
+        session: &SessionId,
+        events: &[JournalRecord],
+    ) {
+        if events.is_empty() || self.person_of_agent(session).is_some() {
+            return;
+        }
+        let (agents, host, session, events) = (
+            Arc::clone(self),
+            host.clone(),
+            session.clone(),
+            events.to_vec(),
+        );
+        tokio::spawn(async move {
+            if let Err(err) = agents.note(&host, &session, events).await {
+                warn!(%session, "cannot tell a personal agent about a session: {err:#}");
+            }
+        });
+    }
+
+    async fn note(
+        &self,
+        host: &HostId,
+        session: &SessionId,
+        events: Vec<JournalRecord>,
+    ) -> anyhow::Result<()> {
+        let (owner, id) = (host.clone(), session.clone());
+        let (summary, watchers) = blocking(&self.store, move |store| {
+            Ok((store.summary(&owner, &id)?, store.ledger_watchers(&id)?))
+        })
+        .await?;
+        let Some(summary) = summary else {
+            return Ok(());
+        };
+        // Its person's ledger names it, or it is the agent's helper.
+        let mut watching: Vec<(PersonId, LedgerSession, bool)> = watchers
+            .into_iter()
+            .filter_map(|person| {
+                let person = PersonId::new(person.as_str());
+                let agent = self.agent_of(&person).0?;
+                Some((person, agent, false))
+            })
+            .collect();
+        if let Some(parent) = &summary.parent
+            && let Some((person, agent)) = self.person_of_agent(parent)
+            && !watching.iter().any(|(watcher, ..)| *watcher == person)
+        {
+            watching.push((person, agent, true));
+        }
+        if watching.is_empty() {
+            return Ok(());
+        }
+        for record in events {
+            let body = record.body.decode();
+            // A session's first prompt opens its work, so it is not its person talking to it.
+            let opening = match direct(&record, &body) {
+                true => {
+                    let (owner, id, seq) = (host.clone(), session.clone(), record.seq);
+                    !blocking(&self.store, move |store| {
+                        prompted_before(store, &owner, &id, seq)
+                    })
+                    .await?
+                }
+                false => false,
+            };
+            let text = {
+                let mut state = self.lock();
+                let turn = state.turns.entry(session.clone()).or_default();
+                follow(turn, &body);
+                watching
+                    .iter()
+                    .map(|(person, _, helper)| {
+                        let wrote = !opening
+                            && record
+                                .by
+                                .as_ref()
+                                .is_some_and(|by| by.as_str() == person.as_str());
+                        note_text(&summary, host, &body, turn, wrote, *helper)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            for ((person, agent, _), text) in watching.iter().zip(text) {
+                let Some(text) = text else { continue };
+                let hops = self.lock().turns.get(session).map_or(0, |turn| turn.hops);
+                let message = AgentMessage {
+                    sender_session_id: session.clone(),
+                    message_id: format!("herder-note:{session}:{}", record.seq),
+                    hop_count: hops + 1,
+                    permission_ceiling: PermissionMode::FullAccess,
+                };
+                self.send(person, agent, text, message);
+            }
+        }
+        Ok(())
+    }
+
+    /// Tells the agent of the person who created `job` that `run` ended.
+    fn run_ended(&self, job: &Schedule, run: &ScheduleRun) {
+        let person = PersonId::new(job.created_by.as_str());
+        let Some(agent) = self.agent_of(&person).0 else {
+            return;
+        };
+        let state = match run.state {
+            RunState::Done => "finished",
+            RunState::Failed => "failed",
+            RunState::Missed => "was missed",
+            _ => return,
+        };
+        let mut text = format!(
+            "[herder] A run of the scheduled job \"{}\" ({}) {state}",
+            job.spec.name, job.schedule_id
+        );
+        if let (Some(session), Some(host)) = (&run.session_id, &run.host_id) {
+            text.push_str(&format!(" in session {session} on {host}"));
+        }
+        if let Some(message) = &run.message {
+            text.push_str(&format!(": {}", quote(message)));
+        }
+        text.push_str(
+            ". Look at its session if the person should hear about it; otherwise note it in \
+             the ledger quietly.",
+        );
+        let message = AgentMessage {
+            sender_session_id: run
+                .session_id
+                .clone()
+                .unwrap_or_else(|| agent.session_id.clone()),
+            message_id: format!("herder-run:{}", run.run_id),
+            hop_count: 1,
+            permission_ceiling: PermissionMode::FullAccess,
+        };
+        self.send(&person, &agent, text, message);
+    }
+
+    /// Sends `text` to `person`'s agent at `agent`, as `message`; nothing when its machine is
+    /// not connected, which hears of the work's state when it next looks.
+    fn send(&self, person: &PersonId, agent: &LedgerSession, text: String, message: AgentMessage) {
+        let request_id = {
+            let mut state = self.lock();
+            state.last_note = state.last_note.max(FIRST_NOTE) + 1;
+            state.last_note
+        };
+        let sent = self.schedules.send_to(
+            &agent.host_id,
+            HubMessage::SessionMessage(SessionMessage {
+                request_id,
+                person: person.clone(),
+                session_id: agent.session_id.clone(),
+                text,
+                message,
+            }),
+        );
+        if !sent {
+            info!(%person, host_id = %agent.host_id, "a personal agent's machine is away; a note was dropped");
+        }
+    }
+}
+
+/// The person whose live agent `summary` is: marked as theirs, and neither archived nor moved.
+fn live_agent(summary: &SessionSummary) -> Option<PersonId> {
+    let live = !matches!(
+        summary.status,
+        SessionStatus::Archived | SessionStatus::Moved
+    );
+    summary.personal_agent.clone().filter(|_| live)
+}
+
+/// Whether `record`, of `body`, is a prompt someone wrote, not an agent's message.
+fn direct(record: &JournalRecord, body: &EventBody) -> bool {
+    record.by.is_some()
+        && matches!(body, EventBody::ItemAdded { item }
+            if item.parent_call_id.is_none()
+                && item.agent_message.is_none()
+                && matches!(item.body, ItemBody::UserMessage { .. }))
+}
+
+/// Whether `host`'s `session` was prompted before `seq`.
+fn prompted_before(
+    store: &HubStore,
+    host: &HostId,
+    session: &SessionId,
+    seq: herder_protocol::Seq,
+) -> super::store::Result<bool> {
+    let before = usize::try_from(seq.saturating_sub(1)).unwrap_or(usize::MAX);
+    Ok(store
+        .records(host, session, 0, before)?
+        .into_iter()
+        .any(|record| {
+            matches!(record.body.decode(), EventBody::ItemAdded { item }
+                if item.parent_call_id.is_none()
+                    && matches!(item.body, ItemBody::UserMessage { .. }))
+        }))
+}
+
+/// Follows a session's turn: its prompt's relay depth and its latest message.
+fn follow(turn: &mut Turn, body: &EventBody) {
+    match body {
+        EventBody::TurnStarted { .. } => turn.message = None,
+        EventBody::ItemAdded { item } if item.parent_call_id.is_none() => match &item.body {
+            ItemBody::UserMessage { .. } => {
+                turn.hops = item
+                    .agent_message
+                    .as_ref()
+                    .map_or(0, |message| message.hop_count);
+            }
+            ItemBody::AssistantMessage { text } => turn.message = Some(text.clone()),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+/// The note an event of `summary`'s session makes for an agent watching it, if any: `wrote`
+/// when the agent's person sent it, `helper` when the session is the agent's own child.
+fn note_text(
+    summary: &SessionSummary,
+    host: &HostId,
+    body: &EventBody,
+    turn: &Turn,
+    wrote: bool,
+    helper: bool,
+) -> Option<String> {
+    let session = &summary.session_id;
+    let name = match (&summary.title, &summary.task) {
+        (Some(title), _) | (None, Some(title)) => format!(" \"{title}\""),
+        (None, None) => String::new(),
+    };
+    let what = if helper {
+        format!("Your helper {session}{name}")
+    } else {
+        format!("Session {session}{name} on {host}")
+    };
+    let prs = summary
+        .prs
+        .iter()
+        .map(|pr| format!("{} ({:?})", pr.url, pr.state).to_lowercase())
+        .collect::<Vec<_>>();
+    let text = match body {
+        EventBody::TurnCompleted { .. } => {
+            let mut text = format!("[herder] {what} finished a turn");
+            if let Some(message) = &turn.message {
+                text.push_str(&format!(". Its final message: {}", quote(message)));
+            }
+            if !prs.is_empty() {
+                text.push_str(&format!(". Its pull requests: {}", prs.join(", ")));
+            }
+            text.push_str(
+                ". Update its ledger entry. Tell your person only when the work is done \
+                 (merged, deployed), blocked, or needs their decision.",
+            );
+            text
+        }
+        EventBody::TurnFailed { error, .. } => format!(
+            "[herder] {what} stopped on an error: {}. Retry it, work around it, or tell your \
+             person when it blocks the work.",
+            quote(&error.message)
+        ),
+        EventBody::QuestionAsked {
+            question_id,
+            text,
+            choices,
+            multi_select,
+            routed_to,
+            ..
+        } => {
+            let mut note = format!(
+                "[herder] {what} asks (question_id {question_id}): {}",
+                quote(text)
+            );
+            if !choices.is_empty() {
+                let listed: Vec<String> = choices
+                    .iter()
+                    .enumerate()
+                    .map(|(index, choice)| format!("{index}. {choice}"))
+                    .collect();
+                note.push_str(&format!(
+                    " Choices{}: {}",
+                    if *multi_select {
+                        ", several allowed"
+                    } else {
+                        ""
+                    },
+                    listed.join("; ")
+                ));
+            }
+            note.push_str(&answer_how(
+                helper && *routed_to == Route::Primary,
+                "question",
+            ));
+            note
+        }
+        EventBody::ApprovalRequested {
+            approval_id,
+            summary: asked,
+            routed_to,
+            ..
+        } => {
+            let mut note = format!(
+                "[herder] {what} asks to run (approval_id {approval_id}): {}",
+                quote(asked)
+            );
+            note.push_str(&answer_how(
+                helper && *routed_to == Route::Primary,
+                "approval",
+            ));
+            note
+        }
+        EventBody::ItemAdded { item } if wrote && item.agent_message.is_none() => {
+            let ItemBody::UserMessage { text, .. } = &item.body else {
+                return None;
+            };
+            format!(
+                "[herder] Your person wrote to {} directly: {}. Update its ledger entry if this \
+                 changes the work; do not answer it for them.",
+                what.trim_start_matches("Your helper ")
+                    .trim_start_matches("Session "),
+                quote(text)
+            )
+        }
+        _ => return None,
+    };
+    Some(text)
+}
+
+/// How to answer a question or approval of the session.
+fn answer_how(helper: bool, kind: &str) -> String {
+    let how = if helper {
+        " Answer it with `answer`, or `escalate` it to your person.".to_owned()
+    } else {
+        format!(
+            " Answer it with `command` and `answer_{kind}` for that session, or ask your person \
+             and answer it for them."
+        )
+    };
+    format!(
+        "{how} Decide yourself how the work is done; ask your person only about what they get: \
+         scope, product behaviour, UX trade-offs."
+    )
+}
+
+/// `text` cut to [`QUOTED`] characters, on one line.
+fn quote(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= QUOTED {
+        return line;
+    }
+    let cut: String = line.chars().take(QUOTED).collect();
+    format!("{cut}…")
+}
+
+/// The first prompt of `person`'s agent: what it is, its ledger and memory, and the recent
+/// conversation of `previous`, the agent it carries on from.
+fn seed(
+    store: &HubStore,
+    person: &UserId,
+    previous: Option<&LedgerSession>,
+) -> super::store::Result<String> {
+    let (default_name, prompt) = store.agent_defaults()?;
+    let name = store.agent_name(person)?.unwrap_or(default_name);
+    let ledger = store.ledger(person)?;
+    let facts = store.personal_facts(person)?;
+    let recent = match previous {
+        Some(previous) => recent(store, previous)?,
+        None => Vec::new(),
+    };
+    Ok(seed_text(
+        &name,
+        &prompt,
+        &ledger,
+        &facts,
+        &recent,
+        previous.is_some(),
+    ))
+}
+
+/// The recent conversation of the agent `previous`, oldest first, as lines of who said what.
+fn recent(store: &HubStore, previous: &LedgerSession) -> super::store::Result<Vec<String>> {
+    let held = store.held(&previous.host_id, &previous.session_id)?;
+    let from = held.saturating_sub(RECENT_EVENTS as u64);
+    let records = store.records(&previous.host_id, &previous.session_id, from, RECENT_EVENTS)?;
+    let items: Vec<_> = records
+        .into_iter()
+        .filter_map(|record| match record.body.decode() {
+            EventBody::ItemAdded { item } => Some(item),
+            _ => None,
+        })
+        .collect();
+    Ok(crate::handoff::transcript(items, RECENT_TOKENS)
+        .into_iter()
+        .filter_map(|item| match item.body {
+            ItemBody::UserMessage { text, .. } if item.agent_message.is_some() => {
+                Some(format!("note: {}", quote(&text)))
+            }
+            ItemBody::UserMessage { text, .. } => Some(format!("person: {}", quote(&text))),
+            ItemBody::AssistantMessage { text } => Some(format!("you: {}", quote(&text))),
+            _ => None,
+        })
+        .collect())
+}
+
+fn seed_text(
+    name: &str,
+    prompt: &str,
+    ledger: &[LedgerEntry],
+    facts: &[PersonalFact],
+    recent: &[String],
+    moved: bool,
+) -> String {
+    let mut text = format!(
+        "[herder] You are {name}, your person's personal agent. herder's instructions for \
+         this session say how you run their work. "
+    );
+    text.push_str(if moved {
+        "Your machine went away, so you carry on here, on another machine, from your ledger, \
+         your memory and your recent conversation below. Nothing needs saying to your person \
+         about the move."
+    } else {
+        "You start now. Reply with one short line: who you are and that you are ready."
+    });
+    if !prompt.is_empty() {
+        text.push_str(&format!("\n\nThe hub's agent prompt:\n{prompt}"));
+    }
+    text.push_str("\n\nYour ledger:");
+    if ledger.is_empty() {
+        text.push_str(" empty.");
+    }
+    for entry in ledger {
+        let spec = &entry.spec;
+        let status = match spec.status {
+            LedgerStatus::Active => "active",
+            LedgerStatus::Blocked => "blocked",
+            LedgerStatus::Done => "done",
+            LedgerStatus::Dropped => "dropped",
+        };
+        text.push_str(&format!(
+            "\n- [{status}] {} ({})",
+            spec.goal, entry.entry_id
+        ));
+        if let Some(session) = &spec.session {
+            text.push_str(&format!(
+                ", session {} on {}",
+                session.session_id, session.host_id
+            ));
+        }
+        for (label, list) in [
+            ("decisions", &spec.decisions),
+            ("PRs", &spec.prs),
+            ("open questions", &spec.open_questions),
+        ] {
+            if !list.is_empty() {
+                text.push_str(&format!("; {label}: {}", list.join(" | ")));
+            }
+        }
+    }
+    text.push_str("\n\nWhat you know about your person:");
+    if facts.is_empty() {
+        text.push_str(" nothing yet.");
+    }
+    for fact in facts {
+        text.push_str(&format!("\n- {} ({})", fact.text, fact.id));
+    }
+    if !recent.is_empty() {
+        text.push_str("\n\nYour recent conversation, condensed:\n");
+        text.push_str(&recent.join("\n"));
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use herder_protocol::{FactId, LedgerEntryId, LedgerEntrySpec, Timestamp};
+
+    use super::*;
+
+    #[test]
+    fn a_moved_agent_is_seeded_with_its_ledger_memory_and_conversation() {
+        let entry = LedgerEntry {
+            entry_id: LedgerEntryId::new("e1"),
+            spec: LedgerEntrySpec {
+                goal: "Fix the padding".into(),
+                session: Some(LedgerSession {
+                    session_id: SessionId::new("s1"),
+                    host_id: HostId::new("mac"),
+                }),
+                status: LedgerStatus::Active,
+                decisions: vec!["Use the system inset".into()],
+                prs: Vec::new(),
+                open_questions: Vec::new(),
+            },
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        };
+        let fact = PersonalFact {
+            id: FactId::new("f1"),
+            text: "Prefers squash merges".into(),
+            learned_at: Timestamp::now(),
+        };
+        let text = seed_text(
+            "Rex",
+            "Answer briefly.",
+            &[entry],
+            &[fact],
+            &["person: how is the padding going?".into()],
+            true,
+        );
+        assert!(text.starts_with("[herder] You are Rex"));
+        assert!(text.contains("carry on here"));
+        assert!(text.contains("Answer briefly."));
+        assert!(text.contains(
+            "- [active] Fix the padding (e1), session s1 on mac; decisions: Use the system inset"
+        ));
+        assert!(text.contains("- Prefers squash merges (f1)"));
+        assert!(text.ends_with("person: how is the padding going?"));
+        let fresh = seed_text("Collie", "", &[], &[], &[], false);
+        assert!(fresh.contains("Your ledger: empty."));
+        assert!(fresh.contains("You start now"));
+    }
+
+    #[test]
+    fn a_long_message_is_quoted_on_one_line_and_cut() {
+        assert_eq!(quote("one\ntwo   three"), "one two three");
+        let long = "x".repeat(QUOTED + 10);
+        assert_eq!(quote(&long).chars().count(), QUOTED + 1);
+    }
+}
