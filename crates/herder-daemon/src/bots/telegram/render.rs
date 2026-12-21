@@ -315,8 +315,8 @@ fn chunks(markdown: &str) -> Vec<String> {
     for line in markdown.lines() {
         let mut line = line;
         loop {
-            let room = MESSAGE_CHARS - chunk.chars().count() - usize::from(!chunk.is_empty());
-            if line.chars().count() <= room {
+            let used = chunk.chars().count() + usize::from(!chunk.is_empty());
+            if used + line.chars().count() <= MESSAGE_CHARS {
                 if !chunk.is_empty() {
                     chunk.push('\n');
                 }
@@ -339,4 +339,24 @@ fn chunks(markdown: &str) -> Vec<String> {
         chunks.push(chunk);
     }
     chunks.iter().map(|chunk| html(chunk)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_message_is_closed_before_the_next_line() {
+        for markdown in [
+            format!("{}\nnext", "a".repeat(MESSAGE_CHARS)),
+            format!("{}\nnext", "a".repeat(2 * MESSAGE_CHARS)),
+            format!("{}\n\nnext", "a".repeat(MESSAGE_CHARS)),
+        ] {
+            let messages = chunks(&markdown);
+            for message in &messages {
+                assert!(message.chars().count() <= MESSAGE_CHARS);
+            }
+            assert!(messages.last().is_some_and(|m| m.ends_with("next")));
+        }
+    }
 }
