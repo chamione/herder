@@ -229,7 +229,9 @@ mod running {
         SlackApiUsersInfoResponse,
     };
 
-    use super::super::bridge::{Action, ChatFile, Earlier, Inbound, Place, Post};
+    use super::super::bridge::{
+        Action, Activity, ChatFile, Earlier, Inbound, Place, Post, StepState, Stopped,
+    };
     use super::super::fake::{FakeBridge, Sent};
     use super::super::runner::{self, Runner};
     use super::super::slack::{self, payload, render};
@@ -1354,6 +1356,118 @@ mod running {
         bot.posted(&chat.dm(), |post| post == &Post::Text("Stopped.".into()))
             .await;
         bot.status(SessionStatus::Idle).await;
+    }
+
+    /// Where a turn's activity shows in an agent chat, of what the bot sent.
+    fn activities(sent: &[Sent]) -> Vec<(usize, Option<String>, Activity)> {
+        sent.iter()
+            .enumerate()
+            .filter_map(|(at, sent)| match sent {
+                Sent::Activity {
+                    place,
+                    user_id,
+                    activity,
+                } if *place == dm() => Some((at, user_id.clone(), *activity)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_agent_chat_shows_the_turn_its_steps_and_its_title() {
+        let bot = Running::start(Chat::Slack, "agent.jsonl", HashMap::new()).await;
+        bot.bridge.agent();
+        bot.send(slack("dm_message.json")).await;
+        bot.posted(&dm(), answer("Fixed it.")).await;
+
+        // Slack shows the turn working, for Ada, in place of a "working…" message.
+        let sent = bot.bridge.sent();
+        assert!(
+            !sent.iter().any(|sent| matches!(
+                sent,
+                Sent::Post {
+                    post: Post::Working { .. },
+                    ..
+                }
+            )),
+            "{sent:#?}"
+        );
+        let shown = activities(&sent);
+        let [(_, ada, Activity::Working), (ready, _, Activity::Ready)] = shown.as_slice() else {
+            panic!("showed {shown:#?}");
+        };
+        assert_eq!(ada.as_deref(), Some(ADA));
+
+        // Each tool call is a step, running and then done or failed.
+        let steps: Vec<_> = sent
+            .iter()
+            .filter_map(|sent| match sent {
+                Sent::Step { place, step } if *place == dm() => {
+                    Some((step.title.as_str(), step.state))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("Read `src/login.rs`", StepState::Running),
+                ("Read `src/login.rs`", StepState::Done),
+                ("Ran `cargo test`", StepState::Running),
+                ("Ran `cargo test`", StepState::Failed),
+            ]
+        );
+
+        // The turn shows done before its answer follows.
+        let answered = sent
+            .iter()
+            .position(|sent| is_post(sent, &dm(), answer("Fixed it.")))
+            .unwrap();
+        assert!(*ready < answered, "{sent:#?}");
+
+        // The thread takes the session's title.
+        let session_id = bot.session().await.session_id;
+        let rename = CommandBody::RenameSession {
+            session_id,
+            title: "Login bug".into(),
+        };
+        bot.sessions
+            .handle(UserId::new("alice"), rename)
+            .await
+            .unwrap();
+        bot.bridge
+            .until(|sent| {
+                sent.contains(&Sent::Title {
+                    place: dm(),
+                    title: "Login bug".into(),
+                })
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn slacks_own_stop_interrupts_the_turn() {
+        assert_eq!(
+            slack("dm_stopped.json"),
+            Some(Inbound::Stopped(Stopped {
+                place: dm(),
+                user_id: ADA.into(),
+                direct: true,
+            }))
+        );
+        let bot = Running::start(Chat::Slack, "stop.jsonl", HashMap::new()).await;
+        bot.bridge.agent();
+        bot.send(slack("dm_message.json")).await;
+        bot.status(SessionStatus::Running).await;
+        bot.send(slack("dm_stopped.json")).await;
+        bot.posted(&dm(), text("Stopped.")).await;
+        bot.status(SessionStatus::Idle).await;
+        let shown = activities(&bot.bridge.sent());
+        assert_eq!(
+            shown.last().map(|(_, _, activity)| *activity),
+            Some(Activity::Ready),
+            "{shown:#?}"
+        );
     }
 
     async fn a_prompt_start_in_the_app_is_mirrored_into_the_thread(chat: Chat) {

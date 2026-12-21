@@ -17,6 +17,7 @@ mod fake;
 pub mod memory;
 pub mod runner;
 pub mod slack;
+pub mod steps;
 pub mod telegram;
 #[cfg(test)]
 mod tests;

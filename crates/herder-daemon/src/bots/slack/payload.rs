@@ -1,6 +1,7 @@
 //! What Slack sends a bot over Socket Mode, as [`Inbound`]s.
 //!
-//! The bot subscribes to `app_mention`, for channels, and `message.im`, for direct messages.
+//! The bot subscribes to `app_mention`, for channels, `message.im`, for direct messages, and
+//! `agent_session_stopped`, for Slack's own Stop on a turn it shows working.
 //! A message of a channel arrives as an `app_mention` when it mentions the bot, so channel
 //! messages that arrive as `message` events are dropped: a mention is never taken twice. Bots'
 //! messages, the bot's own among them, edits, deletions and other subtypes are dropped too.
@@ -16,6 +17,7 @@ use slack_morphism::prelude::{
 use super::render::CHOICES;
 use crate::bots::bridge::{
     Action, ChatFile, Earlier, Inbound, Message, Place, Press, RECENT_MESSAGES, RECENT_SECONDS,
+    Stopped,
 };
 
 /// The pushed event as a message for the bot whose user id is `me`; `None` for one it ignores.
@@ -78,6 +80,18 @@ pub fn push_event(event: SlackPushEventCallback, me: &str) -> Option<Inbound> {
                 mentioned: true,
                 text: text(mention.content.text.as_deref(), me),
                 files: files(mention.content.files),
+            }))
+        }
+        // Slack's own Stop, on a turn the bot showed working with `agents.sessions.setStatus`.
+        SlackEventCallbackBody::AgentSessionStopped(stopped) => {
+            let channel_id = stopped.channel.0;
+            Some(Inbound::Stopped(Stopped {
+                place: Place {
+                    channel_id: channel_id.clone(),
+                    thread_id: stopped.thread_ts?.0,
+                },
+                user_id: stopped.user?.0,
+                direct: channel_id.starts_with('D'),
             }))
         }
         _ => None,

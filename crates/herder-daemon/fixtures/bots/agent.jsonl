@@ -1,0 +1,9 @@
+# A turn whose tool calls a chat with its own agent status shows as steps: one passes, one fails.
+{"expect": {"type": "send_prompt", "turn_id": "turn-1", "text": "Fix the login bug"}}
+{"emit": {"type": "turn_started", "turn_id": "turn-1"}}
+{"emit": {"type": "item_completed", "item": {"id": "item-1", "turn_id": "turn-1", "body": {"type": "tool_call", "name": "Read", "input": {"file_path": "/work/app/src/login.rs"}}}}}
+{"emit": {"type": "item_completed", "item": {"id": "item-2", "turn_id": "turn-1", "body": {"type": "tool_result", "call_id": "item-1", "output": "fn login() {}", "is_error": false}}}}
+{"emit": {"type": "item_completed", "item": {"id": "item-3", "turn_id": "turn-1", "body": {"type": "tool_call", "name": "Bash", "input": {"command": "cargo test"}}}}}
+{"emit": {"type": "item_completed", "item": {"id": "item-4", "turn_id": "turn-1", "body": {"type": "tool_result", "call_id": "item-3", "output": "1 failed", "is_error": true}}}}
+{"emit": {"type": "item_completed", "item": {"id": "item-5", "turn_id": "turn-1", "body": {"type": "assistant_message", "text": "Fixed it."}}}}
+{"emit": {"type": "turn_completed", "turn_id": "turn-1"}}

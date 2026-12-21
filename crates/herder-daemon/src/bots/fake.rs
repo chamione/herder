@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use tokio::sync::watch;
 
-use super::bridge::{self, Bridge, ChatFile, Earlier, HistoryError, Place, Post};
+use super::bridge::{self, Activity, Bridge, ChatFile, Earlier, HistoryError, Place, Post, Step};
 
 /// Something the bot sent.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +43,20 @@ pub enum Sent {
         name: String,
         data: Vec<u8>,
     },
+    /// What a thread's session is doing, as a chat with its own agent status shows it.
+    Activity {
+        place: Place,
+        user_id: Option<String>,
+        activity: Activity,
+    },
+    Step {
+        place: Place,
+        step: Step,
+    },
+    Title {
+        place: Place,
+        title: String,
+    },
 }
 
 /// A chat that records everything sent to it.
@@ -52,6 +66,8 @@ pub struct FakeBridge {
     files: HashMap<String, Vec<u8>>,
     /// Whether it refuses uploads, as a chat that is down or full does.
     refuses_uploads: AtomicBool,
+    /// Whether it shows a turn's activity and steps itself, as Slack's agents do.
+    agent: AtomicBool,
     /// What reading each thread answers.
     threads: Mutex<HashMap<Place, Result<Vec<Earlier>, HistoryError>>>,
     /// What reading each channel's latest messages answers, by channel.
@@ -64,6 +80,7 @@ impl FakeBridge {
             sent: watch::Sender::new(Vec::new()),
             files,
             refuses_uploads: AtomicBool::new(false),
+            agent: AtomicBool::new(false),
             threads: Mutex::default(),
             channels: Mutex::default(),
         }
@@ -72,6 +89,11 @@ impl FakeBridge {
     /// Refuses every upload from now on.
     pub fn refuse_uploads(&self) {
         self.refuses_uploads.store(true, Ordering::Relaxed);
+    }
+
+    /// Shows each turn's activity and steps itself from now on, as Slack's agents do.
+    pub fn agent(&self) {
+        self.agent.store(true, Ordering::Relaxed);
     }
 
     /// Makes reading the latest messages of `channel_id` answer `messages`, oldest first, each
@@ -268,5 +290,44 @@ impl Bridge for FakeBridge {
     fn channel_name<'a>(&'a self, place: &'a Place) -> BoxFuture<'a, Option<String>> {
         let name = format!("{}-name", place.channel_id);
         Box::pin(async move { Some(name) })
+    }
+
+    /// Records the activity of an agent chat; a plain chat shows none.
+    fn activity<'a>(
+        &'a self,
+        place: &'a Place,
+        user_id: Option<&'a str>,
+        activity: Activity,
+    ) -> BoxFuture<'a, bool> {
+        let agent = self.agent.load(Ordering::Relaxed);
+        if agent {
+            self.record(Sent::Activity {
+                place: place.clone(),
+                user_id: user_id.map(str::to_owned),
+                activity,
+            });
+        }
+        Box::pin(async move { agent })
+    }
+
+    fn step<'a>(
+        &'a self,
+        place: &'a Place,
+        _user_id: Option<&'a str>,
+        step: &'a Step,
+    ) -> BoxFuture<'a, ()> {
+        self.record(Sent::Step {
+            place: place.clone(),
+            step: step.clone(),
+        });
+        Box::pin(async {})
+    }
+
+    fn title<'a>(&'a self, place: &'a Place, title: &'a str) -> BoxFuture<'a, ()> {
+        self.record(Sent::Title {
+            place: place.clone(),
+            title: title.to_owned(),
+        });
+        Box::pin(async {})
     }
 }

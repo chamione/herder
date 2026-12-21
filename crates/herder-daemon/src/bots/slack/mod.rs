@@ -6,7 +6,15 @@
 //! interactivity, for its buttons. To read the thread or channel it is mentioned in, it needs
 //! `channels:history`, `groups:history` and `mpim:history` too, and `users:read` to name who
 //! wrote there; without them it answers still, from the mention alone.
+//!
+//! As a Slack agent, with the agent view on, the `assistant:write` scope and the event
+//! `agent_session_stopped`, it works the way Slack's agents do: a turn shows working with
+//! Slack's own loading indicator and Stop, its tool calls stream in as a plan of steps, and its
+//! threads take their sessions' titles. A workspace or app without that gets the "working…"
+//! message and its Stop button instead. The manifest the apps give for a new bot
+//! (`BotSetup.slackManifest`) sets all of it up.
 
+pub mod agent;
 pub mod mrkdwn;
 pub mod payload;
 pub mod render;
@@ -23,8 +31,8 @@ use slack_morphism::prelude::*;
 use tokio::sync::mpsc;
 
 use super::bridge::{
-    self, Bridge, ChatFile, ConnectError, Connection, Earlier, HistoryError, Inbound, Place, Post,
-    RECENT_MESSAGES,
+    self, Activity, Bridge, ChatFile, ConnectError, Connection, Earlier, HistoryError, Inbound,
+    Place, Post, RECENT_MESSAGES, Step,
 };
 use crate::session::publish::media_type;
 
@@ -54,13 +62,12 @@ pub async fn connect(
         .map_err(|err| ConnectError::Failed(format!("cannot set up TLS: {err}")))?;
     let client = Arc::new(SlackClient::new(connector));
     let token = SlackApiToken::new(bot_token.expose().to_owned().into());
-    let me = client
+    let tested = client
         .open_session(&token)
         .auth_test()
         .await
-        .map_err(|err| refused("the bot token", err))?
-        .user_id
-        .0;
+        .map_err(|err| refused("the bot token", err))?;
+    let me = tested.user_id.0;
     let (sender, inbound) = mpsc::channel(INBOUND);
     let environment = Arc::new(
         SlackClientEventsListenerEnvironment::new(Arc::clone(&client))
@@ -86,6 +93,7 @@ pub async fn connect(
     listener.start().await;
     Ok(Connection {
         bridge: Arc::new(Slack {
+            agent: agent::Agent::new(Arc::clone(&client), token.clone(), tested.team_id.0),
             client,
             token,
             me,
@@ -160,6 +168,8 @@ struct Slack {
     me: String,
     /// The names of the people the bot has looked up, by user id.
     names: Mutex<HashMap<String, String>>,
+    /// Its agent experience.
+    agent: agent::Agent,
 }
 
 impl Slack {
@@ -455,6 +465,29 @@ impl Bridge for Slack {
             let info = self.session().conversations_info(&ask).await.ok()?;
             info.channel.name
         })
+    }
+
+    fn activity<'a>(
+        &'a self,
+        place: &'a Place,
+        user_id: Option<&'a str>,
+        activity: Activity,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(self.agent.activity(place, user_id, activity))
+    }
+
+    fn step<'a>(
+        &'a self,
+        place: &'a Place,
+        user_id: Option<&'a str>,
+        step: &'a Step,
+    ) -> BoxFuture<'a, ()> {
+        self.agent.step(place, user_id, step);
+        Box::pin(async {})
+    }
+
+    fn title<'a>(&'a self, place: &'a Place, title: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(self.agent.title(place, title))
     }
 }
 

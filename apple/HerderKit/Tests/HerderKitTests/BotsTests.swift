@@ -283,7 +283,8 @@ struct BotsTests {
         let manifest = BotSetup.slackManifest(name: "trash-can")
         #expect(manifest.contains("display_name: trash-can"))
         #expect(manifest.contains("socket_mode_enabled: true"))
-        for needed in ["app_mentions:read", "chat:write", "files:read", "files:write", "im:history", "channels:history", "groups:history", "mpim:history", "users:read", "- app_mention", "- message.im"] {
+        for needed in ["app_mentions:read", "chat:write", "files:read", "files:write", "im:history", "channels:history", "groups:history", "mpim:history", "users:read", "- app_mention", "- message.im",
+                       "agent_view:", "assistant:write", "- agent_session_stopped"] {
             #expect(manifest.contains(needed), "\(needed)")
         }
     }

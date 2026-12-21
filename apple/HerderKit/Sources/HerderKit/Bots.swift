@@ -460,7 +460,9 @@ final class BotSetup {
 
     /// The Slack app manifest to create the bot's app from: its bot user, the scopes and events
     /// the daemon uses, interactivity for its buttons, and Socket Mode, so the machine needs no
-    /// public address.
+    /// public address. Its agent view makes it one of Slack's agents: listed under Agents, with
+    /// Slack's own working indicator, Stop, and steps for each turn, and prompts that ask for
+    /// the bot's commands.
     nonisolated static func slackManifest(name: String) -> String {
         let name = name.trimmingCharacters(in: .whitespaces).isEmpty ? "herder" : name.trimmingCharacters(in: .whitespaces)
         return """
@@ -474,10 +476,20 @@ final class BotSetup {
           bot_user:
             display_name: \(name)
             always_online: true
+          agent_view:
+            agent_description: Runs your herder coding agents. Ask for a change in a direct message or a thread, watch its steps, and approve its tools.
+            suggested_prompts:
+              - title: What's running?
+                message: status
+              - title: Recent sessions
+                message: sessions
+              - title: What can you do?
+                message: help
         oauth_config:
           scopes:
             bot:
               - app_mentions:read
+              - assistant:write
               - channels:history
               - chat:write
               - files:read
@@ -490,6 +502,7 @@ final class BotSetup {
         settings:
           event_subscriptions:
             bot_events:
+              - agent_session_stopped
               - app_mention
               - message.im
           interactivity:

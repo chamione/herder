@@ -46,8 +46,10 @@ use tracing::warn;
 
 use super::Bindings;
 use super::bridge::{
-    Action, Bridge, ChatFile, Earlier, HistoryError, Inbound, Message, Place, Post, Press,
+    Action, Activity, Bridge, ChatFile, Earlier, HistoryError, Inbound, Message, Place, Post,
+    Press, Step, StepState, Stopped,
 };
+use super::steps;
 use crate::session::SessionManager;
 
 /// How many lines of an answer are posted before Full answer.
@@ -125,6 +127,14 @@ pub struct Runner {
     seen: HashMap<Place, String>,
     /// The threads the bot has said it cannot read.
     unreadable: HashSet<Place>,
+    /// The threads whose chat shows their running turn's activity itself, in place of a
+    /// "working…" message, with what it shows.
+    agent: HashMap<Place, Activity>,
+    /// Who wrote or pressed last in each thread, by their user id in the chat: whose turn the
+    /// chat shows working.
+    prompters: HashMap<Place, String>,
+    /// The titles of each session's tool calls the chat shows running, by item.
+    calls: HashMap<SessionId, HashMap<ItemId, String>>,
 }
 
 impl Runner {
@@ -150,6 +160,9 @@ impl Runner {
             directs: HashMap::new(),
             seen: HashMap::new(),
             unreadable: HashSet::new(),
+            agent: HashMap::new(),
+            prompters: HashMap::new(),
+            calls: HashMap::new(),
         }
     }
 
@@ -181,6 +194,7 @@ impl Runner {
                 received = inbound.recv() => match received {
                     Some(Inbound::Message(message)) => self.message(message).await,
                     Some(Inbound::Press(press)) => self.press(press).await,
+                    Some(Inbound::Stopped(stopped)) => self.stopped(stopped).await,
                     None => return,
                 },
                 event = events.recv() => match event {
@@ -208,6 +222,8 @@ impl Runner {
             self.directs
                 .insert(message.user_id.clone(), message.place.channel_id.clone());
         }
+        self.prompters
+            .insert(message.place.clone(), message.user_id.clone());
         self.adopt(&message.place).await;
         let by = self.by(&user);
         if let Some(session_id) = self.links.get(&message.place).cloned() {
@@ -275,6 +291,8 @@ impl Runner {
             return;
         };
         self.adopt(&press.place).await;
+        self.prompters
+            .insert(press.place.clone(), press.user_id.clone());
         let by = self.by(&user);
         let command = match press.action {
             Action::Stop { session_id } => CommandBody::Interrupt { session_id },
@@ -372,6 +390,27 @@ impl Runner {
     // Commands.
 
     /// Answers `command`, which `message` gave.
+    /// The chat's own Stop stops the thread's running turn, as its Stop button does.
+    async fn stopped(&mut self, stopped: Stopped) {
+        match self.links.get(&stopped.place).cloned() {
+            Some(session_id) => {
+                let press = Press {
+                    place: stopped.place,
+                    user_id: stopped.user_id,
+                    direct: stopped.direct,
+                    action: Action::Stop { session_id },
+                };
+                self.press(press).await;
+            }
+            // Nothing of the bot's runs there: the chat shows nothing running either.
+            None => {
+                self.bridge
+                    .activity(&stopped.place, None, Activity::Ready)
+                    .await;
+            }
+        }
+    }
+
     async fn command(&mut self, command: Command<'_>, message: &Message) {
         let place = &message.place;
         let post = match command {
@@ -773,6 +812,13 @@ impl Runner {
             self.post(place, &Post::Text(err.message)).await;
             return;
         }
+        let activity = match self.statuses.get(session_id) {
+            Some(&status) => activity_of(status).unwrap_or(Activity::Working),
+            None => Activity::Working,
+        };
+        if self.show(place, activity).await {
+            return;
+        }
         if !self.has_working(session_id, place) {
             let status = self.statuses.get(session_id).copied();
             let status = status.and_then(working_status).unwrap_or("working…");
@@ -1029,10 +1075,56 @@ impl Runner {
                 ItemBody::AssistantMessage { text } => {
                     self.answers.insert(session_id, (item.id, text));
                 }
+                ItemBody::ToolCall { name, input } => {
+                    let title = steps::title(&name, &input);
+                    self.calls
+                        .entry(session_id.clone())
+                        .or_default()
+                        .insert(item.id.clone(), title.clone());
+                    let step = Step {
+                        id: item.id.to_string(),
+                        title,
+                        state: StepState::Running,
+                    };
+                    self.step(&session_id, &step).await;
+                }
+                ItemBody::ToolResult {
+                    call_id, is_error, ..
+                } => {
+                    let Some(title) = self
+                        .calls
+                        .get_mut(&session_id)
+                        .and_then(|calls| calls.remove(&call_id))
+                    else {
+                        return;
+                    };
+                    let step = Step {
+                        id: call_id.to_string(),
+                        title,
+                        state: if is_error {
+                            StepState::Failed
+                        } else {
+                            StepState::Done
+                        },
+                    };
+                    self.step(&session_id, &step).await;
+                }
                 _ => {}
             },
+            EventBody::TitleChanged { title, .. } => {
+                for place in self.threads.get(&session_id).cloned().unwrap_or_default() {
+                    self.bridge.title(&place, &title).await;
+                }
+            }
             EventBody::SessionStatusChanged { status, .. } => {
                 self.statuses.insert(session_id.clone(), status);
+                if let Some(activity) = activity_of(status) {
+                    for place in self.turns.get(&session_id).cloned().unwrap_or_default() {
+                        if self.agent.contains_key(&place) {
+                            self.show(&place, activity).await;
+                        }
+                    }
+                }
                 let Some(text) = working_status(status) else {
                     return;
                 };
@@ -1266,7 +1358,11 @@ impl Runner {
             }
         };
         self.answers.remove(session_id);
+        self.calls.remove(session_id);
         for place in &places {
+            if self.show(place, Activity::Working).await {
+                continue;
+            }
             if !self.has_working(session_id, place) {
                 self.post_working(session_id, place, "working…").await;
             }
@@ -1291,7 +1387,11 @@ impl Runner {
                 warn!(bot_id = %self.bot.bot_id, "cannot delete a message: {err}");
             }
         }
+        self.calls.remove(session_id);
         for place in &places {
+            if self.agent.contains_key(place) {
+                self.show(place, Activity::Ready).await;
+            }
             self.post(place, &post).await;
         }
     }
@@ -1399,6 +1499,32 @@ impl Runner {
             .or_else(|| self.threads.get(session_id))
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Has the chat show `activity` in `place` itself, unless it shows it already; whether it
+    /// does.
+    async fn show(&mut self, place: &Place, activity: Activity) -> bool {
+        if self.agent.get(place) == Some(&activity) {
+            return true;
+        }
+        let user_id = self.prompters.get(place).map(String::as_str);
+        let shown = self.bridge.activity(place, user_id, activity).await;
+        if shown && activity != Activity::Ready {
+            self.agent.insert(place.clone(), activity);
+        } else {
+            self.agent.remove(place);
+        }
+        shown
+    }
+
+    /// Shows `step` of `session_id`'s running turn where the chat shows the turn itself.
+    async fn step(&self, session_id: &SessionId, step: &Step) {
+        for place in self.turns.get(session_id).into_iter().flatten() {
+            if self.agent.contains_key(place) {
+                let user_id = self.prompters.get(place).map(String::as_str);
+                self.bridge.step(place, user_id, step).await;
+            }
+        }
     }
 
     fn has_working(&self, session_id: &SessionId, place: &Place) -> bool {
@@ -1729,6 +1855,18 @@ fn place_of(thread: &ThreadLink) -> Place {
 
 /// What the "working…" message says while a session is in `status`; `None` when it says
 /// nothing new.
+/// What a chat that shows a turn's activity itself shows of a session in `status`; `None`
+/// for a status that ends no turn, which the turn's end shows.
+fn activity_of(status: SessionStatus) -> Option<Activity> {
+    match status {
+        SessionStatus::Running | SessionStatus::WaitingForCapacity | SessionStatus::NeedsLogin => {
+            Some(Activity::Working)
+        }
+        SessionStatus::NeedsYou => Some(Activity::Waiting),
+        _ => None,
+    }
+}
+
 fn working_status(status: SessionStatus) -> Option<&'static str> {
     match status {
         SessionStatus::Running => Some("working…"),

@@ -30,6 +30,51 @@ pub enum Inbound {
     Message(Message),
     /// A person pressed one of the bot's buttons.
     Press(Press),
+    /// A person pressed the chat's own Stop on the turn running in a thread, as a chat that
+    /// shows a turn's [`Activity`] itself offers.
+    Stopped(Stopped),
+}
+
+/// A press of the chat's own Stop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stopped {
+    /// The thread whose turn it stops.
+    pub place: Place,
+    /// Who pressed it, by their user id in the chat.
+    pub user_id: String,
+    /// Whether it was in a direct message with the bot.
+    pub direct: bool,
+}
+
+/// What a thread's session is doing, as a chat with its own agent status shows it: Slack's
+/// loading indicator and Stop, for one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    /// A turn runs.
+    Working,
+    /// The turn waits for a person: an approval or an answer.
+    Waiting,
+    /// No turn runs; the session takes the next prompt.
+    Ready,
+}
+
+/// A step of a running turn: a tool call, as a chat that shows a turn's steps shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    /// The tool call's item, the same for each of its updates.
+    pub id: String,
+    /// What it does, such as "Read `src/main.rs`".
+    pub title: String,
+    /// How far it got.
+    pub state: StepState,
+}
+
+/// How far a [`Step`] got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepState {
+    Running,
+    Done,
+    Failed,
 }
 
 /// A person's message. The bridge drops the bot's own messages and other bots'.
@@ -312,4 +357,30 @@ pub trait Bridge: Send + Sync + 'static {
     fn link<'a>(&'a self, place: &'a Place) -> BoxFuture<'a, Option<String>>;
     /// The name of the channel or group of `place`, such as `general`, if the chat tells it.
     fn channel_name<'a>(&'a self, place: &'a Place) -> BoxFuture<'a, Option<String>>;
+    /// Shows `activity` in `place` the chat's own way, for the turn the person `user_id`
+    /// started, when known; resolves to whether it did. Where it did not, the runner posts
+    /// [`Post::Working`] instead. [`Activity::Ready`] ends what [`Bridge::step`] showed, so the
+    /// turn's answer follows it.
+    fn activity<'a>(
+        &'a self,
+        _place: &'a Place,
+        _user_id: Option<&'a str>,
+        _activity: Activity,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+    /// Shows `step` of the turn running in `place`, where [`Bridge::activity`] showed it
+    /// working.
+    fn step<'a>(
+        &'a self,
+        _place: &'a Place,
+        _user_id: Option<&'a str>,
+        _step: &'a Step,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+    /// Names the thread `place` `title`, where the chat lists its threads with the bot by name.
+    fn title<'a>(&'a self, _place: &'a Place, _title: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }

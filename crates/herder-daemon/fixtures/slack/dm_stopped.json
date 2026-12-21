@@ -1,0 +1,37 @@
+{
+  "envelope_id": "e9",
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": "",
+  "payload": {
+    "token": "verification-token-unused",
+    "team_id": "T0HERDER01",
+    "context_team_id": "T0HERDER01",
+    "api_app_id": "A0HERDER01",
+    "event": {
+      "type": "agent_session_stopped",
+      "channel": "D0ADA00001",
+      "thread_ts": "1761400000.000100",
+      "streaming_message_ts": [
+        "1761400001.000200"
+      ],
+      "user": "U0ADA00001",
+      "event_ts": "1761400009.000900"
+    },
+    "type": "event_callback",
+    "event_id": "Ev0009",
+    "event_time": 1761400000,
+    "authorizations": [
+      {
+        "enterprise_id": null,
+        "team_id": "T0HERDER01",
+        "user_id": "U0BOT00001",
+        "is_bot": true,
+        "is_enterprise_install": false
+      }
+    ],
+    "is_ext_shared_channel": false,
+    "event_context": "4-eyJldCI6Im1lc3NhZ2UifQ"
+  }
+}
