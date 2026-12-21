@@ -35,6 +35,9 @@ jobs:
       # display.
       - name: Install GTK, libadwaita and Xvfb
         run: |
+          # The runner image's Microsoft repo sometimes answers 403, failing the update;
+          # nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libadwaita-1-dev xvfb
       # The Durable Object relay (deploy/cloudflare-relay) runs in a local workerd, for its

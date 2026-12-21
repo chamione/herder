@@ -65,6 +65,9 @@ jobs:
         env:
           SNAP_FILE: ${{ steps.build.outputs.snap }}
         run: |
+          # The runner image's Microsoft repo sometimes answers 403, failing the update;
+          # nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends xvfb imagemagick openssl
           sudo snap install --dangerous "dist/$SNAP_FILE"
