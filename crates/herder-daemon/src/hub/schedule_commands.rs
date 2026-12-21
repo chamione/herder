@@ -1,6 +1,7 @@
 //! Schedule commands a host carries for one of its people (`HostMessage::ScheduleCommand`),
 //! from an agent's `schedule` tool: a host's own device is never an owner on the hub, so this
-//! is how a session changes jobs, as the person who prompted it.
+//! is how a session changes jobs, as the person who prompted it. Personal agent commands are
+//! carried and authorized the same way ([`authorize_carried`]).
 //!
 //! The hub takes one only from a host its owner owns, as the host's latest facts say, and
 //! authorizes it as it would the person's own client; the fleet then applies it as it
@@ -46,13 +47,26 @@ async fn run(
     person: &PersonId,
     command: CommandBody,
 ) -> Result<CommandResult, ErrorInfo> {
+    let user_id = authorize_carried(shared, owners, person, &command, "schedule commands")?;
+    shared.fleet.schedule_command(&user_id, command).await
+}
+
+/// Authorizes `command`, carried by a host whose latest facts name `owners`, for `person`: the
+/// host must be one of the hub owner's machines, and the person on the hub with a role that
+/// may run it, as from their own client. `what` names the commands, for the refusal.
+pub(super) fn authorize_carried(
+    shared: &Shared,
+    owners: &[PersonId],
+    person: &PersonId,
+    command: &CommandBody,
+    what: &str,
+) -> Result<UserId, ErrorInfo> {
     let owner_of =
         |person: &PersonId| shared.auth.role(&UserId::new(person.as_str())) == Some(Role::Owner);
     if !owners.iter().any(owner_of) {
-        return Err(forbidden(
-            "this machine is not one of the hub owner's machines, so it carries no schedule \
-             commands",
-        ));
+        return Err(forbidden(&format!(
+            "this machine is not one of the hub owner's machines, so it carries no {what}"
+        )));
     }
     let user_id = UserId::new(person.as_str());
     let Some(role) = shared.auth.role(&user_id) else {
@@ -60,8 +74,8 @@ async fn run(
             "the person who prompted this session is not on the hub; an owner invites them",
         ));
     };
-    auth::authorize(role, &command)?;
-    shared.fleet.schedule_command(&user_id, command).await
+    auth::authorize(role, command)?;
+    Ok(user_id)
 }
 
 fn forbidden(message: &str) -> ErrorInfo {

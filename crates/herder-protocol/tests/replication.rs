@@ -166,6 +166,7 @@ impl Host {
             | HubMessage::HubSessions(_)
             | HubMessage::SessionMessage(_)
             | HubMessage::SessionMessageResult(_)
+            | HubMessage::PersonalAgentCommandResult(_)
             | HubMessage::Unknown => Vec::new(),
         }
     }
@@ -308,6 +309,7 @@ impl Hub {
             | HostMessage::ListHubSessions(_)
             | HostMessage::SessionMessage(_)
             | HostMessage::SessionMessageResult(_)
+            | HostMessage::PersonalAgentCommand(_)
             | HostMessage::Unknown => Vec::new(),
         }
     }

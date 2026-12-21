@@ -2256,6 +2256,84 @@
           ]
         },
         {
+          "description": "The sender's personal agent, answering `get_personal_agent`, `set_personal_agent_name`\nand `set_personal_agent_defaults`.",
+          "type": "object",
+          "properties": {
+            "agent": {
+              "description": "The agent.",
+              "$ref": "#/$defs/PersonalAgent"
+            },
+            "type": {
+              "type": "string",
+              "const": "personal_agent"
+            }
+          },
+          "required": [
+            "type",
+            "agent"
+          ]
+        },
+        {
+          "description": "The sender's personal agent ledger, answering `list_ledger`.",
+          "type": "object",
+          "properties": {
+            "entries": {
+              "description": "Every entry, most recently changed first.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/LedgerEntry"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "ledger"
+            }
+          },
+          "required": [
+            "type",
+            "entries"
+          ]
+        },
+        {
+          "description": "A ledger entry as kept, answering `put_ledger_entry`.",
+          "type": "object",
+          "properties": {
+            "entry": {
+              "description": "The entry.",
+              "$ref": "#/$defs/LedgerEntry"
+            },
+            "type": {
+              "type": "string",
+              "const": "ledger_entry"
+            }
+          },
+          "required": [
+            "type",
+            "entry"
+          ]
+        },
+        {
+          "description": "What the sender's personal agent remembers about them, answering\n`get_personal_memory`, `set_personal_fact` and `delete_personal_fact`.",
+          "type": "object",
+          "properties": {
+            "facts": {
+              "description": "Every fact, oldest first; an edited fact keeps its place.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PersonalFact"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "personal_memory"
+            }
+          },
+          "required": [
+            "type",
+            "facts"
+          ]
+        },
+        {
           "description": "The provider logins a hub's CLIProxyAPI holds, answering `list_provider_logins` and\n`complete_provider_login`.",
           "type": "object",
           "properties": {
@@ -4451,6 +4529,120 @@
         "host_name"
       ]
     },
+    "LedgerEntry": {
+      "description": "One piece of work in a person's ledger.",
+      "type": "object",
+      "properties": {
+        "created_at": {
+          "description": "When it was written first.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "decisions": {
+          "description": "Decisions made along the way, oldest first.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "entry_id": {
+          "description": "The entry.",
+          "$ref": "#/$defs/LedgerEntryId"
+        },
+        "goal": {
+          "description": "What the work is for, on one line.",
+          "type": "string"
+        },
+        "open_questions": {
+          "description": "Questions still open, for the agent or its person.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "prs": {
+          "description": "The pull requests it opened, by URL.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "session": {
+          "description": "The session doing it; absent before one starts.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LedgerSession"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "description": "Where it stands.",
+          "$ref": "#/$defs/LedgerStatus"
+        },
+        "updated_at": {
+          "description": "When it was last changed.",
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "entry_id",
+        "goal",
+        "status",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "LedgerEntryId": {
+      "description": "Identifies an entry of a personal agent's ledger, on its hub; a ULID string, opaque.",
+      "type": "string"
+    },
+    "LedgerSession": {
+      "description": "The session a ledger entry's work runs in.",
+      "type": "object",
+      "properties": {
+        "host_id": {
+          "description": "The machine it runs on.",
+          "$ref": "#/$defs/HostId"
+        },
+        "session_id": {
+          "description": "The session.",
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "session_id",
+        "host_id"
+      ]
+    },
+    "LedgerStatus": {
+      "description": "Where a piece of work in the ledger stands.",
+      "oneOf": [
+        {
+          "description": "Being worked on.",
+          "type": "string",
+          "const": "active"
+        },
+        {
+          "description": "Waiting: on its person's decision, a machine, or other work.",
+          "type": "string",
+          "const": "blocked"
+        },
+        {
+          "description": "Finished: merged, deployed, or answered.",
+          "type": "string",
+          "const": "done"
+        },
+        {
+          "description": "Given up, or no longer wanted.",
+          "type": "string",
+          "const": "dropped"
+        }
+      ]
+    },
     "LibrarySkill": {
       "description": "A skill of the library.",
       "type": "object",
@@ -4887,6 +5079,56 @@
         "role",
         "passkeys",
         "devices"
+      ]
+    },
+    "PersonalAgent": {
+      "description": "A person's personal agent, answering `get_personal_agent`, `set_personal_agent_name` and\n`set_personal_agent_defaults`.",
+      "type": "object",
+      "properties": {
+        "default_name": {
+          "description": "The hub's default name, which owners set; [`DEFAULT_AGENT_NAME`] until they do.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The agent's name: the one its person gave it, or else the hub's default.",
+          "type": "string"
+        },
+        "named": {
+          "description": "Whether its person named it; false while it has the hub's default.",
+          "type": "boolean"
+        },
+        "prompt": {
+          "description": "The hub's agent prompt, which every personal agent on it gets; empty until an owner\nwrites one.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "default_name"
+      ]
+    },
+    "PersonalFact": {
+      "description": "One fact a person's agent remembers about them.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The fact, within its person's memory.",
+          "$ref": "#/$defs/FactId"
+        },
+        "learned_at": {
+          "description": "When it was learned, or last changed.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "text": {
+          "description": "The fact: one line, at most [`MAX_PERSONAL_FACT_CHARS`].",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "learned_at"
       ]
     },
     "PrState": {

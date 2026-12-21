@@ -77,4 +77,6 @@ id! {
     BotId,
     /// Identifies a fact a bot remembers, within its bot; a ULID string, opaque to receivers.
     FactId,
+    /// Identifies an entry of a personal agent's ledger, on its hub; a ULID string, opaque.
+    LedgerEntryId,
 }

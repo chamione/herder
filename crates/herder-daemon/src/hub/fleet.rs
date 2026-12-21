@@ -132,6 +132,16 @@ impl Fleet {
         self.schedules.command(user_id, command).await
     }
 
+    /// Applies a personal agent command for `user_id`, whom it is authorized for: from their
+    /// own client, or carried by one of their hosts for their agent.
+    pub(super) async fn personal_agent_command(
+        &self,
+        user_id: &UserId,
+        command: CommandBody,
+    ) -> Result<CommandResult, ErrorInfo> {
+        super::personal_agent::command(&self.store, user_id, command).await
+    }
+
     /// Answers web artifact commands with `web`; once.
     pub(crate) fn use_web(&self, web: Arc<super::web_admin::WebAdmin>) {
         let _ = self.web.set(web);
@@ -616,6 +626,17 @@ impl Backend for Fleet {
             | CommandBody::SetScheduledJobs { .. } => {
                 return self.schedule_command(by, command).await;
             }
+            CommandBody::GetPersonalAgent
+            | CommandBody::SetPersonalAgentName { .. }
+            | CommandBody::SetPersonalAgentDefaults { .. }
+            | CommandBody::ListLedger
+            | CommandBody::PutLedgerEntry { .. }
+            | CommandBody::DeleteLedgerEntry { .. }
+            | CommandBody::GetPersonalMemory
+            | CommandBody::SetPersonalFact { .. }
+            | CommandBody::DeletePersonalFact { .. } => {
+                return self.personal_agent_command(by, command).await;
+            }
             CommandBody::ListProviderLogins
             | CommandBody::StartProviderLogin { .. }
             | CommandBody::CompleteProviderLogin { .. }
@@ -739,6 +760,15 @@ fn target(command: &CommandBody) -> Option<&SessionId> {
         | CommandBody::DeleteSchedule { .. }
         | CommandBody::GetScheduledJobs
         | CommandBody::SetScheduledJobs { .. }
+        | CommandBody::GetPersonalAgent
+        | CommandBody::SetPersonalAgentName { .. }
+        | CommandBody::SetPersonalAgentDefaults { .. }
+        | CommandBody::ListLedger
+        | CommandBody::PutLedgerEntry { .. }
+        | CommandBody::DeleteLedgerEntry { .. }
+        | CommandBody::GetPersonalMemory
+        | CommandBody::SetPersonalFact { .. }
+        | CommandBody::DeletePersonalFact { .. }
         | CommandBody::ListProviderLogins
         | CommandBody::StartProviderLogin { .. }
         | CommandBody::CompleteProviderLogin { .. }

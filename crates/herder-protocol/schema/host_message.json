@@ -482,6 +482,20 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "A personal agent command for one of the host's people, from their personal agent's\nsession; answered with [`HubMessage::PersonalAgentCommandResult`]. See\n[`crate::PersonalAgentCommand`].",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "personal_agent_command"
+        }
+      },
+      "$ref": "#/$defs/PersonalAgentCommand",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
@@ -1565,6 +1579,10 @@
         "after_seq"
       ]
     },
+    "FactId": {
+      "description": "Identifies a fact a bot remembers, within its bot; a ULID string, opaque to receivers.",
+      "type": "string"
+    },
     "HostFacts": {
       "description": "What a host is and has, as it reports it to its hub with\n[`crate::HostMessage::HostFacts`]: after the hub's hello, and again whenever any of it\nchanges. Replaces what it reported before.",
       "type": "object",
@@ -1796,6 +1814,103 @@
         "body"
       ]
     },
+    "LedgerEntryId": {
+      "description": "Identifies an entry of a personal agent's ledger, on its hub; a ULID string, opaque.",
+      "type": "string"
+    },
+    "LedgerEntrySpec": {
+      "description": "What the agent writes in a ledger entry: every field of it but its id and times.",
+      "type": "object",
+      "properties": {
+        "decisions": {
+          "description": "Decisions made along the way, oldest first.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "goal": {
+          "description": "What the work is for, on one line.",
+          "type": "string"
+        },
+        "open_questions": {
+          "description": "Questions still open, for the agent or its person.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "prs": {
+          "description": "The pull requests it opened, by URL.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "session": {
+          "description": "The session doing it; absent before one starts.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LedgerSession"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "description": "Where it stands.",
+          "$ref": "#/$defs/LedgerStatus"
+        }
+      },
+      "required": [
+        "goal",
+        "status"
+      ]
+    },
+    "LedgerSession": {
+      "description": "The session a ledger entry's work runs in.",
+      "type": "object",
+      "properties": {
+        "host_id": {
+          "description": "The machine it runs on.",
+          "$ref": "#/$defs/HostId"
+        },
+        "session_id": {
+          "description": "The session.",
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "session_id",
+        "host_id"
+      ]
+    },
+    "LedgerStatus": {
+      "description": "Where a piece of work in the ledger stands.",
+      "oneOf": [
+        {
+          "description": "Being worked on.",
+          "type": "string",
+          "const": "active"
+        },
+        {
+          "description": "Waiting: on its person's decision, a machine, or other work.",
+          "type": "string",
+          "const": "blocked"
+        },
+        {
+          "description": "Finished: merged, deployed, or answered.",
+          "type": "string",
+          "const": "done"
+        },
+        {
+          "description": "Given up, or no longer wanted.",
+          "type": "string",
+          "const": "dropped"
+        }
+      ]
+    },
     "Mergeable": {
       "description": "Whether a pull request can merge cleanly.",
       "oneOf": [
@@ -1895,6 +2010,189 @@
     "PersonId": {
       "description": "Identifies a person across every daemon that knows them; a UUID string, opaque to receivers.",
       "type": "string"
+    },
+    "PersonalAgentCommand": {
+      "description": "A personal agent command a host carries to its hub for one of its people, sent with\n[`crate::HostMessage::PersonalAgentCommand`]: the person's agent reading or changing their\nown state. The hub takes it only from a host its owner owns, as its latest\n[`crate::HostFacts`] say, and answers it as it would the person's own client, with\n[`crate::HubMessage::PersonalAgentCommandResult`]; a hub older than this message skips it,\nso the host hears nothing back.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The command.",
+          "$ref": "#/$defs/PersonalAgentCommandBody"
+        },
+        "person": {
+          "description": "The person whose agent asks, as the hub knows them.",
+          "$ref": "#/$defs/PersonId"
+        },
+        "request_id": {
+          "description": "Chosen by the host to match the answer.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "request_id",
+        "person",
+        "command"
+      ]
+    },
+    "PersonalAgentCommandBody": {
+      "description": "The personal agent commands a host carries, each the client command of the same name.\nThe hub's default name and agent prompt are not among them: owners set those themselves.",
+      "oneOf": [
+        {
+          "description": "`get_personal_agent`.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "get_personal_agent"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "`set_personal_agent_name`.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "description": "The name; absent returns to the hub's default.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "set_personal_agent_name"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "`list_ledger`.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "list_ledger"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "`put_ledger_entry`.",
+          "type": "object",
+          "properties": {
+            "entry": {
+              "description": "Every field of it.",
+              "$ref": "#/$defs/LedgerEntrySpec"
+            },
+            "entry_id": {
+              "description": "The entry to replace; a new entry when absent.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LedgerEntryId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "put_ledger_entry"
+            }
+          },
+          "required": [
+            "type",
+            "entry"
+          ]
+        },
+        {
+          "description": "`delete_ledger_entry`.",
+          "type": "object",
+          "properties": {
+            "entry_id": {
+              "description": "The entry.",
+              "$ref": "#/$defs/LedgerEntryId"
+            },
+            "type": {
+              "type": "string",
+              "const": "delete_ledger_entry"
+            }
+          },
+          "required": [
+            "type",
+            "entry_id"
+          ]
+        },
+        {
+          "description": "`get_personal_memory`.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "get_personal_memory"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "`set_personal_fact`.",
+          "type": "object",
+          "properties": {
+            "fact_id": {
+              "description": "The fact to change; a new fact when absent.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FactId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "description": "The fact.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "set_personal_fact"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "description": "`delete_personal_fact`.",
+          "type": "object",
+          "properties": {
+            "fact_id": {
+              "description": "The fact.",
+              "$ref": "#/$defs/FactId"
+            },
+            "type": {
+              "type": "string",
+              "const": "delete_personal_fact"
+            }
+          },
+          "required": [
+            "type",
+            "fact_id"
+          ]
+        }
+      ]
     },
     "PrState": {
       "description": "Lifecycle state of a pull request.",

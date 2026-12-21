@@ -70,6 +70,7 @@ mod icons;
 pub mod install;
 mod link;
 pub mod local_preview;
+mod personal_agent;
 pub mod pin;
 pub(crate) mod preview;
 mod push;

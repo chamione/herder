@@ -37,6 +37,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
+mod personal_agent;
 mod schedules;
 mod secrets;
 mod usage;
@@ -219,6 +220,45 @@ CREATE TABLE scheduled_jobs (
 CREATE TABLE scheduled_jobs_hosts (
     host_id TEXT NOT NULL PRIMARY KEY
 ) STRICT;
+",
+    // The personal agents' state: the hub's default name and agent prompt (no row: the
+    // defaults), and per person their agent's name (no row: the hub's default), ledger and
+    // memory. Every per-person row carries its person, and is only ever read by it.
+    "
+CREATE TABLE personal_agent_defaults (
+    id           INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    default_name TEXT    NOT NULL,
+    prompt       TEXT    NOT NULL
+) STRICT;
+
+CREATE TABLE personal_agent_names (
+    person_id TEXT NOT NULL PRIMARY KEY,
+    name      TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE ledger_entries (
+    entry_id       TEXT NOT NULL PRIMARY KEY,
+    person_id      TEXT NOT NULL,
+    goal           TEXT NOT NULL,
+    session_id     TEXT,
+    host_id        TEXT,
+    status         TEXT NOT NULL CHECK (status IN ('active', 'blocked', 'done', 'dropped')),
+    decisions      TEXT NOT NULL,
+    prs            TEXT NOT NULL,
+    open_questions TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    CHECK ((session_id IS NULL) = (host_id IS NULL))
+) STRICT;
+CREATE INDEX ledger_entries_person ON ledger_entries (person_id);
+
+CREATE TABLE personal_facts (
+    fact_id    TEXT NOT NULL PRIMARY KEY,
+    person_id  TEXT NOT NULL,
+    text       TEXT NOT NULL,
+    learned_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX personal_facts_person ON personal_facts (person_id);
 ",
 ];
 

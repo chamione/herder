@@ -20,11 +20,12 @@ use herder_protocol::{
     FailoverSettings, FailoverTotal, FleetHost, FollowUp, FollowUpReason, FollowUpSettings,
     HistoryPart, HostId, HostNeed, HostReplication, HostResources, HostUsage, HubFailoverTotal,
     HubStatus, HubUsageTotal, HubVolume, HubWorkSettings, Image, Item, ItemBody, ItemId,
-    JobsMachine, LeftoverDecision, LibrarySkill, LinkedHub, LogFormat, LogSettings,
-    McpServerSettings, McpTransport, Mergeable, Need, NewPerson, PasskeyAssertion,
-    PasskeyChallenge, PasskeyCreation, PasskeyKey, PasskeyRegistration, PermissionMode, PersonCard,
-    PersonId, PersonInfo, PersonPasskey, PrState, Pressure, Project, ProjectDiscovery, ProjectId,
-    PromptFile, PromptId, Provider, ProviderBinary, ProviderLogin, ProviderLoginState,
+    JobsMachine, LedgerEntry, LedgerEntryId, LedgerEntrySpec, LedgerSession, LedgerStatus,
+    LeftoverDecision, LibrarySkill, LinkedHub, LogFormat, LogSettings, McpServerSettings,
+    McpTransport, Mergeable, Need, NewPerson, PasskeyAssertion, PasskeyChallenge, PasskeyCreation,
+    PasskeyKey, PasskeyRegistration, PermissionMode, PersonCard, PersonId, PersonInfo,
+    PersonPasskey, PersonalAgent, PersonalFact, PrState, Pressure, Project, ProjectDiscovery,
+    ProjectId, PromptFile, PromptId, Provider, ProviderBinary, ProviderLogin, ProviderLoginState,
     ProviderReload, ProviderStatus, PublishedArtifact, PullRequest, PushEnvironment,
     PushRegistration, QuestionId, QueuedPrompt, RefusedPasskey, RegistrationResponse, Relay,
     RelayGrant, RemoteAccess, RemoteAccessSettings, ResourceSettings, ReviewStatus, Role, Route,
@@ -70,6 +71,7 @@ string_ids!(
     PromptId,
     BotId,
     FactId,
+    LedgerEntryId,
     ScheduleId,
     RunId,
 );
@@ -1098,6 +1100,30 @@ pub enum CommandBody {
     ClearBotMemory {
         bot_id: BotId,
     },
+    GetPersonalAgent,
+    SetPersonalAgentName {
+        name: Option<String>,
+    },
+    SetPersonalAgentDefaults {
+        default_name: String,
+        prompt: String,
+    },
+    ListLedger,
+    PutLedgerEntry {
+        entry_id: Option<LedgerEntryId>,
+        entry: LedgerEntrySpec,
+    },
+    DeleteLedgerEntry {
+        entry_id: LedgerEntryId,
+    },
+    GetPersonalMemory,
+    SetPersonalFact {
+        fact_id: Option<FactId>,
+        text: String,
+    },
+    DeletePersonalFact {
+        fact_id: FactId,
+    },
     AttachTerminal {
         terminal_id: TerminalId,
         assertion: Option<Box<PasskeyAssertion>>,
@@ -1326,6 +1352,18 @@ pub enum CommandResult {
         bot_id: BotId,
         memory: BotMemory,
     },
+    PersonalAgent {
+        agent: PersonalAgent,
+    },
+    Ledger {
+        entries: Vec<LedgerEntry>,
+    },
+    LedgerEntry {
+        entry: LedgerEntry,
+    },
+    PersonalMemory {
+        facts: Vec<PersonalFact>,
+    },
     SessionForked {
         session_id: SessionId,
         account_id: AccountId,
@@ -1381,6 +1419,53 @@ pub struct BotFact {
     pub thread: Option<ThreadLink>,
     pub place: Option<BotPlace>,
     pub by: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PersonalAgent {
+    pub name: String,
+    pub named: bool,
+    pub default_name: String,
+    pub prompt: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum LedgerStatus {
+    Active,
+    Blocked,
+    Done,
+    Dropped,
+}
+
+#[uniffi::remote(Record)]
+pub struct LedgerSession {
+    pub session_id: SessionId,
+    pub host_id: HostId,
+}
+
+#[uniffi::remote(Record)]
+pub struct LedgerEntrySpec {
+    pub goal: String,
+    pub session: Option<LedgerSession>,
+    pub status: LedgerStatus,
+    pub decisions: Vec<String>,
+    pub prs: Vec<String>,
+    pub open_questions: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct LedgerEntry {
+    pub entry_id: LedgerEntryId,
+    pub spec: LedgerEntrySpec,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[uniffi::remote(Record)]
+pub struct PersonalFact {
+    pub id: FactId,
+    pub text: String,
+    pub learned_at: Timestamp,
 }
 
 #[uniffi::remote(Enum)]

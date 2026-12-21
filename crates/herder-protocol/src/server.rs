@@ -909,6 +909,28 @@ pub enum CommandResult {
         /// Its memory.
         memory: crate::BotMemory,
     },
+    /// The sender's personal agent, answering `get_personal_agent`, `set_personal_agent_name`
+    /// and `set_personal_agent_defaults`.
+    PersonalAgent {
+        /// The agent.
+        agent: crate::PersonalAgent,
+    },
+    /// The sender's personal agent ledger, answering `list_ledger`.
+    Ledger {
+        /// Every entry, most recently changed first.
+        entries: Vec<crate::LedgerEntry>,
+    },
+    /// A ledger entry as kept, answering `put_ledger_entry`.
+    LedgerEntry {
+        /// The entry.
+        entry: crate::LedgerEntry,
+    },
+    /// What the sender's personal agent remembers about them, answering
+    /// `get_personal_memory`, `set_personal_fact` and `delete_personal_fact`.
+    PersonalMemory {
+        /// Every fact, oldest first; an edited fact keeps its place.
+        facts: Vec<crate::PersonalFact>,
+    },
     /// The provider logins a hub's CLIProxyAPI holds, answering `list_provider_logins` and
     /// `complete_provider_login`.
     ProviderLogins {

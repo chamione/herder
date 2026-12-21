@@ -1871,6 +1871,12 @@ pub fn authorize(role: Role, command: &CommandBody) -> Result<(), ErrorInfo> {
             "changing the hub's scheduled jobs is for its owners only",
         ));
     }
+    // Everyone has their own personal agent; only owners set the hub's defaults for them.
+    if matches!(command, CommandBody::SetPersonalAgentDefaults { .. }) && role != Role::Owner {
+        return Err(forbidden(
+            "the personal agents' default name and agent prompt are for the hub's owners to set",
+        ));
+    }
     let web_artifacts = matches!(
         command,
         CommandBody::GetWebArtifacts
@@ -2699,6 +2705,40 @@ mod tests {
                 ErrorCode::Forbidden
             );
         }
+    }
+
+    #[test]
+    fn everyone_keeps_their_own_personal_agent_and_only_owners_set_its_defaults() {
+        use herder_protocol::{FactId, LedgerEntryId};
+        let own = [
+            CommandBody::GetPersonalAgent,
+            CommandBody::SetPersonalAgentName { name: None },
+            CommandBody::ListLedger,
+            CommandBody::DeleteLedgerEntry {
+                entry_id: LedgerEntryId::new("01J9ENTRY"),
+            },
+            CommandBody::GetPersonalMemory,
+            CommandBody::SetPersonalFact {
+                fact_id: None,
+                text: "Prefers squash merges".into(),
+            },
+            CommandBody::DeletePersonalFact {
+                fact_id: FactId::new("01J9FACT"),
+            },
+        ];
+        for command in &own {
+            assert!(authorize(Role::Member, command).is_ok(), "{command:?}");
+            assert!(authorize(Role::Owner, command).is_ok(), "{command:?}");
+        }
+        let defaults = CommandBody::SetPersonalAgentDefaults {
+            default_name: "Rex".into(),
+            prompt: String::new(),
+        };
+        assert!(authorize(Role::Owner, &defaults).is_ok());
+        assert_eq!(
+            authorize(Role::Member, &defaults).unwrap_err().code,
+            ErrorCode::Forbidden
+        );
     }
 
     #[test]

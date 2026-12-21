@@ -800,7 +800,7 @@ async fn receive(
                 continue;
             }
             Ok(HostMessage::HostFacts(facts)) => {
-                // Kept here too, for the schedule commands the host carries.
+                // Kept here too, for the schedule and personal agent commands the host carries.
                 owners.clone_from(&facts.owners);
                 let facts = HostMessage::HostFacts(facts);
                 shared.schedules.host_message(host, facts).await?;
@@ -809,6 +809,11 @@ async fn receive(
             Ok(HostMessage::ScheduleCommand(command)) => HubMessage::ScheduleCommandResult(
                 super::schedule_commands::answer(shared, &owners, command).await,
             ),
+            Ok(HostMessage::PersonalAgentCommand(command)) => {
+                HubMessage::PersonalAgentCommandResult(
+                    super::personal_agent::answer(shared, &owners, command).await,
+                )
+            }
             Ok(
                 message @ (HostMessage::AcceptRun { .. }
                 | HostMessage::DeclineRun { .. }

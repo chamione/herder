@@ -20,7 +20,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use anyhow::{Context as _, Result};
 use herder_protocol::{
-    CommandBody, CommandResult, ErrorCode, ErrorInfo, LinkedHub, PersonId, ScheduleCommandBody,
+    CommandBody, CommandResult, ErrorCode, ErrorInfo, LinkedHub, PersonId,
+    PersonalAgentCommandBody, ScheduleCommandBody,
 };
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -154,6 +155,26 @@ impl Link {
             ));
         }
         self.commands.schedule(person, command).await
+    }
+
+    /// Runs the personal agent command `command` on the hub for `person`, whose personal
+    /// agent's session asks: its person's ledger, memory and name.
+    pub async fn personal_agent(
+        &self,
+        person: PersonId,
+        command: PersonalAgentCommandBody,
+    ) -> Result<CommandResult, ErrorInfo> {
+        let Some(hub) = self.hub() else {
+            return Err(no_hub());
+        };
+        if !hub.backup && !hub.secrets {
+            return Err(unavailable(
+                "this machine's link to its hub has both Back up and Secrets off, so it does \
+                 not connect to the hub that keeps the personal agent's ledger and memory; an \
+                 owner turns one on in the herder app, on the machine's page",
+            ));
+        }
+        self.commands.personal_agent(person, command).await
     }
 
     /// The hub this host replicates to now.

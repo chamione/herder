@@ -138,6 +138,43 @@ The owner has not reviewed these yet. Change them here before they are built:
   owner's. The sender waits up to 60 seconds for the result, `overview` up to 10 for the
   index; a retry with the same `message_id` delivers once.
 
+### Decided in P39.5
+
+- The state lives in the hub's own database (`db/hub.db`, `herder-daemon`'s `hub::store`), as
+  scheduled jobs do: tables `personal_agent_defaults` (one row; none means the defaults),
+  `personal_agent_names`, `ledger_entries` and `personal_facts`. Every per-person row carries
+  its person id, and every read and write is keyed by it: an entry or fact id of another
+  person's is answered `not_found`, as one that never existed.
+- Client commands, on a hub only (a host answers `unsupported`): `get_personal_agent`,
+  `set_personal_agent_name` (no name returns to the hub's default),
+  `set_personal_agent_defaults { default_name, prompt }` (owners only), `list_ledger`,
+  `put_ledger_entry { entry_id?, entry }` (no id adds an entry; an id replaces every field of
+  it, as `edit_schedule` does), `delete_ledger_entry`, `get_personal_memory`,
+  `set_personal_fact { fact_id?, text }` and `delete_personal_fact`. They answer
+  `personal_agent` (`PersonalAgent { name, named, default_name, prompt }`), `ledger`,
+  `ledger_entry`, `personal_memory` and `applied`. Each acts on the sender's own state; no
+  command names a person. Members read the agent prompt too: their agent gets it anyway.
+- A ledger entry (`LedgerEntry`) is an id, a one-line goal, an optional session (`session_id`
+  and `host_id`), a status (`active`, `blocked`, `done`, `dropped`), decisions, PR URLs and
+  open questions as lists of text, and when it was created and last changed. The ledger lists
+  most recently changed first.
+- A fact (`PersonalFact`) is an id, one line of text and when it was learned. Personal memory
+  is a type and table of its own, not the bot memory's `BotFact`: it has no chat thread, place
+  or teller. Facts that look like secrets are refused, as bot facts are.
+- Caps: names 40 characters (`MAX_AGENT_NAME_CHARS`), the agent prompt 16 KiB, 100 facts of
+  300 characters each, 500 ledger entries of 16 KiB of text each. The agent deletes old entries
+  to make room; nothing is pruned on its own.
+- The host-to-hub path is P36.8's: the host carries `personal_agent_command` for a person
+  (`acts_for`) over its replication connection, answered with `personal_agent_command_result`.
+  It carries every personal agent command but `set_personal_agent_defaults`, which owners set
+  themselves. The hub takes it only from a host whose latest facts name an owner of the hub,
+  authorizes it by the person's role as for their own client, and applies it to that person's
+  state.
+- No pushed event yet: clients read with the commands when they show the state (P39.7), and
+  the agent reads through its tools (P39.6). A push to a person's own clients needs the hub
+  to tell clients apart by person, and comes when an app needs the state live.
+- A revoked person's state stays in the store, reachable by nobody.
+
 ## Contract changes
 
 | Contract | Change |
@@ -145,6 +182,7 @@ The owner has not reviewed these yet. Change them here before they are built:
 | `herder-protocol` | Creating a session placed by the hub (Best machine). A session summary on session heads. Agents read the hub's session index and send to a session on another machine. Personal agent commands and events: name, agent prompt, ledger and memory. |
 | `herder-store` | A session's summary. |
 | Hub store | Ledger entries, personal memory, agent names and the hub's agent prompt. |
+| `herder-protocol` (P39.5) | `get_personal_agent`, `set_personal_agent_name`, `set_personal_agent_defaults`, `list_ledger`, `put_ledger_entry`, `delete_ledger_entry`, `get_personal_memory`, `set_personal_fact`, `delete_personal_fact`; `personal_agent_command` from a host to its hub for a person, answered with `personal_agent_command_result`. |
 | `herder-tasktools` | `overview` and `send_session` across machines. Ledger, memory and session-search tools for the personal agent. |
 
 ## Layers

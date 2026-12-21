@@ -1359,6 +1359,80 @@ pub enum CommandBody {
         /// The bot.
         bot_id: BotId,
     },
+    /// On a hub, read the sender's own personal agent: its name, and the hub's default name
+    /// and agent prompt; owners and members. Answered with `personal_agent`. It changes
+    /// nothing, so a resend is answered afresh. Refused with `unsupported` on a daemon that is
+    /// not a hub.
+    GetPersonalAgent,
+    /// On a hub, name the sender's own personal agent, or with no `name`, give it the hub's
+    /// default again; owners and members. The name is made one line. Answered with
+    /// `personal_agent`. Refused with `bad_request`, changing nothing, when the name is empty
+    /// or longer than `MAX_AGENT_NAME_CHARS`; and with `unsupported` on a daemon that is not
+    /// a hub.
+    SetPersonalAgentName {
+        /// The name; absent returns to the hub's default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// On a hub, set the name every personal agent has until its person names it, and the
+    /// agent prompt every personal agent gets; owners only. Answered with `personal_agent`,
+    /// the sender's own. Refused with `bad_request`, changing nothing, when the name is empty
+    /// or longer than `MAX_AGENT_NAME_CHARS`, or the prompt is longer than
+    /// `MAX_AGENT_PROMPT_BYTES`; and with `unsupported` on a daemon that is not a hub.
+    SetPersonalAgentDefaults {
+        /// The default name.
+        default_name: String,
+        /// The agent prompt; empty for none.
+        prompt: String,
+    },
+    /// On a hub, read the sender's own personal agent ledger; owners and members. Answered
+    /// with `ledger`. It changes nothing, so a resend is answered afresh. Refused with
+    /// `unsupported` on a daemon that is not a hub.
+    ListLedger,
+    /// On a hub, add an entry to the sender's own ledger, or replace every field of the one
+    /// `entry_id` names; owners and members. The goal is made one line. Answered with
+    /// `ledger_entry`, the entry as kept. Refused with `bad_request`, changing nothing, when
+    /// the goal is empty, the entry's text is longer than `MAX_LEDGER_ENTRY_BYTES`, or the
+    /// ledger would hold more than `MAX_LEDGER_ENTRIES`; with `not_found` for an entry not in
+    /// the sender's ledger; and with `unsupported` on a daemon that is not a hub.
+    PutLedgerEntry {
+        /// The entry to replace; a new entry when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_id: Option<crate::LedgerEntryId>,
+        /// Every field of it.
+        entry: crate::LedgerEntrySpec,
+    },
+    /// On a hub, remove an entry from the sender's own ledger; owners and members. Answered
+    /// with `applied`. Refused with `not_found` for an entry not in the sender's ledger, and
+    /// `unsupported` on a daemon that is not a hub.
+    DeleteLedgerEntry {
+        /// The entry.
+        entry_id: crate::LedgerEntryId,
+    },
+    /// On a hub, read what the sender's own personal agent remembers about them; owners and
+    /// members. Answered with `personal_memory`. It changes nothing, so a resend is answered
+    /// afresh. Refused with `unsupported` on a daemon that is not a hub.
+    GetPersonalMemory,
+    /// On a hub, add a fact to the sender's own personal memory, or change the one `fact_id`
+    /// names in its place; owners and members. The text is made one line. Answered with
+    /// `personal_memory`, as it is now. Refused with `bad_request`, changing nothing, when the
+    /// text is empty, longer than `MAX_PERSONAL_FACT_CHARS`, looks like a secret, or the
+    /// memory would hold more than `MAX_PERSONAL_FACTS`; with `not_found` for a fact not in
+    /// the sender's memory; and with `unsupported` on a daemon that is not a hub.
+    SetPersonalFact {
+        /// The fact to change; a new fact when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fact_id: Option<crate::FactId>,
+        /// The fact.
+        text: String,
+    },
+    /// On a hub, remove a fact from the sender's own personal memory; owners and members.
+    /// Answered with `personal_memory`, as it is now. Refused with `not_found` for a fact not
+    /// in the sender's memory, and `unsupported` on a daemon that is not a hub.
+    DeletePersonalFact {
+        /// The fact.
+        fact_id: crate::FactId,
+    },
     /// Start streaming a terminal's output; owners only, and a person with an assertion.
     AttachTerminal {
         /// Target terminal.

@@ -3716,6 +3716,211 @@ async fn a_hosts_schedule_command_reaches_its_hub_and_brings_back_the_answer() {
     hub.runtime.kill().await;
 }
 
+/// What `hub` answers the host on `ws` that carries the personal agent command `command` for
+/// `person`.
+async fn carry_for_agent(
+    ws: &mut Ws,
+    person: &UserId,
+    command: herder_protocol::PersonalAgentCommandBody,
+) -> herder_protocol::PersonalAgentOutcome {
+    say(
+        ws,
+        &HostMessage::PersonalAgentCommand(herder_protocol::PersonalAgentCommand {
+            request_id: 2,
+            person: herder_protocol::PersonId::new(person.as_str()),
+            command,
+        }),
+    )
+    .await;
+    loop {
+        if let HubMessage::PersonalAgentCommandResult(result) = next_message(ws).await {
+            assert_eq!(result.request_id, 2);
+            return result.outcome;
+        }
+    }
+}
+
+/// A host carries a personal agent's commands for its person, only from the hub owner's
+/// machines, and each person reads and changes only their own ledger, memory and name. The
+/// hub's defaults, which owners set from a client, reach every person's agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_carries_personal_agent_commands_for_its_person_only() {
+    use herder_protocol::{
+        LedgerEntrySpec, LedgerStatus, PersonalAgentCommandBody as Body,
+        PersonalAgentOutcome as Outcome, Role,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = Hub::start(&tmp.path().join("hub"), 0).await;
+    let owner = hub.auth.legacy_user("ada", Role::Owner, "fp-ada").user_id;
+    let member = hub.auth.legacy_user("sam", Role::Member, "fp-sam").user_id;
+    let refused = |outcome: Outcome, code: ErrorCode| match outcome {
+        Outcome::Rejected { error } => {
+            assert_eq!(error.code, code, "{error:?}");
+            error.message
+        }
+        other => panic!("expected a refusal: {other:?}"),
+    };
+
+    // A machine only a member owns carries nothing, even for the member.
+    let mut ws = replicating(&hub, &tmp.path().join("laptop"), false).await;
+    say(&mut ws, &facts(&[&member])).await;
+    let message = refused(
+        carry_for_agent(&mut ws, &member, Body::ListLedger).await,
+        ErrorCode::Forbidden,
+    );
+    assert!(message.contains("hub owner's machines"), "{message}");
+
+    // On the owner's machine, the owner's agent keeps the owner's ledger and memory.
+    say(&mut ws, &facts(&[&owner])).await;
+    let put = Body::PutLedgerEntry {
+        entry_id: None,
+        entry: LedgerEntrySpec {
+            goal: "Fix the padding on the session list".into(),
+            session: None,
+            status: LedgerStatus::Active,
+            decisions: Vec::new(),
+            prs: Vec::new(),
+            open_questions: Vec::new(),
+        },
+    };
+    let Outcome::LedgerEntry { entry } = carry_for_agent(&mut ws, &owner, put).await else {
+        panic!("expected the entry");
+    };
+    let remember = Body::SetPersonalFact {
+        fact_id: None,
+        text: "Prefers squash merges".into(),
+    };
+    let Outcome::PersonalMemory { facts: kept } = carry_for_agent(&mut ws, &owner, remember).await
+    else {
+        panic!("expected the memory");
+    };
+
+    // A member's agent, on the same machine, sees none of it and changes none of it.
+    assert_eq!(
+        carry_for_agent(&mut ws, &member, Body::ListLedger).await,
+        Outcome::Ledger {
+            entries: Vec::new()
+        }
+    );
+    assert_eq!(
+        carry_for_agent(&mut ws, &member, Body::GetPersonalMemory).await,
+        Outcome::PersonalMemory { facts: Vec::new() }
+    );
+    let delete = Body::DeleteLedgerEntry {
+        entry_id: entry.entry_id.clone(),
+    };
+    refused(
+        carry_for_agent(&mut ws, &member, delete).await,
+        ErrorCode::NotFound,
+    );
+    let forget = Body::DeletePersonalFact {
+        fact_id: kept[0].id.clone(),
+    };
+    refused(
+        carry_for_agent(&mut ws, &member, forget).await,
+        ErrorCode::NotFound,
+    );
+    let rename = Body::SetPersonalAgentName {
+        name: Some("Pip".into()),
+    };
+    carry_for_agent(&mut ws, &member, rename).await;
+    assert_eq!(
+        carry_for_agent(&mut ws, &owner, Body::ListLedger).await,
+        Outcome::Ledger {
+            entries: vec![entry]
+        }
+    );
+    assert_eq!(
+        carry_for_agent(&mut ws, &owner, Body::GetPersonalMemory).await,
+        Outcome::PersonalMemory { facts: kept }
+    );
+
+    // An owner sets the hub's defaults from a client; each agent gets them, with its own name.
+    let client = Client::open(
+        tmp.path().join("client").display().to_string(),
+        "test".into(),
+    )
+    .unwrap();
+    hub.join(&client).await;
+    let defaults = CommandBody::SetPersonalAgentDefaults {
+        default_name: "Rex".into(),
+        prompt: "Answer briefly.".into(),
+    };
+    client.send(HostId::new("hub"), defaults).await.unwrap();
+    let Outcome::PersonalAgent { agent } =
+        carry_for_agent(&mut ws, &owner, Body::GetPersonalAgent).await
+    else {
+        panic!("expected the agent");
+    };
+    assert_eq!(
+        (agent.name.as_str(), agent.named, agent.prompt.as_str()),
+        ("Rex", false, "Answer briefly.")
+    );
+    let Outcome::PersonalAgent { agent } =
+        carry_for_agent(&mut ws, &member, Body::GetPersonalAgent).await
+    else {
+        panic!("expected the agent");
+    };
+    assert_eq!((agent.name.as_str(), agent.named), ("Pip", true));
+
+    // Someone not on the hub gets nothing.
+    let message = refused(
+        carry_for_agent(&mut ws, &UserId::new("stranger"), Body::ListLedger).await,
+        ErrorCode::Forbidden,
+    );
+    assert!(message.contains("not on the hub"), "{message}");
+    hub.runtime.kill().await;
+}
+
+/// A host carries a personal agent's command to its hub and brings back the hub's answer:
+/// here the hub's refusal, as the host has not told it its owners.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hosts_personal_agent_command_reaches_its_hub_and_brings_back_the_answer() {
+    use herder_protocol::{PersonId, PersonalAgentCommandBody};
+    let tmp = tempfile::tempdir().unwrap();
+    let person = || PersonId::new("ada");
+    let error = HubCommands::default()
+        .personal_agent(person(), PersonalAgentCommandBody::ListLedger)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(error.message.contains("ledger and memory"), "{error:?}");
+
+    let host_dir = tmp.path().join("host");
+    std::fs::create_dir_all(&host_dir).unwrap();
+    let hub = Hub::start(&tmp.path().join("hub"), 0).await;
+    let host = HostDaemon::start(&host_dir, hub.config()).await;
+    let commands = Arc::clone(&host.commands);
+    let answer = host
+        .runtime
+        .handle()
+        .spawn(async move {
+            tokio::time::timeout(TIMEOUT, async {
+                loop {
+                    let answer = commands
+                        .personal_agent(person(), PersonalAgentCommandBody::ListLedger)
+                        .await;
+                    match &answer {
+                        Err(error) if error.message.contains("cannot reach") => {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                        _ => return answer,
+                    }
+                }
+            })
+            .await
+            .unwrap()
+        })
+        .await
+        .unwrap();
+    let error = answer.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden, "{error:?}");
+    assert!(error.message.contains("hub owner's machines"), "{error:?}");
+    host.runtime.kill().await;
+    hub.runtime.kill().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn accounts_and_secret_requests_work_while_a_thousand_sessions_are_blocked() {
     let tmp = tempfile::tempdir().unwrap();

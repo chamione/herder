@@ -244,6 +244,10 @@ pub enum HostMessage {
     SessionMessage(crate::SessionMessage),
     /// This host's answer to a [`HubMessage::SessionMessage`].
     SessionMessageResult(crate::SessionMessageResult),
+    /// A personal agent command for one of the host's people, from their personal agent's
+    /// session; answered with [`HubMessage::PersonalAgentCommandResult`]. See
+    /// [`crate::PersonalAgentCommand`].
+    PersonalAgentCommand(crate::PersonalAgentCommand),
     /// A message type newer than this build; skip it.
     #[serde(other, skip_serializing)]
     #[schemars(skip)]
@@ -595,6 +599,8 @@ pub enum HubMessage {
     SessionMessage(crate::SessionMessage),
     /// How a [`HostMessage::SessionMessage`] went.
     SessionMessageResult(crate::SessionMessageResult),
+    /// The answer to a [`HostMessage::PersonalAgentCommand`].
+    PersonalAgentCommandResult(crate::PersonalAgentCommandResult),
     /// Run a person's artifact edit request in a fresh editing session on this host. Sent
     /// only to a host whose [`HostMessage::ArtifactEditors`] names the person, and again on
     /// each reconnect until the host reports it finished or failed. The host answers with

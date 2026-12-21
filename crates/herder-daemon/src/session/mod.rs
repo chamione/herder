@@ -1294,6 +1294,20 @@ impl SessionManager {
                     "this machine is not a hub: scheduled jobs live on the hub it is linked to",
                 ));
             }
+            CommandBody::GetPersonalAgent
+            | CommandBody::SetPersonalAgentName { .. }
+            | CommandBody::SetPersonalAgentDefaults { .. }
+            | CommandBody::ListLedger
+            | CommandBody::PutLedgerEntry { .. }
+            | CommandBody::DeleteLedgerEntry { .. }
+            | CommandBody::GetPersonalMemory
+            | CommandBody::SetPersonalFact { .. }
+            | CommandBody::DeletePersonalFact { .. } => {
+                return Err(error(
+                    ErrorCode::Unsupported,
+                    "this machine is not a hub: personal agents live on the hub it is linked to",
+                ));
+            }
             // Every user sees every session, children included, so owners and members get
             // the same totals.
             CommandBody::GetUsageSummary { period } => {

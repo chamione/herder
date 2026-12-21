@@ -25,9 +25,10 @@ use herder_client_core::auth::{DeviceKey, client_config};
 use herder_protocol::{
     Account, ArtifactEditId, ArtifactEditStatus, Attachment, AttachmentData, Batch, DeviceId,
     Event, FetchedSecret, HostFacts, HostHello, HostMessage, HostSecretFetch, HubHello, HubMessage,
-    Item, ItemId, JournalRecord, MAX_BATCH_EVENTS, PersonId, REPLICATION_VERSION, RejectReason,
-    RelayGrant, ScheduleCommand, ScheduleCommandOutcome, SecretError, SecretFetch, SecretInfo, Seq,
-    SessionHead, SessionId, SessionStatus, SessionSummary,
+    Item, ItemId, JournalRecord, MAX_BATCH_EVENTS, PersonId, PersonalAgentCommand,
+    PersonalAgentOutcome, REPLICATION_VERSION, RejectReason, RelayGrant, ScheduleCommand,
+    ScheduleCommandOutcome, SecretError, SecretFetch, SecretInfo, Seq, SessionHead, SessionId,
+    SessionStatus, SessionSummary,
 };
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
@@ -285,7 +286,7 @@ impl Replicator {
             let turn = async {
                 tokio::select! {
                     Some(ask) = asks.recv() => send(&mut ws, link.ask(ask)).await?,
-                    Some(ask) = commands.recv() => send(&mut ws, link.schedule(ask)).await?,
+                    Some(ask) = commands.recv() => send(&mut ws, link.carry(ask)).await?,
                     Some(upload) = uploads.recv() => {
                         // Ownership must be visible before the hub accepts the publication,
                         // even if backup hasn't reached this new session yet.
@@ -912,6 +913,7 @@ enum Pending {
     List(oneshot::Sender<Vec<SecretInfo>>),
     Fetch(oneshot::Sender<Result<Vec<FetchedSecret>, SecretError>>),
     Schedule(oneshot::Sender<ScheduleCommandOutcome>),
+    PersonalAgent(oneshot::Sender<PersonalAgentOutcome>),
 }
 
 impl Pending {
@@ -922,6 +924,7 @@ impl Pending {
             Self::List(answer) => answer.is_closed(),
             Self::Fetch(answer) => answer.is_closed(),
             Self::Schedule(answer) => answer.is_closed(),
+            Self::PersonalAgent(answer) => answer.is_closed(),
         }
     }
 }
@@ -966,13 +969,26 @@ impl Link {
     }
 
     /// The message carrying `ask` to the hub, whose answer goes where `ask` says.
-    fn schedule(&mut self, ask: hub_commands::Ask) -> HostMessage {
-        let request_id = self.request(Pending::Schedule(ask.answer));
-        HostMessage::ScheduleCommand(ScheduleCommand {
-            request_id,
-            person: ask.person,
-            command: ask.command,
-        })
+    fn carry(&mut self, ask: hub_commands::Ask) -> HostMessage {
+        let person = ask.person;
+        match ask.command {
+            hub_commands::Carried::Schedule { command, answer } => {
+                let request_id = self.request(Pending::Schedule(answer));
+                HostMessage::ScheduleCommand(ScheduleCommand {
+                    request_id,
+                    person,
+                    command,
+                })
+            }
+            hub_commands::Carried::PersonalAgent { command, answer } => {
+                let request_id = self.request(Pending::PersonalAgent(answer));
+                HostMessage::PersonalAgentCommand(PersonalAgentCommand {
+                    request_id,
+                    person,
+                    command,
+                })
+            }
+        }
     }
 
     fn upload(&mut self, upload: super::artifacts::Upload) -> HostMessage {
@@ -1026,6 +1042,13 @@ impl Link {
             }
             HubMessage::ScheduleCommandResult(result) => {
                 if let Some(Pending::Schedule(answer)) = self.pending.remove(&result.request_id) {
+                    let _ = answer.send(result.outcome);
+                }
+            }
+            HubMessage::PersonalAgentCommandResult(result) => {
+                if let Some(Pending::PersonalAgent(answer)) =
+                    self.pending.remove(&result.request_id)
+                {
                     let _ = answer.send(result.outcome);
                 }
             }

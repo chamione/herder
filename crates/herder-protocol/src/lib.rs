@@ -21,6 +21,7 @@ mod event;
 pub mod hub_sessions;
 mod ids;
 mod people;
+mod personal_agent;
 mod project;
 mod provider_logins;
 pub mod push;
@@ -60,8 +61,8 @@ pub use hub_sessions::{
 };
 pub use ids::{
     AccountId, ApprovalId, ArtifactEditId, ArtifactId, ArtifactVersionId, AttachmentId, BotId,
-    BrowserSessionId, CommandId, DeviceId, FactId, HostId, ItemId, PersonId, PromptId, QuestionId,
-    RunId, ScheduleId, SessionId, TerminalId, TurnId, UserId,
+    BrowserSessionId, CommandId, DeviceId, FactId, HostId, ItemId, LedgerEntryId, PersonId,
+    PromptId, QuestionId, RunId, ScheduleId, SessionId, TerminalId, TurnId, UserId,
 };
 pub use people::{
     AssertionResponse, CODE_ALPHABET, DeviceCard, HostChallenge, LeftoverDecision,
@@ -69,6 +70,12 @@ pub use people::{
     PasskeyChallenge, PasskeyCreation, PasskeyKey, PasskeyRegistration, PersonCard, PersonInfo,
     PersonPasskey, RefusedPasskey, RegistrationResponse, SignIn, SignInRefusal,
     bind_passkey_challenge, login_code, login_commitment,
+};
+pub use personal_agent::{
+    DEFAULT_AGENT_NAME, LedgerEntry, LedgerEntrySpec, LedgerSession, LedgerStatus,
+    MAX_AGENT_NAME_CHARS, MAX_AGENT_PROMPT_BYTES, MAX_LEDGER_ENTRIES, MAX_LEDGER_ENTRY_BYTES,
+    MAX_PERSONAL_FACT_CHARS, MAX_PERSONAL_FACTS, PersonalAgent, PersonalAgentCommand,
+    PersonalAgentCommandBody, PersonalAgentCommandResult, PersonalAgentOutcome, PersonalFact,
 };
 pub use project::{MAX_PROJECT_ICON_BYTES, PROJECT_ICON_MEDIA_TYPES, Project, ProjectId};
 pub use provider_logins::{ProviderLogin, ProviderLoginState};
