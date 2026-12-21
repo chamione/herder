@@ -14,5 +14,12 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "overrides": {
+    "miniflare": {
+      "sharp": "0.35.5",
+      "undici": "7.30.1",
+      "ws": "8.23.4"
+    }
   }
 }
