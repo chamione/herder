@@ -1181,7 +1181,7 @@ async fn wait_for_filters_by_child_and_leaves_other_reports_waiting() {
 }
 
 #[tokio::test]
-async fn a_child_turn_cut_short_by_a_restart_is_reported() {
+async fn a_child_turn_cut_short_by_a_restart_is_reported_and_resumed() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = Daemon::open(dir.path()).await;
     let primary = daemon.primary(PermissionMode::Ask).await;
@@ -1217,7 +1217,17 @@ async fn a_child_turn_cut_short_by_a_restart_is_reported() {
     let mut tools = daemon.connect(&primary);
     let report = tools.ok("wait_for", json!({ "timeout_secs": 5 })).await;
     assert_eq!(report["child"], child.as_str());
-    assert_eq!(report["status"], "needs_you");
+    // The child resumes its turn by itself, so it reports itself still working, and reports
+    // again once the resumed turn ends.
+    assert_eq!(report["status"], "running");
+    daemon.manager.resume().await.unwrap();
+    let report = tools.ok("wait_for", json!({ "timeout_secs": 5 })).await;
+    assert_eq!(report["child"], child.as_str());
+    assert_eq!(report["status"], "idle", "{report}");
+    assert_eq!(
+        report["summary"],
+        "Done: herder restarted while you were working on this; carry on where you left off."
+    );
 }
 
 /// The turns with usage that `sessions` journaled.
@@ -1755,8 +1765,9 @@ async fn independent_agent_messages_queue_deduplicate_and_survive_restart() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let daemon = Daemon::open(dir.path()).await;
     daemon.manager.resume().await.unwrap();
+    // The hung turn resumes first, then the queued message runs.
     daemon
-        .until_n(&b, 2, |event| {
+        .until_n(&b, 3, |event| {
             matches!(event, EventBody::TurnCompleted { .. })
         })
         .await;
@@ -2050,7 +2061,8 @@ async fn queued_agent_message_cannot_gain_permissions_after_restart() {
             .iter()
             .filter(|event| matches!(event.body, EventBody::TurnCompleted { .. }))
             .count(),
-        1
+        // The setup turn, and the resume of the turn the restart cut short.
+        2
     );
 }
 

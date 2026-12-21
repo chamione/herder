@@ -1,5 +1,9 @@
-# The next turn, on the restarted daemon.
-{"expect": {"type": "send_prompt", "turn_id": "turn-2", "text": "Second."}}
+# The restarted daemon resumes the turn it cut short, then runs the next prompt.
+{"expect": {"type": "send_prompt", "turn_id": "turn-2", "text": "herder restarted while you were working on this; carry on where you left off."}}
 {"emit": {"type": "turn_started", "turn_id": "turn-2"}}
-{"emit": {"type": "item_completed", "item": {"id": "item-3", "turn_id": "turn-2", "body": {"type": "assistant_message", "text": "Done."}}}}
+{"emit": {"type": "item_completed", "item": {"id": "item-3", "turn_id": "turn-2", "body": {"type": "assistant_message", "text": "Carried on."}}}}
 {"emit": {"type": "turn_completed", "turn_id": "turn-2"}}
+{"expect": {"type": "send_prompt", "turn_id": "turn-3", "text": "Second."}}
+{"emit": {"type": "turn_started", "turn_id": "turn-3"}}
+{"emit": {"type": "item_completed", "item": {"id": "item-4", "turn_id": "turn-3", "body": {"type": "assistant_message", "text": "Done."}}}}
+{"emit": {"type": "turn_completed", "turn_id": "turn-3"}}

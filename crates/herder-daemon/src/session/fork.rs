@@ -481,9 +481,17 @@ impl SessionManager {
                     SessionStatus::NeedsYou,
                 ),
             };
-            actor::close_abandoned_turn(journal, &inner.tasks, &inner.remote, &session, why, then)
-                .await
-                .map_err(internal)?;
+            actor::close_abandoned_turn(
+                journal,
+                &inner.tasks,
+                &inner.remote,
+                &session,
+                why,
+                then,
+                false,
+            )
+            .await
+            .map_err(internal)?;
         }
         if let Some(prs) = inner.prs.get()
             && worktree.branch.is_some()

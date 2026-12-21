@@ -1,0 +1,5 @@
+# A resumed turn that runs until it is interrupted, or cut short by another restart.
+{"expect": {"type": "send_prompt", "turn_id": "turn-2", "text": "herder restarted while you were working on this; carry on where you left off."}}
+{"emit": {"type": "turn_started", "turn_id": "turn-2"}}
+{"expect": {"type": "interrupt"}}
+{"emit": {"type": "turn_interrupted", "turn_id": "turn-2"}}

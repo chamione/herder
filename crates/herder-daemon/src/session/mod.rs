@@ -237,7 +237,9 @@
 //!
 //! Sessions are read from the store. A turn left open by a daemon that stopped is closed with
 //! a `transient` `turn_failed` when the manager opens, before any prompt it left queued starts, after expiring its open approvals the
-//! same way as at a turn's end: the CLI that asked is gone. A session's adapter starts lazily on its
+//! same way as at a turn's end: the CLI that asked is gone. The session then carries on by
+//! itself: a note from herder saying it restarted is queued ahead of its other prompts, unless
+//! the turn was a setup or itself such a resume. A session's adapter starts lazily on its
 //! next prompt, seeded with the journal's items, condensed to fit the model
 //! ([`crate::handoff`]).
 
@@ -787,7 +789,8 @@ impl Inner {
 }
 
 impl SessionManager {
-    /// Opens the manager on `setup`, closing turns left open by a previous daemon. Sessions stop
+    /// Opens the manager on `setup`, closing turns left open by a previous daemon and queueing
+    /// their resume. Sessions stop
     /// their adapters once `shutdown` is cancelled.
     pub async fn open(setup: Setup, shutdown: CancellationToken) -> anyhow::Result<Self> {
         let journal = Journal::new(setup.store, setup.sink);
@@ -807,6 +810,7 @@ impl SessionManager {
                     &session,
                     "the daemon stopped during this turn",
                     SessionStatus::NeedsYou,
+                    true,
                 )
                 .await?;
             }

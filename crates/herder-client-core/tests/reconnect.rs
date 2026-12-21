@@ -461,7 +461,8 @@ async fn a_daemon_killed_mid_turn_leaves_no_gap_and_no_duplicate() {
     })
     .await;
 
-    // The restarted daemon closes the abandoned turn; the client resumes from its cursor.
+    // The restarted daemon closes the abandoned turn and resumes it; the client resumes from its
+    // cursor.
     let daemon = Daemon::start(&data, port, "after_restart.jsonl", turns).await;
     view.read_until(&sub, turn_ended("turn-1")).await;
     assert!(view.latest.streaming.is_empty(), "{:?}", view.latest);
@@ -469,7 +470,7 @@ async fn a_daemon_killed_mid_turn_leaves_no_gap_and_no_duplicate() {
     assert_eq!(sent, CommandResult::Applied);
     // The session goes idle last, once the turn has ended.
     view.read_until(&sub, |view| {
-        turn_ended("turn-2")(view)
+        turn_ended("turn-3")(view)
             && view.events.last().is_some_and(|event| {
                 event.body
                     == EventBody::SessionStatusChanged {
@@ -2992,7 +2993,7 @@ async fn the_offline_cache_shows_the_last_state_and_live_data_wins() {
     view.read_until(&sub, turn_ended("turn-1")).await;
     client.send(host.clone(), prompt("Second.")).await.unwrap();
     view.read_until(&sub, |view| {
-        turn_ended("turn-2")(view)
+        turn_ended("turn-3")(view)
             && view.events.last().is_some_and(|event| {
                 event.body
                     == EventBody::SessionStatusChanged {

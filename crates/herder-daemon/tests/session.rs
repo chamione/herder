@@ -682,8 +682,12 @@ async fn the_clis_session_id_is_kept_with_its_account_across_a_restart() {
     daemon.stop().await;
 }
 
+/// The note herder sends a session whose turn a restart cut short.
+const RESUMED: &str =
+    "herder restarted while you were working on this; carry on where you left off.";
+
 #[tokio::test]
-async fn restart_fails_a_turn_the_previous_daemon_left_open() {
+async fn restart_fails_a_turn_the_previous_daemon_left_open_and_resumes_it_once() {
     let dir = tempfile::tempdir().unwrap();
     let turns = Arc::new(AtomicU64::new(0));
     let mut daemon = Daemon::open(dir.path(), "interrupt.jsonl", turns.clone()).await;
@@ -694,12 +698,76 @@ async fn restart_fails_a_turn_the_previous_daemon_left_open() {
         .await;
     daemon.stop().await;
 
-    let daemon = Daemon::open(dir.path(), "interrupt.jsonl", turns).await;
-    let journal = daemon.journal(&session).await;
+    // The turn fails, and the session goes on by itself with a note saying why.
+    let mut daemon = Daemon::open(dir.path(), "resumed_hold.jsonl", turns.clone()).await;
     assert_eq!(
-        describe(&journal[4..]),
-        ["-: turn_failed turn-1 Transient", "-: status NeedsYou"]
+        describe(&daemon.journal(&session).await[4..]),
+        ["-: turn_failed turn-1 Transient"]
     );
+    daemon.manager.resume().await.unwrap();
+    daemon
+        .events_until(|body| matches!(body, EventBody::TurnStarted { .. }))
+        .await;
+    assert_eq!(
+        describe(&daemon.journal(&session).await[4..]),
+        [
+            "-: turn_failed turn-1 Transient",
+            &format!("-: user turn-2 {RESUMED}"),
+            "-: turn_started turn-2",
+        ]
+    );
+    let starts = daemon.starts.lock().unwrap().clone();
+    let [start] = starts.as_slice() else {
+        panic!("expected one start, got {starts:?}");
+    };
+    assert_eq!(seed_texts(start), ["user: Work forever."]);
+    daemon.stop().await;
+
+    // A resumed turn cut short again waits for the user: restarts never loop.
+    let daemon = Daemon::open(dir.path(), "resumed_hold.jsonl", turns).await;
+    daemon.manager.resume().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        describe(&daemon.journal(&session).await[7..]),
+        ["-: turn_failed turn-2 Transient", "-: status NeedsYou"]
+    );
+    assert!(daemon.starts.lock().unwrap().is_empty());
+    assert!(
+        Store::open(dir.path().join("herder.db"))
+            .unwrap()
+            .queued_prompts(&session)
+            .unwrap()
+            .is_empty()
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_turn_the_user_interrupted_is_not_resumed_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let turns = Arc::new(AtomicU64::new(0));
+    let mut daemon = Daemon::open(dir.path(), "interrupt.jsonl", turns.clone()).await;
+    let session = daemon.create().await;
+    daemon.prompt(alice(), &session, "Work forever.").await;
+    daemon
+        .events_until(|body| matches!(body, EventBody::TurnStarted { .. }))
+        .await;
+    let interrupt = CommandBody::Interrupt {
+        session_id: session.clone(),
+    };
+    daemon.manager.handle(alice(), interrupt).await.unwrap();
+    daemon.until_status(SessionStatus::Idle).await;
+    daemon.stop().await;
+
+    let daemon = Daemon::open(dir.path(), "resumed.jsonl", turns).await;
+    daemon.manager.resume().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(daemon.starts.lock().unwrap().is_empty());
+    assert_eq!(
+        describe(&daemon.journal(&session).await[4..]),
+        ["-: turn_interrupted turn-1", "-: status Idle"]
+    );
+    daemon.stop().await;
 }
 
 #[tokio::test]
@@ -1181,7 +1249,8 @@ async fn restart_expires_an_approval_the_previous_daemon_left_open() {
 
     let daemon = Daemon::open(dir.path(), "approval.jsonl", turns).await;
     let journal = daemon.journal(&session).await;
-    // Still needs-you: the turn failed. The expiry carries no `by`: the daemon made it.
+    // The turn failed and resumes, so the agent asks afresh if it still needs to. The expiry
+    // carries no `by`: the daemon made it.
     assert_eq!(
         describe(&journal[5..]),
         [
@@ -1189,12 +1258,12 @@ async fn restart_expires_an_approval_the_previous_daemon_left_open() {
             "-: status NeedsYou",
             "-: approval_resolved approval-1 Expired",
             "-: turn_failed turn-1 Transient",
+            "-: status Running",
         ]
     );
     let late = daemon.answer(bob(), &session, "approval-1", ApprovalDecision::Allow);
     let late = late.await.unwrap_err();
     assert_eq!(late.code, ErrorCode::Conflict);
-    assert!(daemon.starts.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -3906,7 +3975,7 @@ async fn restart_while_the_cli_starts_runs_the_prompt_once() {
 }
 
 #[tokio::test]
-async fn restart_mid_queue_fails_the_open_turn_then_runs_the_queued_prompt_once() {
+async fn restart_mid_queue_resumes_the_open_turn_then_runs_the_queued_prompt_once() {
     let dir = tempfile::tempdir().unwrap();
     let turns = Arc::new(AtomicU64::new(0));
     let mut daemon = Daemon::open(dir.path(), "hold.jsonl", turns.clone()).await;
@@ -3918,7 +3987,8 @@ async fn restart_mid_queue_fails_the_open_turn_then_runs_the_queued_prompt_once(
     daemon.prompt(bob(), &session, "Second.").await;
     daemon.stop().await;
 
-    let mut daemon = Daemon::open(dir.path(), "second.jsonl", turns).await;
+    // The cut-short turn resumes first, and the queued prompt runs after it.
+    let mut daemon = Daemon::open(dir.path(), "resumed.jsonl", turns).await;
     daemon.manager.resume().await.unwrap();
     daemon.until_status(SessionStatus::Idle).await;
     assert_eq!(
@@ -3929,12 +3999,14 @@ async fn restart_mid_queue_fails_the_open_turn_then_runs_the_queued_prompt_once(
             "alice: user turn-1 Hold the machine.",
             "-: turn_started turn-1",
             "-: turn_failed turn-1 Transient",
-            "-: status NeedsYou",
-            "-: status Running",
-            "bob: user turn-2 Second.",
+            &format!("-: user turn-2 {RESUMED}"),
             "-: turn_started turn-2",
-            "-: assistant turn-2 Two.",
+            "-: assistant turn-2 Carried on.",
             "-: turn_completed turn-2",
+            "bob: user turn-3 Second.",
+            "-: turn_started turn-3",
+            "-: assistant turn-3 Two.",
+            "-: turn_completed turn-3",
             "-: status Idle",
         ]
     );

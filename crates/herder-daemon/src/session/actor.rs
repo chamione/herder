@@ -47,6 +47,10 @@ const EXIT_GRACE: Duration = Duration::from_secs(5);
 /// The tool name of the setup command's tool call item, which herder makes, not the agent.
 const SETUP_TOOL: &str = "herder_setup";
 
+/// The prompt that resumes a turn a stopped daemon cut short ([`close_abandoned_turn`]).
+const RESUMED: &str =
+    "herder restarted while you were working on this; carry on where you left off.";
+
 /// The tool name of the item that says which of the user's MCP servers a start of the CLI
 /// left out, which herder makes, not the agent.
 const MCP_TOOL: &str = "herder_mcp";
@@ -3382,7 +3386,15 @@ async fn stop(mut adapter: AdapterSession) {
 /// so no answer can reach it, and the next turn starts a new CLI that asks afresh if it still
 /// needs to.
 ///
-/// A child reports the closed turn to its primary session, as for any turn's end.
+/// With `resume`, the closed turn goes on by itself: [`RESUMED`] is queued
+/// ahead of the session's other prompts and the session runs it, so unattended work carries
+/// on after a restart. The agent's own session or the transcript seed gives it the turn's
+/// context. A setup turn is not resumed: the setup runs again before the next prompt. Nor is
+/// a turn that was itself a resume, so a restart that keeps cutting the same work short does
+/// not loop.
+///
+/// A child reports the closed turn to its primary session, as for any turn's end, and reports
+/// itself still working when it resumes.
 pub(super) async fn close_abandoned_turn(
     journal: &Journal,
     tasks: &Tasks,
@@ -3390,12 +3402,26 @@ pub(super) async fn close_abandoned_turn(
     session: &Session,
     why: &str,
     then: SessionStatus,
+    resume: bool,
 ) -> Result<()> {
     let mut open = None;
+    let mut resumable = false;
+    // The latest turn a resume ran: its prompt is journaled before the turn starts.
+    let mut resumed = None;
     let mut approvals = Vec::new();
     for event in journal.all(session.session_id.clone()).await? {
         match event.body {
-            EventBody::TurnStarted { turn_id } => open = Some(turn_id),
+            EventBody::TurnStarted { turn_id } => {
+                resumable = resume && resumed.as_ref() != Some(&turn_id);
+                open = Some(turn_id);
+            }
+            EventBody::ItemAdded { item } => match item.body {
+                ItemBody::ToolCall { name, .. } if name == SETUP_TOOL => resumable = false,
+                ItemBody::UserMessage { text, .. } if event.by.is_none() && text == RESUMED => {
+                    resumed = Some(item.turn_id);
+                }
+                _ => {}
+            },
             EventBody::TurnCompleted { .. }
             | EventBody::TurnInterrupted { .. }
             | EventBody::TurnFailed { .. } => open = None,
@@ -3424,7 +3450,26 @@ pub(super) async fn close_abandoned_turn(
                 error,
             };
             journal.record(id.clone(), None, body).await?;
-            (then, Some((turn_id, summary)))
+            let status = if resumable {
+                let mut queue = journal.queued_prompts(id.clone()).await?;
+                queue.insert(
+                    0,
+                    QueuedPrompt {
+                        prompt_id: new_prompt_id(),
+                        agent_message: None,
+                        by: None,
+                        text: RESUMED.to_owned(),
+                        attachments: Vec::new(),
+                        retry: false,
+                        retry_at: None,
+                    },
+                );
+                journal.set_queued_prompts(id.clone(), queue).await?;
+                SessionStatus::Running
+            } else {
+                then
+            };
+            (status, Some((turn_id, summary)))
         }
         None if matches!(
             session.status,
@@ -3478,7 +3523,7 @@ pub(super) async fn close_abandoned_turn(
             summary,
             status,
         };
-        tasks.report(parent, id, output, false);
+        tasks.report(parent, id, output, status == SessionStatus::Running);
     }
     Ok(())
 }
