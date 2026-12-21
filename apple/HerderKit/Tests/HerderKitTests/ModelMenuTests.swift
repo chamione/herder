@@ -8,11 +8,11 @@ struct ModelCatalogTests {
         let groups = ModelCatalog.groups(
             providers: ["zed", "codex", "claude", "codex"],
             current: .init(provider: "claude", model: "claude-opus-4-1"),
-            used: ["claude": ["claude-sonnet-5-5", "claude-3-7"]],
+            used: ["claude": ["claude-sonnet-5-6", "claude-3-7"]],
             offersDefault: false)
         #expect(groups.map(\.provider) == ["claude", "codex", "zed"])
         #expect(groups[0].models.map(\.id) == [
-            "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-4-5-20251001",
+            "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-haiku-5-5",
             "claude-3-7", "claude-opus-4-1",
         ])
         #expect(groups[1].models.map(\.id) == ["gpt-6.1-sol", "gpt-6-luna"])
@@ -35,7 +35,7 @@ struct ModelCatalogTests {
         #expect(ModelCatalog.filter(groups, "").map(\.provider) == ["claude", "codex"])
         let opus = ModelCatalog.filter(groups, "claude OPUS")
         #expect(opus.map(\.provider) == ["claude"])
-        #expect(opus[0].models.map(\.id) == ["claude-opus-5-5"])
+        #expect(opus[0].models.map(\.id) == ["claude-opus-5-6"])
         #expect(ModelCatalog.filter(groups, "codex").first?.models.count == 3)
         #expect(ModelCatalog.filter(groups, "gpt-6.1").flatMap(\.models).map(\.id) == ["gpt-6.1-sol"])
         #expect(ModelCatalog.filter(groups, "nothing like it").isEmpty)
@@ -52,7 +52,7 @@ struct ModelCatalogTests {
             == "claude-sonnet-4-5-20250929-preview")
         #expect(ModelCatalog.name("", provider: "opencode") == "OpenCode default")
         // Beside the provider's logo the composer leaves the provider's name out.
-        #expect(ModelCatalog.shortName("claude-opus-5-5", provider: "claude") == "Opus 5.5")
+        #expect(ModelCatalog.shortName("claude-opus-5-6", provider: "claude") == "Opus 5.6")
         #expect(ModelCatalog.shortName("", provider: "claude") == "Default")
         #expect(ModelCatalog.shortName("gpt-6-luna", provider: "codex") == "GPT-6 Luna")
         #expect(ModelCatalog.shortName("custom-1", provider: "codex") == "custom-1")
@@ -220,7 +220,7 @@ struct DraftModelTests {
             Account(accountId: "gpt", provider: "codex", label: "gpt", configDir: nil, email: nil, usage: []),
         ]
         let fleet = try #require(makeFleet([host]))
-        #expect(fleet.draftChoice(on: "h", projectId: "p") == .init(provider: "claude", model: "claude-opus-5-5"))
+        #expect(fleet.draftChoice(on: "h", projectId: "p") == .init(provider: "claude", model: "claude-opus-5-6"))
         #expect(Set(fleet.providers(on: "h")) == ["claude", "codex"])
         let groups = fleet.modelGroups(on: "h", providers: fleet.providers(on: "h"),
                                        current: fleet.draftChoice(on: "h", projectId: "p"), offersDefault: true)
@@ -258,7 +258,7 @@ struct DraftModelTests {
         let fleet = try #require(makeFleet([both, claudeOnly]))
         let codex = ModelCatalog.Choice(provider: "codex", model: "gpt-6-luna")
         #expect(fleet.draftChoice(codex, movedTo: "a", projectId: nil) == codex)
-        #expect(fleet.draftChoice(codex, movedTo: "b", projectId: nil) == .init(provider: "claude", model: "claude-opus-5-5"))
+        #expect(fleet.draftChoice(codex, movedTo: "b", projectId: nil) == .init(provider: "claude", model: "claude-opus-5-6"))
         let sonnet = ModelCatalog.Choice(provider: "claude", model: "claude-sonnet-5-5")
         #expect(fleet.draftChoice(sonnet, movedTo: "b", projectId: nil) == sonnet)
     }
@@ -274,7 +274,7 @@ struct DraftModelTests {
         fleet.setMachinesForTesting([air])
         // What the draft does as the machine's providers change.
         let choice = fleet.draftChoice(empty, movedTo: "air", projectId: nil)
-        #expect(choice == .init(provider: "claude", model: "claude-opus-5-5"))
+        #expect(choice == .init(provider: "claude", model: "claude-opus-5-6"))
         #expect(fleet.defaultAccount(on: "air", projectId: nil, provider: choice.provider)?.accountId == "vault-work")
         #expect(Fleet.noAccount(on: "MacBookAir", provider: "codex") == "MacBookAir has no Codex account.")
     }

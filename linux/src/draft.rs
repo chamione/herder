@@ -65,7 +65,7 @@ pub fn provider_name(provider: &Provider) -> String {
 /// the provider's own default.
 pub fn default_model(provider: &Provider) -> &'static str {
     match provider.as_str() {
-        "claude" => "claude-opus-5-5",
+        "claude" => "claude-opus-5-6",
         "cursor" => "auto",
         _ => "",
     }
@@ -1397,7 +1397,7 @@ mod tests {
                 .map(|a| a.account_id.as_str()),
             Some("codex")
         );
-        assert_eq!(default_model(&claude), "claude-opus-5-5");
+        assert_eq!(default_model(&claude), "claude-opus-5-6");
         assert_eq!(provider_name(&Provider::Opencode), "OpenCode");
         assert_eq!(provider_name(&Provider::Other("amp".to_owned())), "Amp");
     }

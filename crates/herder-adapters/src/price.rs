@@ -39,8 +39,10 @@ const fn openai(input: f64, output: f64) -> Price {
 }
 
 const PRICES: &[(&str, Price)] = &[
+    ("claude-fable-5-2", claude(8.0, 40.0, 0.2)),
     ("claude-fable-5-1", claude(10.0, 50.0, 0.25)),
     ("claude-fable-5", claude(10.0, 50.0, 1.0)),
+    ("claude-opus-5-6", claude(4.0, 20.0, 0.2)),
     ("claude-opus-5-5", claude(4.0, 20.0, 0.2)),
     ("claude-opus-5", claude(5.0, 25.0, 0.5)),
     ("claude-opus-4-8", claude(5.0, 25.0, 0.5)),
@@ -49,11 +51,13 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-opus-4-5", claude(5.0, 25.0, 0.5)),
     ("claude-opus-4-1", claude(15.0, 75.0, 1.5)),
     ("claude-opus-4", claude(15.0, 75.0, 1.5)),
+    ("claude-sonnet-5-6", claude(2.0, 10.0, 0.1)),
     ("claude-sonnet-5-5", claude(2.0, 10.0, 0.2)),
     ("claude-sonnet-5", claude(2.0, 10.0, 0.2)),
     ("claude-sonnet-4-6", claude(3.0, 15.0, 0.3)),
     ("claude-sonnet-4-5", claude(3.0, 15.0, 0.3)),
     ("claude-sonnet-4", claude(3.0, 15.0, 0.3)),
+    ("claude-haiku-5-5", claude(0.1, 0.5, 0.01)),
     ("claude-haiku-4-5", claude(1.0, 5.0, 0.1)),
     ("gpt-5", openai(1.25, 10.0)),
     ("gpt-5-codex", openai(1.25, 10.0)),

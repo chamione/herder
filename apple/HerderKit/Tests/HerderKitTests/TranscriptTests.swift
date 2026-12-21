@@ -316,8 +316,8 @@ struct TranscriptTests {
     }
 
     @Test func claudeSessionsStartOnOpus() {
-        #expect(ModelCatalog.defaultModel("claude") == "claude-opus-5-5")
-        #expect(ModelCatalog.name("claude-opus-5-5", provider: "claude") == "Claude Opus 5.5")
+        #expect(ModelCatalog.defaultModel("claude") == "claude-opus-5-6")
+        #expect(ModelCatalog.name("claude-opus-5-6", provider: "claude") == "Claude Opus 5.6")
         #expect(ModelCatalog.defaultModel("codex") == "")
     }
 
