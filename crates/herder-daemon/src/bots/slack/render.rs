@@ -287,8 +287,8 @@ fn sections(text: &str) -> Vec<Value> {
     for line in text.lines() {
         let mut line = line;
         loop {
-            let room = SECTION_CHARS - chunk.chars().count() - usize::from(!chunk.is_empty());
-            if line.chars().count() <= room {
+            let used = chunk.chars().count() + usize::from(!chunk.is_empty());
+            if used + line.chars().count() <= SECTION_CHARS {
                 if !chunk.is_empty() {
                     chunk.push('\n');
                 }
@@ -314,4 +314,26 @@ fn sections(text: &str) -> Vec<Value> {
         .into_iter()
         .map(|text| json!({ "type": "section", "text": { "type": "mrkdwn", "text": text } }))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_section_is_closed_before_the_next_line() {
+        for text in [
+            format!("{}\nnext", "a".repeat(SECTION_CHARS)),
+            format!("{}\nnext", "a".repeat(2 * SECTION_CHARS)),
+            format!("{}\n\nnext", "a".repeat(SECTION_CHARS)),
+        ] {
+            let blocks = sections(&text);
+            for block in &blocks {
+                let text = block["text"]["text"].as_str().unwrap_or_default();
+                assert!(text.chars().count() <= SECTION_CHARS);
+            }
+            let last = blocks.last().and_then(|b| b["text"]["text"].as_str());
+            assert!(last.is_some_and(|t| t.ends_with("next")));
+        }
+    }
 }
