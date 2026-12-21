@@ -906,21 +906,21 @@ impl MainWindow {
             .collect();
         recent.sort();
         recent.dedup();
-        // A child's agents act for its primary's user.
-        let parent = machine
+        // A child's agents act for its primary's user, whichever machine the primary runs on.
+        let is_child = machine
             .sessions
             .iter()
-            .find(|head| head.session_id == key.session_id)
-            .and_then(|head| head.parent.clone());
-        let acts_for = match parent {
-            Some(parent) => state
-                .sessions
-                .get(&SessionKey {
-                    host_id: key.host_id.clone(),
-                    session_id: parent,
-                })
-                .and_then(|parent| parent.acts_for.clone()),
-            None => session.acts_for.clone(),
+            .any(|head| head.session_id == key.session_id && head.parent.is_some());
+        let acts_for = if is_child {
+            Lists {
+                machines: &state.machines,
+                sessions: &state.sessions,
+            }
+            .parent_of(key)
+            .and_then(|parent| state.sessions.get(&parent))
+            .and_then(|parent| parent.acts_for.clone())
+        } else {
+            session.acts_for.clone()
         };
         self.session_view.set_acts_for(acts_for);
         self.session_view

@@ -990,6 +990,45 @@ impl App {
             .or_else(|| self.head(key)?.parent.as_ref())
     }
 
+    /// The host that runs `key`'s session: a hub lists its hosts' sessions.
+    fn runs_on(&self, key: &SessionKey) -> HostId {
+        self.head(key)
+            .and_then(|head| head.host_id.clone())
+            .unwrap_or_else(|| key.host_id.clone())
+    }
+
+    /// The copy of `key`'s session's parent to list it under: on the child's host unless the
+    /// parent runs on another machine, as that host lists it or else a hub that replicates it.
+    fn parent_key(&self, key: &SessionKey) -> Option<SessionKey> {
+        let session_id = self.parent_id(key)?.clone();
+        let host = self
+            .sessions
+            .get(key)
+            .and_then(|session| session.parent_host.clone())
+            .or_else(|| self.head(key)?.parent_host.clone())
+            .unwrap_or_else(|| self.runs_on(key));
+        let copy = |host_id: &HostId| SessionKey {
+            host_id: host_id.clone(),
+            session_id: session_id.clone(),
+        };
+        let hubs = self.machines.iter().filter(|machine| {
+            machine.host_id != host
+                && machine.sessions.iter().any(|head| {
+                    head.session_id == session_id && head.host_id.as_ref() == Some(&host)
+                })
+        });
+        let copies: Vec<SessionKey> = std::iter::once(copy(&host))
+            .chain(hubs.map(|hub| copy(&hub.host_id)))
+            .filter(|copy| self.sessions.contains_key(copy))
+            .collect();
+        copies
+            .iter()
+            .find(|copy| !self.shadowed(copy))
+            .or(copies.first())
+            .cloned()
+            .or_else(|| Some(copy(&host)))
+    }
+
     /// How many listed sessions are archived, shown or not.
     pub fn archived_count(&self) -> usize {
         self.sessions
@@ -1004,10 +1043,7 @@ impl App {
     pub(crate) fn forest(&self, keys: &[SessionKey], fold: bool) -> Vec<Row> {
         let listed: HashSet<&SessionKey> = keys.iter().collect();
         let parent = |key: &SessionKey| {
-            let parent = SessionKey {
-                host_id: key.host_id.clone(),
-                session_id: self.parent_id(key)?.clone(),
-            };
+            let parent = self.parent_key(key)?;
             (listed.contains(&parent) && parent != *key).then_some(parent)
         };
         let mut children: HashMap<SessionKey, Vec<&SessionKey>> = HashMap::new();
@@ -1045,20 +1081,16 @@ impl App {
         self.sessions
             .keys()
             .filter(|child| {
-                child.host_id == key.host_id
-                    && *child != key
+                *child != key
                     && self.parent_id(child) == Some(&key.session_id)
+                    && self.parent_key(child).as_ref() == Some(key)
             })
             .collect()
     }
 
     /// The listed primary session of `key`'s session, for a child.
     pub fn primary(&self, key: &SessionKey) -> Option<(SessionKey, &Session)> {
-        let parent = self.parent_id(key)?.clone();
-        let primary = SessionKey {
-            host_id: key.host_id.clone(),
-            session_id: parent,
-        };
+        let primary = self.parent_key(key)?;
         let session = self.sessions.get(&primary)?;
         (primary != *key).then_some((primary, session))
     }
@@ -1362,6 +1394,41 @@ mod tests {
                 session("h1", "s1", 0),
                 session("h1", "s2", 1),
             ]
+        );
+    }
+
+    #[test]
+    fn a_child_on_another_machine_is_listed_under_its_parent() {
+        // box's s1 spawned s2 on mac, and s3 on a machine only the hub reaches.
+        let mut boxed = machine("h1", "box", &["s1"]);
+        let mut mac = machine("h2", "mac", &["s2"]);
+        let mut hub = machine("v1", "hub", &["s3"]);
+        hub.sessions[0].host_id = Some(HostId::new("h3"));
+        for head in [&mut mac.sessions[0], &mut hub.sessions[0]] {
+            head.parent = Some(SessionId::new("s1"));
+            head.parent_host = Some(HostId::new("h1"));
+        }
+        for head in [
+            &mut boxed.sessions[0],
+            &mut mac.sessions[0],
+            &mut hub.sessions[0],
+        ] {
+            head.project_id = Some(ProjectId::new("p"));
+        }
+        let mut app = App::default();
+        app.update(Msg::Machines(vec![boxed, mac, hub]));
+        assert_eq!(
+            app.rows(),
+            [
+                Row::Project(Some(ProjectId::new("p"))),
+                session("h1", "s1", 0),
+                session("h2", "s2", 1),
+                session("v1", "s3", 1),
+            ]
+        );
+        assert_eq!(
+            app.primary(&key("h2", "s2")).map(|(key, _)| key),
+            Some(key("h1", "s1"))
         );
     }
 

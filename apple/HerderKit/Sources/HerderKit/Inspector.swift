@@ -249,7 +249,7 @@ private struct MomentRow: View {
     }
 
     private func childName(_ child: SessionId, _ task: String?) -> String {
-        fleet.session(SessionKey(hostId: key.hostId, sessionId: child))?.title ?? task ?? String(child.suffix(6))
+        fleet.session(fleet.child(child, of: key))?.title ?? task ?? String(child.suffix(6))
     }
 }
 

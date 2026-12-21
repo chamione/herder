@@ -352,6 +352,19 @@ public final class Fleet {
     /// The copy the lists show of `key`'s session: itself, unless another stands for it.
     func listed(_ key: SessionKey) -> SessionKey { copies.standIns[key] ?? key }
 
+    /// The listed copy of `key`'s parent, which may run on another machine; `nil` for a
+    /// session that is no child.
+    func parent(of key: SessionKey) -> SessionKey? {
+        if let parent = lists.children.first(where: { $0.value.contains(key) })?.key { return parent }
+        guard let model = session(key), let parent = model.parent else { return nil }
+        return SessionKey(hostId: model.parentHost ?? origin(of: key).hostId, sessionId: parent)
+    }
+
+    /// The listed copy of `parent`'s child `child`, which may run on another machine.
+    func child(_ child: SessionId, of parent: SessionKey) -> SessionKey {
+        lists.children[parent]?.first { $0.sessionId == child } ?? SessionKey(hostId: parent.hostId, sessionId: child)
+    }
+
     /// One session's state. A view that reads it redraws when that session changes only, not
     /// on every token another session streams.
     func session(_ key: SessionKey) -> SessionModel? { boxes[key]?.model }
@@ -362,15 +375,15 @@ public final class Fleet {
     func transcript(_ key: SessionKey) -> [TranscriptBlock] {
         let blocks = if let latest = latest[key] { latest.transcript(queue: []) }
             else { boxes[key]?.transcript(queue: queue(of: key)) ?? [] }
-        return Transcript.quietingReports(blocks) { reportStands($0, latest: $1, hostId: key.hostId) }
+        return Transcript.quietingReports(blocks) { reportStands($0, latest: $1, parent: key) }
     }
 
     /// Whether a child's report stays in its parent's transcript in full: the child's latest,
     /// from a turn that failed or was interrupted, so the child stands there until the owner
     /// sees to it. What it asks the owner shows above the composer.
-    func reportStands(_ report: ChildReport, latest: Bool, hostId: HostId) -> Bool {
-        guard latest, let child = session(SessionKey(hostId: hostId, sessionId: report.sessionId)) else { return false }
-        let end = child.turnEnds[report.turnId]
+    func reportStands(_ report: ChildReport, latest: Bool, parent: SessionKey) -> Bool {
+        guard latest, let model = session(child(report.sessionId, of: parent)) else { return false }
+        let end = model.turnEnds[report.turnId]
         return end == .failed || end == .interrupted
     }
 

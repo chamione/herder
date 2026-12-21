@@ -409,7 +409,7 @@ final class TranscriptScrollTests {
     private func reportCard(lines: Int) -> some View {
         let report = ChildReport(id: 1, sessionId: "01C0", turnId: "c1", summary: "## Policy 0\n\n"
             + String(repeating: "- Checked a compliance rule and wrapped it.\n", count: lines))
-        return ChildReportCard(report: report, id: "report-1", fleet: fleet, hostId: "h", open: { _ in })
+        return ChildReportCard(report: report, id: "report-1", fleet: fleet, parent: SessionKey(hostId: "h", sessionId: "01P0"), open: { _ in })
             .frame(width: 600)
     }
 

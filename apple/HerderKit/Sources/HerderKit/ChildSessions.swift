@@ -36,10 +36,10 @@ struct SessionButton<Label: View>: View {
 struct ChildrenCard: View {
     let children: [ChildRef]
     let fleet: Fleet
-    let hostId: HostId
+    let parent: SessionKey
     let open: ((SessionKey) -> Void)?
 
-    private func key(_ child: ChildRef) -> SessionKey { SessionKey(hostId: hostId, sessionId: child.sessionId) }
+    private func key(_ child: ChildRef) -> SessionKey { fleet.child(child.sessionId, of: parent) }
 
     private var progress: [ChildProgress] { children.map { fleet.session(key($0))?.progress ?? .idle } }
 
@@ -189,11 +189,11 @@ struct ChildReportCard: View {
     /// The block's id, which keeps the report shown in full when its row is drawn again.
     let id: String
     let fleet: Fleet
-    let hostId: HostId
+    let parent: SessionKey
     let open: ((SessionKey) -> Void)?
 
     var body: some View {
-        let key = SessionKey(hostId: hostId, sessionId: report.sessionId)
+        let key = fleet.child(report.sessionId, of: parent)
         ReportCard(report: report, id: id, key: key, child: fleet.session(key), open: open)
     }
 }
@@ -205,13 +205,13 @@ struct ChildReportCard: View {
 struct AgentsReported: View {
     let reports: [ChildReport]
     let fleet: Fleet
-    let hostId: HostId
+    let parent: SessionKey
     @Environment(\.showAgents) private var showAgents
 
     var body: some View {
         let children = reports.reduce(into: [SessionId]()) { if !$0.contains($1.sessionId) { $0.append($1.sessionId) } }
         let title = children.count == 1 ? "1 agent reported" : "\(children.count) agents reported"
-        let names = children.map { fleet.session(SessionKey(hostId: hostId, sessionId: $0))?.title ?? "Session …\($0.suffix(6))" }
+        let names = children.map { fleet.session(fleet.child($0, of: parent))?.title ?? "Session …\($0.suffix(6))" }
             .joined(separator: ", ")
         Button {
             if let last = reports.last { showAgents(last.sessionId) }
@@ -263,7 +263,7 @@ struct AgentReports: View {
     }
 
     private func row(_ child: ChildRef) -> some View {
-        let childKey = SessionKey(hostId: key.hostId, sessionId: child.sessionId)
+        let childKey = fleet.child(child.sessionId, of: key)
         let session = fleet.session(childKey)
         let own = reports[child.sessionId] ?? []
         let status = ReportStatus(progress: session?.progress, prs: session?.prs ?? [],
@@ -535,12 +535,16 @@ struct ChildBanner: View {
     let open: ((SessionKey) -> Void)?
     @Environment(\.sessionPath) private var path
 
-    private var listed: Bool {
-        fleet.liveMachines.first { $0.hostId == parent.hostId }?.sessions.contains { $0.sessionId == parent.sessionId } == true
+    /// How the parent's machine lists it; `nil` while it is not listed.
+    private var head: SessionHead? {
+        fleet.liveMachines.first { $0.hostId == parent.hostId }?.sessions.first { $0.sessionId == parent.sessionId }
     }
 
     var body: some View {
-        let name = fleet.session(parent)?.title ?? "Session …\(parent.sessionId.suffix(6))"
+        let head = head
+        let listed = head != nil
+        let name = fleet.session(parent)?.titled ?? head?.title ?? fleet.session(parent)?.title
+            ?? "Session …\(parent.sessionId.suffix(6))"
         // In the session's column, so Back sits over the header's title.
         SessionColumnLayout {
             HStack(spacing: Space.p8) {

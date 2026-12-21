@@ -114,11 +114,11 @@ struct TranscriptBlockView: View {
         case .agents(_, let agents):
             NativeAgentGroup(agents: agents, fleet: fleet, key: key)
         case .children(_, let children):
-            ChildrenCard(children: children, fleet: fleet, hostId: hostId, open: open)
+            ChildrenCard(children: children, fleet: fleet, parent: key, open: open)
         case .report(let report):
-            ChildReportCard(report: report, id: block.id, fleet: fleet, hostId: hostId, open: open)
+            ChildReportCard(report: report, id: block.id, fleet: fleet, parent: key, open: open)
         case .reports(_, let reports):
-            AgentsReported(reports: reports, fleet: fleet, hostId: hostId)
+            AgentsReported(reports: reports, fleet: fleet, parent: key)
         case .notice(let notice):
             NoticeLine(notice: notice)
         case .failure(let failure):

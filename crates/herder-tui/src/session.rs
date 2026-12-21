@@ -37,6 +37,8 @@ pub struct Session {
     pub model: String,
     /// Primary session of its task; `None` for a top-level session.
     pub parent: Option<SessionId>,
+    /// The machine the primary runs on when that is another machine.
+    pub parent_host: Option<HostId>,
     /// Task label, for a child session.
     pub task: Option<String>,
     /// The session's title, and who chose it; `None` until it has one.
@@ -259,6 +261,7 @@ impl Session {
             branch: String::new(),
             model: String::new(),
             parent: None,
+            parent_host: None,
             task: None,
             title: None,
             status: SessionStatus::Idle,
@@ -364,6 +367,7 @@ impl Session {
                 branch,
                 model,
                 parent,
+                parent_host,
                 task,
                 provider,
                 account_id,
@@ -378,6 +382,7 @@ impl Session {
                 self.branch = branch.unwrap_or_default();
                 self.model = model;
                 self.parent = parent;
+                self.parent_host = parent_host;
                 self.task = task;
                 None
             }

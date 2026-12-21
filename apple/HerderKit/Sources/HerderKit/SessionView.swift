@@ -85,11 +85,12 @@ private struct SessionPane: View {
         GeometryReader { pane in
         let controlsBudget = max(1, pane.size.height / 2)
         VStack(spacing: 0) {
-            if let parent = model?.parent {
-                ChildBanner(fleet: fleet, parent: SessionKey(hostId: key.hostId, sessionId: parent), open: open)
+            let parent = model?.parent == nil ? nil : fleet.parent(of: key)
+            if let parent {
+                ChildBanner(fleet: fleet, parent: parent, open: open)
             }
             if let machine = fleet.machines.first(where: { $0.hostId == key.hostId }),
-               let actsFor = model?.parent.map({ fleet.session(SessionKey(hostId: key.hostId, sessionId: $0))?.actsFor }) ?? model?.actsFor {
+               let actsFor = model?.parent == nil ? model?.actsFor : parent.flatMap({ fleet.session($0)?.actsFor }) {
                 ActsForBanner(fleet: fleet, machine: machine, actsFor: actsFor)
             }
             header(model, summary)

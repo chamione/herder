@@ -222,6 +222,11 @@ pub fn keys(machines: &[Machine]) -> HashSet<SessionKey> {
         .collect()
 }
 
+/// The host that runs a listed session: a hub lists its hosts' sessions.
+fn runs_on<'h>(machine: &'h Machine, head: &'h SessionHead) -> &'h HostId {
+    head.host_id.as_ref().unwrap_or(&machine.host_id)
+}
+
 fn key(machine: &Machine, head: &SessionHead) -> SessionKey {
     SessionKey {
         host_id: machine.host_id.clone(),
@@ -357,7 +362,7 @@ pub struct Lists<'a> {
     pub sessions: &'a HashMap<SessionKey, Session>,
 }
 
-impl Lists<'_> {
+impl<'a> Lists<'a> {
     /// Every project with a clone on a machine, merged by id, with its live counts; by name.
     pub fn projects(&self) -> Vec<ProjectEntry> {
         let mut projects: Vec<ProjectEntry> = Vec::new();
@@ -622,7 +627,7 @@ impl Lists<'_> {
     }
 
     /// Every listed session head, with its machine.
-    fn heads(&self) -> impl Iterator<Item = (&Machine, &SessionHead)> {
+    fn heads(&self) -> impl Iterator<Item = (&'a Machine, &'a SessionHead)> + use<'a> {
         let listed = keys(self.machines);
         self.machines.iter().flat_map(move |machine| {
             let listed = listed.clone();
@@ -637,17 +642,9 @@ impl Lists<'_> {
     fn task(&self, machine: &Machine, head: &SessionHead) -> Task {
         let key = key(machine, head);
         let session = self.sessions.get(&key);
-        let mut children: Vec<Task> = machine
-            .sessions
-            .iter()
-            .filter(|child| {
-                child.parent.as_ref() == Some(&head.session_id)
-                    && child
-                        .parent_host
-                        .as_ref()
-                        .is_none_or(|host| *host == machine.host_id)
-            })
-            .map(|child| self.task(machine, child))
+        let mut children: Vec<Task> = self
+            .children(machine, head)
+            .map(|(machine, child)| self.task(machine, child))
             .collect();
         children.sort_by(|a, b| a.key.session_id.cmp(&b.key.session_id));
         let project = self
@@ -672,21 +669,48 @@ impl Lists<'_> {
         }
     }
 
-    /// The listed parent of a child session, on the same machine.
-    fn parent(&self, machine: &Machine, head: &SessionHead) -> Option<SessionId> {
+    /// The listed parent of a child session, with the machine that lists it: the child's own
+    /// machine's, or another's when the parent runs on another machine.
+    fn parent(
+        &self,
+        machine: &Machine,
+        head: &SessionHead,
+    ) -> Option<(&'a Machine, &'a SessionHead)> {
         let parent = head.parent.as_ref()?;
-        if head
+        let host = head
             .parent_host
             .as_ref()
-            .is_some_and(|host| *host != machine.host_id)
-        {
-            return None;
-        }
-        machine
-            .sessions
-            .iter()
-            .any(|other| other.session_id == *parent)
-            .then(|| parent.clone())
+            .unwrap_or_else(|| runs_on(machine, head));
+        self.heads().find(|(other_machine, other)| {
+            other.session_id == *parent && runs_on(other_machine, other) == host
+        })
+    }
+
+    /// The listed copy of `wanted`'s parent, wherever it runs; `None` for a session that is no
+    /// child, or whose parent is not listed.
+    pub fn parent_of(&self, wanted: &SessionKey) -> Option<SessionKey> {
+        let (machine, head) = self
+            .heads()
+            .find(|(machine, head)| key(machine, head) == *wanted)?;
+        self.parent(machine, head)
+            .map(|(machine, head)| key(machine, head))
+    }
+
+    /// The listed children of a session, wherever they run.
+    fn children<'s>(
+        &'s self,
+        machine: &'s Machine,
+        head: &'s SessionHead,
+    ) -> impl Iterator<Item = (&'a Machine, &'a SessionHead)> + 's {
+        let host = runs_on(machine, head);
+        self.heads().filter(move |(child_machine, child)| {
+            child.parent.as_ref() == Some(&head.session_id)
+                && child
+                    .parent_host
+                    .as_ref()
+                    .unwrap_or_else(|| runs_on(child_machine, child))
+                    == host
+        })
     }
 
     fn waiting(&self, key: &SessionKey, head: &SessionHead) -> bool {
@@ -702,7 +726,10 @@ impl Lists<'_> {
     fn in_section(&self, machine: &Machine, head: &SessionHead, section: &Section) -> bool {
         let origin = self.origin(machine, head);
         match section {
-            Section::Board if origin.is_some() => self.tree_waits(machine, self.top(machine, head)),
+            Section::Board if origin.is_some() => {
+                let (machine, top) = self.top(machine, head);
+                self.tree_waits(machine, top)
+            }
             Section::Board => !head.chat,
             _ if origin.is_some() => match (section, origin) {
                 (Section::Bots(None), _) => true,
@@ -717,16 +744,15 @@ impl Lists<'_> {
         }
     }
 
-    /// The top of a session's task tree on its machine.
-    fn top<'m>(&self, machine: &'m Machine, head: &'m SessionHead) -> &'m SessionHead {
-        let mut top = head;
-        let mut seen = HashSet::from([&head.session_id]);
-        while self.parent(machine, top).is_some()
-            && let Some(parent) = machine
-                .sessions
-                .iter()
-                .find(|h| Some(&h.session_id) == top.parent.as_ref())
-            && seen.insert(&parent.session_id)
+    /// The top of a session's task tree, with the machine that lists it.
+    fn top<'m>(&self, machine: &'m Machine, head: &'m SessionHead) -> (&'m Machine, &'m SessionHead)
+    where
+        'a: 'm,
+    {
+        let mut top = (machine, head);
+        let mut seen = HashSet::from([key(machine, head)]);
+        while let Some(parent) = self.parent(top.0, top.1)
+            && seen.insert(key(parent.0, parent.1))
         {
             top = parent;
         }
@@ -736,26 +762,17 @@ impl Lists<'_> {
     /// The bot that started a session's task tree, with the machine that holds the bot: a
     /// child has the origin of its tree's top.
     fn origin(&self, machine: &Machine, head: &SessionHead) -> Option<(HostId, SessionOrigin)> {
-        let top = self.top(machine, head);
+        let (machine, top) = self.top(machine, head);
         let origin = top.origin.clone()?;
-        let host_id = top
-            .host_id
-            .clone()
-            .unwrap_or_else(|| machine.host_id.clone());
-        Some((host_id, origin))
+        Some((runs_on(machine, top).clone(), origin))
     }
 
     /// Whether a session of the task tree under `head` waits for the user.
     fn tree_waits(&self, machine: &Machine, head: &SessionHead) -> bool {
         self.waiting(&key(machine, head), head)
-            || machine.sessions.iter().any(|child| {
-                child.parent.as_ref() == Some(&head.session_id)
-                    && child
-                        .parent_host
-                        .as_ref()
-                        .is_none_or(|host| *host == machine.host_id)
-                    && self.tree_waits(machine, child)
-            })
+            || self
+                .children(machine, head)
+                .any(|(machine, child)| self.tree_waits(machine, child))
     }
 
     /// A session's title: its own, else its task's, else its id's tail.
@@ -784,8 +801,7 @@ impl Lists<'_> {
             return Some(id.clone());
         }
         // A child works in its parent's project.
-        let parent = head.parent.as_ref()?;
-        let parent = machine.sessions.iter().find(|h| h.session_id == *parent)?;
+        let (_, parent) = self.parent(machine, head)?;
         parent.project_id.clone()
     }
 
@@ -1180,6 +1196,49 @@ pub mod tests {
             (sidebar[0].bot_id.as_str(), sidebar[0].waiting),
             ("acme-ops", 1)
         );
+    }
+
+    #[test]
+    fn a_child_on_another_machine_lists_under_its_parent() {
+        let (mut machines, sessions) = fleet();
+        // box's s1 spawned s5 on nas, and s6 on a machine only the hub reaches; neither
+        // child's machine lists a project for it yet.
+        let remote = |id: &str| SessionHead {
+            parent: Some(SessionId::new("s1")),
+            parent_host: Some(HostId::new("h1")),
+            ..head(id, None)
+        };
+        machines[1].sessions.push(remote("s5"));
+        machines[2].sessions.push(SessionHead {
+            host_id: Some(HostId::new("h3")),
+            ..remote("s6")
+        });
+        let lists = Lists {
+            machines: &machines,
+            sessions: &sessions,
+        };
+        let api = lists.view(
+            &Section::Project(ProjectId::new("p-api")),
+            "",
+            Sort::default(),
+            |_| "Today".to_owned(),
+        );
+        let s1 = api
+            .days
+            .iter()
+            .flat_map(|(_, tasks)| tasks)
+            .find(|task| task.key == key("h1", "s1"))
+            .expect("s1 listed");
+        let children: Vec<_> = s1.children.iter().map(|c| c.key.clone()).collect();
+        assert_eq!(
+            children,
+            [key("h1", "s2"), key("h2", "s5"), key("v1", "s6")]
+        );
+        let board = lists.view(&Section::Board, "", Sort::default(), |_| "Today".to_owned());
+        assert!(!titles(&board).contains(&"Title of s5".to_owned()));
+        assert!(!titles(&board).contains(&"Title of s6".to_owned()));
+        assert_eq!(lists.parent_of(&key("h2", "s5")), Some(key("h1", "s1")));
+        assert_eq!(lists.parent_of(&key("v1", "s6")), Some(key("h1", "s1")));
     }
 
     #[test]

@@ -128,6 +128,12 @@ struct Lists: Equatable {
             }
         }
 
+        // A parent may run on another machine, and be listed there or through a hub.
+        let byOrigin = Dictionary(entries.map { ($0.origin, $0.key) }, uniquingKeysWith: { first, _ in first })
+        for index in entries.indices {
+            entries[index].parentKey = entries[index].parentOrigin.map { byOrigin[$0] ?? $0 }
+        }
+
         // Each session's children, found once: the lists are rebuilt as sessions stream, so
         // looking them up per session, over every session, would grow with the square of them.
         let children = Self.children(entries)
@@ -435,10 +441,20 @@ struct Lists: Equatable {
 
         var machineName: String { host?.hostName ?? machine.name }
 
-        /// Its parent's key; a parent is always on the same machine. The list's parent stands
-        /// in until the session's own events have loaded, so its tree holds while they do.
-        var parentKey: SessionKey? {
-            (model.parent ?? head.parent).map { SessionKey(hostId: key.hostId, sessionId: $0) }
+        /// Its parent's listed copy, which `Lists` finds among the listed sessions; the parent on
+        /// its own host while it is not listed.
+        var parentKey: SessionKey?
+
+        /// The session on the host that runs it, whichever machine lists this copy.
+        var origin: SessionKey { SessionKey(hostId: head.hostId ?? machine.hostId, sessionId: head.sessionId) }
+
+        /// Its parent on the host that runs it: its own host's, unless the parent runs on another
+        /// machine. The list's parent stands in until the session's own events have loaded, so
+        /// its tree holds while they do.
+        var parentOrigin: SessionKey? {
+            (model.parent ?? head.parent).map {
+                SessionKey(hostId: model.parentHost ?? head.parentHost ?? origin.hostId, sessionId: $0)
+            }
         }
 
         /// `children` holds each session's children by the parent's key; see `Lists.children`.

@@ -218,6 +218,50 @@ struct ListsTests {
         #expect(lists.projects[0].sessions.map(\.depth) == [0, 1])
     }
 
+    /// `trash-can` runs the parent; it spawned its child on `mac`.
+    @Test func aChildOnAnotherMachineIsNestedUnderItsParent() {
+        var parent = Script("01A", host: "trash-can")
+        var child = Script("01B", host: "mac")
+        var trash = machine("trash-can", name: "trash-can", sessions: ["01A"])
+        var mac = machine("mac", name: "mac", sessions: ["01B"])
+        trash.sessions[0].projectId = "github.com/acme/app"
+        mac.sessions[0].projectId = "github.com/acme/app"
+        mac.sessions[0].parent = "01A"
+        mac.sessions[0].parentHost = "trash-can"
+        let sessions = [
+            parent.key: parent.model([created()]),
+            child.key: child.model([created(parent: "01A", parentHost: "trash-can")]),
+        ]
+        let lists = Lists(machines: [trash, mac], sessions: sessions)
+        #expect(lists.projects[0].live.map(\.key) == [parent.key, child.key])
+        #expect(lists.projects[0].live.map(\.depth) == [0, 1])
+        #expect(lists.projects[0].live[0].children == 1)
+        #expect(lists.children[parent.key] == [child.key])
+        #expect(lists.board().map(\.lead.key) == [parent.key])
+
+        // Before the child's events load, the list's parent stands in.
+        let listedOnly = Lists(machines: [trash, mac], sessions: [parent.key: parent.model([created()])])
+        #expect(listedOnly.projects[0].live.map(\.depth) == [0, 1])
+    }
+
+    /// Only a hub reaches both machines: its copies are keyed by the hub, the parent found by
+    /// the host it runs on.
+    @Test func aChildOnAnotherMachineIsNestedUnderItsParentThroughAHub() {
+        var hub = machine("hub", name: "hub", sessions: ["01A", "01B"], hosts: [
+            FleetHost(hostId: "trash-can", hostName: "trash-can", online: true, lastSeen: ""),
+            FleetHost(hostId: "mac", hostName: "mac", online: true, lastSeen: ""),
+        ])
+        for (index, host) in ["trash-can", "mac"].enumerated() {
+            hub.sessions[index].hostId = host
+            hub.sessions[index].projectId = "github.com/acme/app"
+        }
+        hub.sessions[1].parent = "01A"
+        hub.sessions[1].parentHost = "trash-can"
+        let lists = Lists(machines: [hub], sessions: [:])
+        #expect(lists.projects[0].live.map(\.key.sessionId) == ["01A", "01B"])
+        #expect(lists.projects[0].live.map(\.depth) == [0, 1])
+    }
+
     @Test func aSessionBeingArchivedIsListedArchivedAlready() {
         var archiving = Script("01A")
         var live = Script("01B")

@@ -78,6 +78,8 @@ struct SessionModel {
     var accountId: AccountId?
     var mode: PermissionMode?
     var parent: SessionId?
+    /// The machine its parent runs on when that is another machine; `nil` for a parent on its own.
+    var parentHost: HostId?
     var task: String?
     /// The user its agents act for, as the machine picks them: whoever sent its latest prompt,
     /// or who forked it, whose history before was prompted by another machine's users.
@@ -243,7 +245,7 @@ struct SessionModel {
         default: break
         }
         switch event.body {
-        case .sessionCreated(let repo, let worktree, let branch, let provider, let accountId, let model, let mode, let parent, _, let task, _, _, _):
+        case .sessionCreated(let repo, let worktree, let branch, let provider, let accountId, let model, let mode, let parent, let parentHost, let task, _, _, _):
             self.repo = repo
             self.worktree = worktree
             self.branch = branch
@@ -252,6 +254,7 @@ struct SessionModel {
             self.model = model
             self.mode = mode
             self.parent = parent
+            self.parentHost = parentHost
             self.task = task
         case .branchCheckedOut(let branch):
             self.branch = branch
