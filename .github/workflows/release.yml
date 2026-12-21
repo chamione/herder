@@ -61,6 +61,9 @@ jobs:
       - name: Install musl
         if: runner.os == 'Linux'
         run: |
+          # The runner image's Microsoft repo sometimes answers 403, failing the update;
+          # nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update -q
           sudo apt-get install -y -q musl-tools
           # ring compiles C for the target; musl-gcc builds it against musl instead of glibc.

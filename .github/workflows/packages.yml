@@ -64,6 +64,9 @@ jobs:
           ref: ${{ inputs.tag }}
       - name: Install gtk4 and libadwaita
         run: |
+          # The runner image's Microsoft repo sometimes answers 403, failing the update;
+          # nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update -q
           sudo apt-get install -y -q libgtk-4-dev libadwaita-1-dev
       - name: Install the toolchain from rust-toolchain.toml
