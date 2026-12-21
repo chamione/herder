@@ -412,7 +412,7 @@ impl Daemon {
             .await
             .into_iter()
             .find(|head| head.session_id == *session_id)
-            .unwrap_or_else(|| panic!("no session {session_id}"))
+            .expect("no such session")
     }
 
     async fn journal(&self, session_id: &SessionId) -> Vec<Event> {
@@ -428,8 +428,7 @@ impl Daemon {
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "timed out on {session_id}: {:#?}",
-                self.journal(session_id).await
+                "timed out waiting on a session's journal"
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
