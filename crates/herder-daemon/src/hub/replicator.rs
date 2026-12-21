@@ -48,6 +48,7 @@ use crate::config::HubConfig;
 use crate::data_dir::write_private;
 use crate::session::artifact_edit::ArtifactEdits;
 use crate::session::hub_work::HubWork;
+use crate::session::hub_work::PlacedStart;
 use crate::session::{EventSink, SessionManager};
 use crate::ws::{Host, Relayed};
 
@@ -373,27 +374,22 @@ impl Replicator {
                                         working.work.withdrawn(&self.sessions, &run_id);
                                     }
                                 }
-                                HubMessage::StartPlacedSession(start) => match &working {
-                                    Some(working) => working.work.start_placed(&self.sessions, start),
-                                    None => {
-                                        let refused = PlacedSessionResult {
-                                            placement_id: start.placement_id,
-                                            outcome: PlacedSessionOutcome::Refused {
-                                                message: "this machine takes no hub work".into(),
-                                            },
-                                        };
-                                        send(&mut ws, HostMessage::PlacedSessionStarted(refused)).await?;
+                                message @ (HubMessage::StartPlacedSession(_)
+                                | HubMessage::StartPersonalAgent(_)) => {
+                                    let placed = PlacedStart::of(message);
+                                    match (&working, placed) {
+                                        (Some(working), Some(placed)) => working.work.start_placed(&self.sessions, placed),
+                                        (None, Some(placed)) => {
+                                            let refused = PlacedSessionResult {
+                                                placement_id: placed.placement_id().clone(),
+                                                outcome: PlacedSessionOutcome::Refused {
+                                                    message: "this machine takes no hub work".into(),
+                                                },
+                                            };
+                                            send(&mut ws, HostMessage::PlacedSessionStarted(refused)).await?;
+                                        }
+                                        (_, None) => {}
                                     }
-                                },
-                                // Personal agents start with P39.6.
-                                HubMessage::StartPersonalAgent(start) => {
-                                    let refused = PlacedSessionResult {
-                                        placement_id: start.placement_id,
-                                        outcome: PlacedSessionOutcome::Refused {
-                                            message: "this machine does not run personal agents yet".into(),
-                                        },
-                                    };
-                                    send(&mut ws, HostMessage::PlacedSessionStarted(refused)).await?;
                                 }
                                 message @ (HubMessage::SpawnChild(_)
                                 | HubMessage::ChildSpawnResult(_)

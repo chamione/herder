@@ -116,6 +116,33 @@ pub struct HubWork {
     changed: watch::Sender<u64>,
 }
 
+/// What the hub placed on this host: a session, or a person's personal agent.
+pub(crate) enum PlacedStart {
+    /// A session asked for with `place_session`.
+    Session(PlacedSessionStart),
+    /// A person's personal agent.
+    Agent(herder_protocol::PersonalAgentStart),
+}
+
+impl PlacedStart {
+    /// What the hub placed with `message`, if it placed anything.
+    pub(crate) fn of(message: herder_protocol::HubMessage) -> Option<Self> {
+        match message {
+            herder_protocol::HubMessage::StartPlacedSession(start) => Some(Self::Session(start)),
+            herder_protocol::HubMessage::StartPersonalAgent(start) => Some(Self::Agent(start)),
+            _ => None,
+        }
+    }
+
+    /// The placement, which the host answers under.
+    pub(crate) fn placement_id(&self) -> &PlacementId {
+        match self {
+            PlacedStart::Session(start) => &start.placement_id,
+            PlacedStart::Agent(start) => &start.placement_id,
+        }
+    }
+}
+
 /// How many placed sessions a host remembers its answer for, so a placement the hub sends
 /// again gets the same answer.
 const KEPT_PLACED: usize = 256;
@@ -343,12 +370,8 @@ impl HubWork {
     /// Creates the session the hub placed here, as [`SessionManager::start_placed`] does, and
     /// queues the answer for the hub. A placement this host started or is starting gets its
     /// answer again, or none until it is done, never a second session.
-    pub(crate) fn start_placed(
-        self: &Arc<Self>,
-        sessions: &SessionManager,
-        start: PlacedSessionStart,
-    ) {
-        let placement_id = start.placement_id.clone();
+    pub(crate) fn start_placed(self: &Arc<Self>, sessions: &SessionManager, start: PlacedStart) {
+        let placement_id = start.placement_id().clone();
         {
             let mut placed = self.placed.lock().unwrap_or_else(PoisonError::into_inner);
             let done = placed
@@ -623,13 +646,13 @@ impl SessionManager {
     /// Creates the session the hub placed here as the person who asked, an owner or member of
     /// this host, in the permission mode they asked for, else the project's default, capped
     /// by `[hub_work] max_permission`, and sends its first prompt.
-    async fn start_placed(
-        &self,
-        work: &HubWork,
-        start: PlacedSessionStart,
-    ) -> PlacedSessionOutcome {
-        let placement_id = start.placement_id.clone();
-        match self.create_placed(work, start).await {
+    async fn start_placed(&self, work: &HubWork, start: PlacedStart) -> PlacedSessionOutcome {
+        let placement_id = start.placement_id().clone();
+        let created = match start {
+            PlacedStart::Session(start) => self.create_placed(work, start).await,
+            PlacedStart::Agent(start) => self.start_agent(work, start).await,
+        };
+        match created {
             Ok(session_id) => {
                 info!(%placement_id, %session_id, "started a session the hub placed here");
                 PlacedSessionOutcome::Started { session_id }

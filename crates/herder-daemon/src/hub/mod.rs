@@ -71,6 +71,7 @@ pub mod install;
 mod link;
 pub mod local_preview;
 mod personal_agent;
+pub(crate) mod personal_agents;
 pub mod pin;
 pub(crate) mod placements;
 pub(crate) mod preview;
@@ -173,6 +174,8 @@ struct Shared {
     session_messages: hub_sessions::SessionMessages,
     /// Sessions people asked for on the best machine.
     placements: Arc<placements::Placements>,
+    /// Each person's personal agent.
+    agents: Arc<personal_agents::PersonalAgents>,
 }
 
 impl Shared {
@@ -224,6 +227,7 @@ impl Server {
             Arc::clone(&schedules),
             Arc::clone(&placements),
         );
+        let agents = Arc::clone(fleet.agents());
         let host_id = host.id.clone();
         let children = children::Children::new(Arc::clone(&store), Arc::clone(&schedules));
         let pusher = push::Pusher::new(Arc::clone(&auth), Arc::clone(&store));
@@ -277,8 +281,15 @@ impl Server {
                 children,
                 session_messages: hub_sessions::SessionMessages::default(),
                 placements,
+                agents,
             }),
         }
+    }
+
+    /// Moves a personal agent whose machine has been gone for `grace` to another machine;
+    /// [`personal_agents::GRACE`] unless set.
+    pub fn personal_agent_grace(&self, grace: Duration) {
+        self.shared.agents.set_grace(grace);
     }
 
     /// Serves published artifacts from `artifacts`, and keeps their edit requests in `root`,
@@ -430,6 +441,7 @@ impl Server {
         });
         tokio::spawn(Arc::clone(&self.shared.schedules).run(shutdown.child_token()));
         tokio::spawn(Arc::clone(&self.shared.placements).run(shutdown.child_token()));
+        tokio::spawn(Arc::clone(&self.shared.agents).run(shutdown.child_token()));
         let flusher = tokio::spawn({
             let fanout = Arc::clone(&self.shared.fanout);
             let shutdown = shutdown.clone();

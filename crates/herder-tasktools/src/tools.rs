@@ -4,9 +4,10 @@
 //! that calls the tool.
 
 use herder_protocol::{
-    Account, Answer, ApprovalDecision, ApprovalId, CommandBody, FactId, Need, PermissionMode,
-    Project, ProjectId, Provider, QuestionId, ScheduleId, ScheduleRun, ScheduleSummary, SecretRef,
-    SessionHead, SessionId, SessionStatus, Timestamp, TurnId,
+    Account, Answer, ApprovalDecision, ApprovalId, CommandBody, FactId, HostId, LedgerEntry,
+    LedgerEntryId, LedgerEntrySpec, Need, PermissionMode, PersonalFact, Project, ProjectId,
+    Provider, QuestionId, ScheduleId, ScheduleRun, ScheduleSummary, SecretRef, SessionHead,
+    SessionId, SessionStatus, Timestamp, TurnId,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,12 @@ pub struct SpawnInput {
     /// What the child's machine must be or have: `macos`, `linux`, `xcode`. When this machine lacks one, the hub places the child on another of the owner's machines that has them all, the project and an account of the provider, starting from your worktree as it is now, pushed to `origin`; its branch is in that machine's clone. Defaults to none: the child runs here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<Need>,
+    /// A personal agent's helper only, which it must name: the project the helper works on,
+    /// on a new worktree and branch of this machine's clone of it, as `overview` lists them.
+    /// Any other session's child works in its primary's repository, and passes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "ProjectId")]
+    pub project_id: Option<ProjectId>,
 }
 
 /// Result of `spawn`.
@@ -764,4 +771,166 @@ pub enum ScheduleOutput {
         /// The job.
         schedule_id: ScheduleId,
     },
+}
+
+/// What `ledger` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LedgerAction {
+    /// Every entry, most recently changed first.
+    List,
+    /// Add an entry, or with `entry_id` replace every field of one: pass `entry`.
+    Put,
+    /// Drop the entry `entry_id`.
+    Delete,
+}
+
+/// Arguments of `ledger`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerInput {
+    /// What to do.
+    pub action: LedgerAction,
+    /// The entry `put` replaces or `delete` drops, from `list`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub entry_id: Option<LedgerEntryId>,
+    /// The whole entry `put` keeps: its one-line goal, its session (`session_id` and
+    /// `host_id`, as `overview` lists them), status (`active`, `blocked`, `done`, `dropped`),
+    /// and its decisions, PR URLs and open questions as lists of short lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "LedgerEntrySpec")]
+    pub entry: Option<LedgerEntrySpec>,
+}
+
+/// Result of `ledger`: the whole ledger after the action.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LedgerOutput {
+    /// The entry `put` kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub entry_id: Option<LedgerEntryId>,
+    /// Every entry, most recently changed first.
+    pub entries: Vec<LedgerEntry>,
+}
+
+/// What `memory` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryAction {
+    /// Everything you know about your person.
+    List,
+    /// Keep a fact, `text`; with `fact_id`, replace that one.
+    Remember,
+    /// Drop the fact `fact_id`.
+    Forget,
+}
+
+/// Arguments of `memory`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryInput {
+    /// What to do.
+    pub action: MemoryAction,
+    /// The fact `remember` replaces or `forget` drops, from `list`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub fact_id: Option<FactId>,
+    /// The fact `remember` keeps: one line of at most 300 characters, e.g. "Prefers one PR
+    /// per issue, squash-merged".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub text: Option<String>,
+}
+
+/// Result of `memory`: everything you know about your person after the action.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryOutput {
+    /// The fact `remember` kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub fact_id: Option<FactId>,
+    /// Every fact, oldest first.
+    pub facts: Vec<PersonalFact>,
+}
+
+/// Arguments of `search_history`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchHistoryInput {
+    /// Words to look for, matched without regard to case; every word must occur.
+    pub query: String,
+    /// Most matches to return, newest first. Defaults to 20.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u32", range(min = 1, max = 100))]
+    pub limit: Option<u32>,
+}
+
+/// Result of `search_history`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SearchHistoryOutput {
+    /// The messages that match, newest first.
+    pub matches: Vec<HistoryMatch>,
+}
+
+/// A message of your past conversation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryMatch {
+    /// Your session it is in.
+    pub session_id: SessionId,
+    /// When it was said.
+    #[schemars(with = "herder_protocol::TimestampSchema")]
+    pub at: Timestamp,
+    /// `person` for your person's, `you` for yours, `note` for a session's or herder's.
+    pub who: String,
+    /// The message, cut to about 1,000 characters.
+    pub text: String,
+}
+
+/// Arguments of `start_session`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartSessionInput {
+    /// The project it works on, as `overview` lists it.
+    pub project_id: ProjectId,
+    /// One line on the work, its ledger entry's goal, e.g. "Add dark mode to the settings screen".
+    pub goal: String,
+    /// Complete instructions: the goal, what you and your person decided, constraints, and
+    /// what to report when done. It sees nothing of your conversation.
+    pub prompt: String,
+    /// Vendor CLI it runs on, e.g. "claude". Defaults to the project's default account's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Provider")]
+    pub provider: Option<Provider>,
+    /// Model, in the provider's own naming. Defaults to the provider's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub model: Option<String>,
+    /// What it may do without asking. Defaults to the project's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "PermissionMode")]
+    pub permission_mode: Option<PermissionMode>,
+}
+
+/// Result of `start_session` and `promote`: the visible session and its ledger entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StartSessionOutput {
+    /// The session; message it with `send_session`.
+    pub session_id: SessionId,
+    /// The machine it runs on.
+    pub host_id: HostId,
+    /// Its ledger entry, which makes you watch it.
+    pub entry_id: LedgerEntryId,
+}
+
+/// Arguments of `promote`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PromoteInput {
+    /// Your helper, as `spawn` returned it.
+    pub child: SessionId,
+    /// One line on its work, its ledger entry's goal. Defaults to its task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub goal: Option<String>,
 }

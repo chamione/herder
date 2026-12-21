@@ -1,0 +1,831 @@
+//! The personal agent runs (`docs/specs/personal-agent.md`, Decided in P39.6): a hub and two
+//! daemons, each with a scripted fake provider, a clone of one project, its own WebSocket
+//! server driving its agents' commands, and a link to the hub. The hub starts alice's agent on
+//! one of them; the test drives the agent's tools as its CLI would, over MCP. Big work runs in
+//! a visible session whose question and finished turn reach the agent as notes; small work
+//! runs in a hidden helper the agent promotes; and when the agent's machine goes away, the
+//! hub starts it on the other, carrying on from its ledger, memory and recent conversation. A
+//! member's agent never gets a terminal.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use herder_adapters::{
+    Adapter, AdapterCommand, AdapterEvent, AdapterSession, Capabilities, StartFuture, StartRequest,
+};
+use herder_client_core::Client as HubClient;
+use herder_daemon::Fanout;
+use herder_daemon::auth::{Auth, PAIRING_TTL, authenticator};
+use herder_daemon::config::{HubConfig, HubWorkConfig, Retention};
+use herder_daemon::hub::{HubStore, LIVENESS_TIMEOUT, Link, LinkSetup, Server, WakeOnEvent};
+use herder_daemon::login::Logins;
+use herder_daemon::mcp;
+use herder_daemon::session::hub_work::{HubWork, Platform};
+use herder_daemon::session::{
+    AccountConfig, Accounts, Adapters, EventSink, SessionManager, Setup, ulid_turn_ids,
+};
+use herder_daemon::terminal::Terminals;
+use herder_daemon::worktree::Worktrees;
+use herder_daemon::ws::{Host, Tls};
+use herder_protocol::{
+    AccountId, CommandBody, CommandResult, Event, EventBody, HostId, Item, ItemBody, ItemId,
+    PermissionMode, PersonId, Project, ProjectId, Provider, QuestionId, Role, SessionHead,
+    SessionId, SessionStatus, TurnId, UserId,
+};
+use herder_store::Store;
+use herder_tasktools::CallToolResult;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+use tokio::sync::{Notify, mpsc};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The pull request the scripted agent opens once its question is answered.
+const PR: &str = "https://github.com/org/app/pull/7";
+
+/// A provider whose agent asks "A or B?" on a prompt of `Ask.`, then answers with the pull
+/// request it opened; and answers any other prompt `Done: <prompt>`.
+struct Scripted;
+
+fn reply(turn_id: TurnId, text: String) -> Vec<AdapterEvent> {
+    let item = Item {
+        agent_message: None,
+        follow_up: None,
+        parent_call_id: None,
+        id: ItemId::new(format!("item-{turn_id}")),
+        turn_id: turn_id.clone(),
+        body: ItemBody::AssistantMessage { text },
+    };
+    vec![
+        AdapterEvent::ItemCompleted { item },
+        AdapterEvent::TurnCompleted {
+            turn_id,
+            usage: None,
+        },
+    ]
+}
+
+impl Adapter for Scripted {
+    fn start(&self, _request: StartRequest) -> StartFuture {
+        Box::pin(async move {
+            let (commands, mut received) = mpsc::unbounded_channel();
+            let (events, rx) = mpsc::channel(64);
+            tokio::spawn(async move {
+                let mut blocked = None;
+                while let Some(command) = received.recv().await {
+                    let mut out = Vec::new();
+                    match command {
+                        AdapterCommand::SendPrompt { turn_id, text, .. } => {
+                            out.push(AdapterEvent::TurnStarted {
+                                turn_id: turn_id.clone(),
+                            });
+                            if text == "Ask." {
+                                out.push(AdapterEvent::QuestionAsked {
+                                    question_id: QuestionId::new(format!("q-{turn_id}")),
+                                    turn_id: turn_id.clone(),
+                                    text: "A or B?".into(),
+                                    choices: vec!["A".into(), "B".into()],
+                                    multi_select: false,
+                                });
+                                blocked = Some(turn_id);
+                            } else {
+                                let text: String = text.chars().take(200).collect();
+                                out.extend(reply(turn_id, format!("Done: {text}")));
+                            }
+                        }
+                        AdapterCommand::AnswerQuestion { answer, .. } => {
+                            if let Some(turn_id) = blocked.take() {
+                                let answer = serde_json::to_string(&answer).unwrap();
+                                let text = format!("Answered {answer}. Opened {PR}");
+                                out.extend(reply(turn_id, text));
+                            }
+                        }
+                        AdapterCommand::Shutdown => break,
+                        _ => {}
+                    }
+                    for event in out {
+                        let _ = events.send(event).await;
+                    }
+                }
+                let _ = events.send(AdapterEvent::Exited { error: None }).await;
+            });
+            Ok(AdapterSession {
+                capabilities: Capabilities {
+                    native_model_switch: true,
+                    native_permission_mode_switch: true,
+                    reports_usage: false,
+                    native_resume: false,
+                },
+                commands,
+                events: rx,
+            })
+        })
+    }
+}
+
+fn scripted() -> Provider {
+    Provider::Other("scripted".into())
+}
+
+fn project() -> ProjectId {
+    ProjectId::new("github.com/org/app")
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+struct Hub {
+    addr: std::net::SocketAddr,
+    fingerprint: String,
+    auth: Arc<Auth>,
+    client: HubClient,
+}
+
+impl Hub {
+    /// A hub on `dir`, with alice its owner and `members` its members, that moves an agent
+    /// whose machine is gone for two seconds.
+    async fn start(dir: &Path, members: &[&str]) -> Self {
+        std::fs::create_dir_all(dir.join("tls")).unwrap();
+        let tls = Tls::load_or_create(&dir.join("tls"), "hub").unwrap();
+        let auth = Arc::new(Auth::open(dir).unwrap());
+        let store = HubStore::open(dir.join("hub.db")).unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let fingerprint = tls.fingerprint().to_owned();
+        let host = Host {
+            id: HostId::new("hub"),
+            name: "hub".into(),
+        };
+        let server = Server::new(
+            tls,
+            Arc::clone(&auth),
+            store,
+            host,
+            LIVENESS_TIMEOUT,
+            Retention::default(),
+            None,
+        );
+        server.personal_agent_grace(Duration::from_secs(2));
+        tokio::spawn(server.run(vec![listener], CancellationToken::new()));
+        authenticator::enroll_known(&auth, "alice", Role::Owner, "fp-alice-phone");
+        for member in members {
+            authenticator::enroll_known(&auth, member, Role::Member, &format!("fp-{member}"));
+        }
+        let client =
+            HubClient::open(dir.join("client").display().to_string(), "test".into()).unwrap();
+        authenticator::sign_in(
+            &auth,
+            &client,
+            vec![addr.to_string()],
+            &fingerprint,
+            "alice",
+        )
+        .await
+        .unwrap();
+        Self {
+            addr,
+            fingerprint,
+            auth,
+            client,
+        }
+    }
+
+    /// Where a host replicates to, pairing as the host-only device `host`.
+    fn host_config(&self, host: &str) -> HubConfig {
+        HubConfig::new(
+            self.addr.to_string(),
+            self.fingerprint.clone(),
+            Some(self.auth.mint_host(host, PAIRING_TTL).unwrap().code),
+        )
+    }
+
+    /// The person `name` is on the hub.
+    fn person(&self, name: &str) -> PersonId {
+        self.auth
+            .people()
+            .into_iter()
+            .find(|person| person.name == name)
+            .map(|person| person.person_id)
+            .unwrap_or_else(|| panic!("{name} is not on the hub"))
+    }
+
+    /// Turns hub work on, with `hosts` ticked to run it.
+    async fn enable(&self, hosts: &[&str]) {
+        let command = CommandBody::SetScheduledJobs {
+            enabled: true,
+            hosts: hosts.iter().map(|host| HostId::new(*host)).collect(),
+        };
+        let result = self.client.send(HostId::new("hub"), command).await.unwrap();
+        assert!(
+            matches!(result, CommandResult::ScheduledJobs { .. }),
+            "{result:?}"
+        );
+    }
+
+    /// alice's agent as the hub tells her of it.
+    async fn agent(&self) -> herder_protocol::PersonalAgent {
+        let result = self
+            .client
+            .send(HostId::new("hub"), CommandBody::GetPersonalAgent)
+            .await
+            .unwrap();
+        let CommandResult::PersonalAgent { agent } = result else {
+            panic!("expected the personal agent, got {result:?}");
+        };
+        agent
+    }
+
+    /// The ledger of alice's agent.
+    async fn ledger(&self) -> Vec<herder_protocol::LedgerEntry> {
+        let result = self
+            .client
+            .send(HostId::new("hub"), CommandBody::ListLedger)
+            .await
+            .unwrap();
+        let CommandResult::Ledger { entries } = result else {
+            panic!("expected the ledger, got {result:?}");
+        };
+        entries
+    }
+}
+
+/// A daemon whose owner is alice and whose members are `members`, as `herder daemon` puts
+/// one together: the scripted provider, a clone of the project, the task tools over MCP, hub
+/// work, its link to the hub, and its WebSocket server, which runs its agents' commands.
+struct Daemon {
+    sessions: SessionManager,
+    data_dir: PathBuf,
+    shutdown: CancellationToken,
+}
+
+impl Daemon {
+    async fn start(dir: &Path, host: &str, members: &[&str], hub: HubConfig) -> Self {
+        let repo = dir.join("app");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(repo.join("README.md"), "app\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "--quiet", "-m", "init"]);
+        let auth = Arc::new(Auth::open(dir).unwrap());
+        authenticator::enroll_known(&auth, "alice", Role::Owner, &format!("fp-alice-{host}"));
+        for member in members {
+            let fingerprint = format!("fp-{member}-{host}");
+            authenticator::enroll_known(&auth, member, Role::Member, &fingerprint);
+        }
+        let mut adapters = Adapters::new();
+        adapters.register(scripted(), Arc::new(Scripted));
+        let mut accounts = Accounts::new();
+        accounts.insert(
+            AccountId::new("main"),
+            AccountConfig {
+                provider: scripted(),
+                label: "Main".into(),
+                config_dir: None,
+                fallback: false,
+                endpoint: None,
+            },
+        );
+        let changed = Arc::new(Notify::new());
+        let fanout = Arc::new(Fanout::default());
+        let sink = Arc::new(WakeOnEvent {
+            next: Arc::clone(&fanout) as Arc<dyn EventSink>,
+            notify: Arc::clone(&changed),
+        });
+        let setup = Setup {
+            store: Store::open(dir.join("herder.db")).unwrap(),
+            adapters,
+            accounts,
+            sink,
+            turn_ids: ulid_turn_ids(),
+            worktrees: Worktrees::new(dir.join("worktrees")),
+            attachments: dir.join("attachments"),
+            chats: dir.join("chats"),
+        };
+        let shutdown = CancellationToken::new();
+        let sessions = SessionManager::open(setup, shutdown.clone()).await.unwrap();
+        sessions
+            .set_projects(&[Project {
+                project_id: project(),
+                name: "app".into(),
+                paths: vec![repo.to_str().unwrap().to_owned()],
+                remote: None,
+                default_permission_mode: None,
+                default_account: None,
+                setup_command: None,
+                icon: None,
+                icon_uploaded: false,
+                icon_background: None,
+                private_artifacts: false,
+            }])
+            .await;
+        let data_dir = dir.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        sessions
+            .serve_mcp(mcp::Config {
+                data_dir: data_dir.clone(),
+                herder: PathBuf::from("/opt/herder"),
+            })
+            .unwrap();
+        let platform = Platform {
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            xcode: false,
+        };
+        sessions
+            .run_hub_work(Arc::new(HubWork::on(
+                Arc::clone(&auth),
+                dir.join("daemon.toml"),
+                HubWorkConfig::default(),
+                platform,
+            )))
+            .unwrap();
+        let me = Host {
+            id: HostId::new(host),
+            name: host.to_owned(),
+        };
+        let link = Link::start(
+            LinkSetup {
+                config_file: dir.join("daemon.toml"),
+                host: me.clone(),
+                sessions: sessions.clone(),
+                changed,
+                data_dir: dir.to_owned(),
+                own_vpn: None,
+                shutdown: shutdown.clone(),
+                secrets: Arc::default(),
+                local: None,
+            },
+            Some(hub),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("tls")).unwrap();
+        let tls = Tls::load_or_create(&dir.join("tls"), host).unwrap();
+        let terminals = Terminals::new(Arc::clone(&fanout), PathBuf::from("/bin/sh"));
+        let server = herder_daemon::ws::Server::new(
+            tls,
+            auth,
+            fanout,
+            sessions.clone(),
+            terminals,
+            Logins::default(),
+            me,
+        );
+        server.link_hub(Arc::new(link)).unwrap();
+        sessions.serve_control(server.control()).unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        tokio::spawn(server.run(vec![listener], shutdown.clone()));
+        Self {
+            sessions,
+            data_dir,
+            shutdown,
+        }
+    }
+
+    async fn heads(&self) -> Vec<SessionHead> {
+        self.sessions.sessions().await.unwrap()
+    }
+
+    async fn head(&self, session_id: &SessionId) -> SessionHead {
+        self.heads()
+            .await
+            .into_iter()
+            .find(|head| head.session_id == *session_id)
+            .expect("no such session")
+    }
+
+    async fn journal(&self, session_id: &SessionId) -> Vec<Event> {
+        self.sessions.read_since(session_id, 0, 1000).await.unwrap()
+    }
+
+    /// The first event of `session_id`'s journal that `matching` takes, once there is one.
+    async fn until<T>(&self, session_id: &SessionId, matching: impl Fn(&Event) -> Option<T>) -> T {
+        let deadline = tokio::time::Instant::now() + TIMEOUT;
+        loop {
+            if let Some(found) = self.journal(session_id).await.iter().find_map(&matching) {
+                return found;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting on a session's journal"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// `person`'s agent here, once it runs and its first turn ended, so its CLI holds an MCP
+    /// token.
+    async fn agent(&self, person: &PersonId) -> SessionId {
+        let deadline = tokio::time::Instant::now() + TIMEOUT;
+        let agent = loop {
+            let found = self.heads().await.into_iter().find(|head| {
+                head.personal_agent.as_ref() == Some(person)
+                    && head.status != SessionStatus::Archived
+            });
+            if let Some(head) = found {
+                break head.session_id;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "no agent started");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        self.until(&agent, |event| {
+            matches!(event.body, EventBody::TurnCompleted { .. }).then_some(())
+        })
+        .await;
+        agent
+    }
+
+    /// An MCP client for `session`'s CLI, through the shim.
+    fn connect(&self, session: &SessionId) -> Client {
+        let (input, shim_input) = tokio::io::duplex(1 << 16);
+        let (shim_output, output) = tokio::io::duplex(1 << 16);
+        let (dir, session) = (self.data_dir.clone(), session.clone());
+        let shim =
+            tokio::spawn(async move { mcp::shim(&dir, &session, shim_input, shim_output).await });
+        Client {
+            input,
+            output: BufReader::new(output),
+            _shim: shim,
+            next_id: 0,
+        }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+
+struct Client {
+    input: DuplexStream,
+    output: BufReader<DuplexStream>,
+    _shim: JoinHandle<anyhow::Result<()>>,
+    next_id: u64,
+}
+
+impl Client {
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let mut line = request.to_string();
+        line.push('\n');
+        self.input.write_all(line.as_bytes()).await.unwrap();
+        let mut line = String::new();
+        tokio::time::timeout(3 * TIMEOUT, self.output.read_line(&mut line))
+            .await
+            .expect("no answer in time")
+            .unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["id"], id, "{response}");
+        response
+    }
+
+    async fn call(&mut self, name: &str, arguments: Value) -> CallToolResult {
+        let params = json!({ "name": name, "arguments": arguments });
+        let response = self.request("tools/call", params).await;
+        serde_json::from_value(response["result"].clone()).unwrap()
+    }
+
+    /// A successful call's `structuredContent`.
+    async fn ok(&mut self, name: &str, arguments: Value) -> Value {
+        let result = self.call(name, arguments).await;
+        assert!(!result.is_error, "{name}: {result:?}");
+        result.structured_content.unwrap()
+    }
+
+    /// A failed call's error.
+    async fn fails(&mut self, name: &str, arguments: Value) -> Value {
+        let result = self.call(name, arguments).await;
+        assert!(result.is_error, "{name}: {result:?}");
+        serde_json::from_str(&result.content[0].text).unwrap()
+    }
+}
+
+/// The text of a prompt `event` is, from a person or as an agent's message.
+fn prompt(event: &Event) -> Option<String> {
+    match &event.body {
+        EventBody::ItemAdded { item } => match &item.body {
+            ItemBody::UserMessage { text, .. } => Some(text.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A note from herder about `session` in an agent's journal, containing `text`.
+fn note(event: &Event, session: &SessionId, text: &str) -> Option<String> {
+    let EventBody::ItemAdded { item } = &event.body else {
+        return None;
+    };
+    let message = item.agent_message.as_ref()?;
+    let ItemBody::UserMessage { text: note, .. } = &item.body else {
+        return None;
+    };
+    (message.sender_session_id == *session && note.contains(text)).then(|| note.clone())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_runs_big_and_small_work_and_moves_to_another_machine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = Hub::start(&tmp.path().join("hub"), &[]).await;
+    let alice = hub.person("alice");
+    let mut daemons = vec![
+        (
+            "linux",
+            Daemon::start(
+                &tmp.path().join("linux"),
+                "linux",
+                &[],
+                hub.host_config("linux"),
+            )
+            .await,
+        ),
+        (
+            "mac",
+            Daemon::start(&tmp.path().join("mac"), "mac", &[], hub.host_config("mac")).await,
+        ),
+    ];
+    hub.enable(&["linux", "mac"]).await;
+
+    // The hub starts alice's agent on one machine, and says where.
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let placed = loop {
+        if let Some(session) = hub.agent().await.session {
+            break session;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no agent placed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let at = daemons
+        .iter()
+        .position(|(host, _)| *host == placed.host_id.as_str())
+        .unwrap();
+    let daemon = &daemons[at].1;
+    let agent = daemon.agent(&alice).await;
+    assert_eq!(agent, placed.session_id);
+    let head = daemon.head(&agent).await;
+    assert!(head.chat);
+    let mode = daemon
+        .until(&agent, |event| match &event.body {
+            EventBody::SessionCreated {
+                permission_mode, ..
+            } => Some(*permission_mode),
+            _ => None,
+        })
+        .await;
+    assert_eq!(mode, PermissionMode::ReadOnly, "it never edits code");
+    let first = daemon.until(&agent, prompt).await;
+    assert!(first.contains("You are Collie"), "{first}");
+
+    // Its CLI is told it is a personal agent, and gets the agent's tools.
+    let mut tools = daemon.connect(&agent);
+    let init = tools
+        .request("initialize", json!({ "protocolVersion": "2025-06-18" }))
+        .await;
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("personal agent"), "{instructions}");
+    assert!(
+        instructions.contains("Your name is Collie."),
+        "{instructions}"
+    );
+    let list = tools.request("tools/list", json!({})).await;
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    for tool in [
+        "ledger",
+        "memory",
+        "search_history",
+        "start_session",
+        "promote",
+    ] {
+        assert!(names.contains(&tool), "{names:?}");
+    }
+    assert!(
+        !names.contains(&"remember"),
+        "a bot's tools are not the agent's"
+    );
+
+    // It learns something about alice.
+    let memory = tools
+        .ok(
+            "memory",
+            json!({ "action": "remember", "text": "Prefers small PRs" }),
+        )
+        .await;
+    assert_eq!(memory["facts"][0]["text"], "Prefers small PRs");
+
+    // Big work: a visible session of alice's, which the agent watches through its ledger.
+    let started = tools
+        .ok(
+            "start_session",
+            json!({ "project_id": project(), "goal": "Dark mode", "prompt": "Ask." }),
+        )
+        .await;
+    let big = SessionId::new(started["session_id"].as_str().unwrap());
+    assert_eq!(started["host_id"], placed.host_id.as_str());
+    let head = daemon.head(&big).await;
+    assert_eq!(head.parent, None, "it is visible, of its own");
+    assert_eq!(head.personal_agent, None);
+    let ledger = hub.ledger().await;
+    assert_eq!(ledger[0].spec.goal, "Dark mode");
+    assert_eq!(ledger[0].spec.session.as_ref().unwrap().session_id, big);
+
+    // Its question reaches the agent, which answers it.
+    let question = daemon
+        .until(&big, |event| match &event.body {
+            EventBody::QuestionAsked { question_id, .. } => Some(question_id.clone()),
+            _ => None,
+        })
+        .await;
+    let asked = daemon
+        .until(&agent, |event| note(event, &big, "A or B?"))
+        .await;
+    assert!(asked.contains(question.as_str()), "{asked}");
+    let answer = json!({
+        "command": {
+            "type": "answer_question",
+            "session_id": big,
+            "question_id": question,
+            "answer": { "type": "choice", "index": 1 },
+        }
+    });
+    tools.ok("command", answer).await;
+
+    // Its finished turn reaches the agent with the pull request it opened.
+    let finished = daemon
+        .until(&agent, |event| note(event, &big, "finished a turn"))
+        .await;
+    assert!(finished.contains(PR), "{finished}");
+
+    // alice writes to the session herself: the agent hears of it.
+    let direct = CommandBody::SendPrompt {
+        session_id: big.clone(),
+        text: "Make it blue too.".into(),
+        images: Vec::new(),
+        files: Vec::new(),
+    };
+    daemon
+        .sessions
+        .handle(UserId::new(alice.as_str()), direct)
+        .await
+        .unwrap();
+    let wrote = daemon
+        .until(&agent, |event| note(event, &big, "Your person wrote to"))
+        .await;
+    assert!(wrote.contains("Make it blue too."), "{wrote}");
+
+    // Small work: a hidden helper of the agent's, on the project, which it promotes.
+    let spawned = tools
+        .ok(
+            "spawn",
+            json!({ "task": "Fix the typo", "prompt": "Fix the typo.", "project_id": project() }),
+        )
+        .await;
+    let helper = SessionId::new(spawned["child"].as_str().unwrap());
+    let head = daemon.head(&helper).await;
+    assert_eq!(
+        head.parent.as_ref(),
+        Some(&agent),
+        "a helper is the agent's child"
+    );
+    assert!(!head.chat, "a helper works on its project");
+    daemon
+        .until(&helper, |event| {
+            matches!(event.body, EventBody::TurnCompleted { .. }).then_some(())
+        })
+        .await;
+    daemon
+        .until(&agent, |event| note(event, &helper, "Your helper"))
+        .await;
+    let promoted = tools.ok("promote", json!({ "child": helper })).await;
+    assert_eq!(promoted["session_id"], helper.as_str());
+    assert_eq!(daemon.head(&helper).await.parent, None, "promoted");
+    daemon
+        .until(&helper, |event| {
+            matches!(event.body, EventBody::SessionPromoted { .. }).then_some(())
+        })
+        .await;
+    let ledger = hub.ledger().await;
+    assert!(
+        ledger.iter().any(|entry| entry.spec.goal == "Fix the typo"
+            && entry.spec.session.as_ref().unwrap().session_id == helper),
+        "{ledger:?}"
+    );
+
+    // Its past conversation is searchable.
+    let found = tools
+        .ok("search_history", json!({ "query": "collie start" }))
+        .await;
+    let who: Vec<&str> = found["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|found| found["who"].as_str().unwrap())
+        .collect();
+    assert_eq!(who, ["you", "person"], "newest first: {found}");
+
+    // A scheduled job it creates reports its runs to it.
+    let created = tools
+        .ok(
+            "schedule",
+            json!({
+                "action": "create",
+                "name": "Nightly",
+                "prompt": "Tidy.",
+                "cron": "0 3 * * *",
+                "timezone": "UTC",
+                "project_id": project(),
+            }),
+        )
+        .await;
+    let job = created["schedule"]["schedule_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tools
+        .ok("schedule", json!({ "action": "run", "schedule_id": job }))
+        .await;
+    let report = daemon
+        .until(&agent, |event| {
+            prompt(event).filter(|text| text.contains("scheduled job \"Nightly\""))
+        })
+        .await;
+    assert!(report.contains("finished"), "{report}");
+
+    // The agent's machine goes away: the hub starts it on the other, carrying on.
+    drop(tools);
+    let (gone, _) = daemons.remove(at);
+    let other = &daemons[0].1;
+    let moved = other.agent(&alice).await;
+    let seed = other.until(&moved, prompt).await;
+    assert!(seed.contains("carry on here"), "{seed}");
+    assert!(seed.contains("[active] Dark mode"), "{seed}");
+    assert!(seed.contains("Fix the typo"), "{seed}");
+    assert!(seed.contains("Prefers small PRs"), "{seed}");
+    assert!(seed.contains("Your recent conversation"), "{seed}");
+    assert!(seed.contains("you: Done:"), "{seed}");
+    let now = hub.agent().await;
+    assert_eq!(
+        now.session
+            .map(|session| session.host_id.as_str().to_owned()),
+        Some(daemons[0].0.to_owned()),
+        "moved off {gone}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_members_agent_never_gets_a_terminal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = Hub::start(&tmp.path().join("hub"), &["bob"]).await;
+    let bob = hub.person("bob");
+    let daemon = Daemon::start(
+        &tmp.path().join("linux"),
+        "linux",
+        &["bob"],
+        hub.host_config("linux"),
+    )
+    .await;
+    hub.enable(&["linux"]).await;
+    let agent = daemon.agent(&bob).await;
+    let mut tools = daemon.connect(&agent);
+    let refused = tools
+        .fails(
+            "command",
+            json!({
+                "command": { "type": "open_terminal", "session_id": agent, "cols": 80, "rows": 24 }
+            }),
+        )
+        .await;
+    assert_eq!(refused["code"], "not_allowed", "{refused}");
+    assert!(
+        refused["message"].as_str().unwrap().contains("terminal"),
+        "{refused}"
+    );
+}

@@ -8,13 +8,21 @@ use herder_protocol::{Answer, ApprovalDecision, CommandBody, CommandResult, Sess
 use herder_protocol::{
     ApprovalId, FactId, Need, PermissionMode, Provider, QuestionId, SessionId, TurnId,
 };
+use herder_protocol::{LedgerEntrySpec, LedgerStatus, ProjectId};
 use herder_tasktools::*;
 use serde_json::{Value, json};
+
+/// Every tool, as no one session sees them: the snapshot covers them all.
+fn every_tool() -> ToolsList {
+    ToolsList {
+        tools: Tool::ALL.into_iter().map(Tool::definition).collect(),
+    }
+}
 
 #[test]
 fn tools_list_matches_snapshot() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schema/tools.json");
-    let generated = serde_json::to_string_pretty(&tools_list(true)).unwrap() + "\n";
+    let generated = serde_json::to_string_pretty(&every_tool()).unwrap() + "\n";
     if std::env::var_os("HERDER_UPDATE_SCHEMA").is_some() {
         std::fs::write(&path, &generated).unwrap();
         return;
@@ -29,7 +37,7 @@ fn tools_list_matches_snapshot() {
 
 #[test]
 fn tools_list_is_the_mcp_shape() {
-    let list = serde_json::to_value(tools_list(true)).unwrap();
+    let list = serde_json::to_value(every_tool()).unwrap();
     let tools = list["tools"].as_array().unwrap();
     let names: Vec<_> = tools
         .iter()
@@ -53,7 +61,12 @@ fn tools_list_is_the_mcp_shape() {
             "request_secret",
             "schedule",
             "remember",
-            "forget"
+            "forget",
+            "ledger",
+            "memory",
+            "search_history",
+            "start_session",
+            "promote"
         ]
     );
     for tool in tools {
@@ -134,6 +147,7 @@ fn calls_parse_validate_and_round_trip() {
                 model: None,
                 permission_mode: None,
                 needs: Vec::new(),
+                project_id: None,
             }),
         ),
         (
@@ -151,6 +165,7 @@ fn calls_parse_validate_and_round_trip() {
                 model: Some("gpt-5-codex".into()),
                 permission_mode: Some(PermissionMode::AutoEdit),
                 needs: Vec::new(),
+                project_id: None,
             }),
         ),
         (
@@ -166,6 +181,7 @@ fn calls_parse_validate_and_round_trip() {
                 model: None,
                 permission_mode: None,
                 needs: vec![Need::Macos, Need::Xcode],
+                project_id: None,
             }),
         ),
         (
@@ -348,6 +364,61 @@ fn calls_parse_validate_and_round_trip() {
                 description: "GitHub fine-grained PAT, read-only on the org audit log".into(),
             }),
         ),
+        (
+            json!({
+                "action": "put",
+                "entry": { "goal": "Dark mode", "status": "active", "decisions": ["Follow the system"] }
+            }),
+            ToolCall::Ledger(LedgerInput {
+                action: LedgerAction::Put,
+                entry_id: None,
+                entry: Some(LedgerEntrySpec {
+                    goal: "Dark mode".into(),
+                    session: None,
+                    status: LedgerStatus::Active,
+                    decisions: vec!["Follow the system".into()],
+                    prs: Vec::new(),
+                    open_questions: Vec::new(),
+                }),
+            }),
+        ),
+        (
+            json!({ "action": "remember", "text": "Prefers small PRs" }),
+            ToolCall::Memory(MemoryInput {
+                action: MemoryAction::Remember,
+                fact_id: None,
+                text: Some("Prefers small PRs".into()),
+            }),
+        ),
+        (
+            json!({ "query": "dark mode", "limit": 5 }),
+            ToolCall::SearchHistory(SearchHistoryInput {
+                query: "dark mode".into(),
+                limit: Some(5),
+            }),
+        ),
+        (
+            json!({
+                "project_id": "github.com/herder-sh/herder",
+                "goal": "Dark mode",
+                "prompt": "Add dark mode."
+            }),
+            ToolCall::StartSession(StartSessionInput {
+                project_id: ProjectId::new("github.com/herder-sh/herder"),
+                goal: "Dark mode".into(),
+                prompt: "Add dark mode.".into(),
+                provider: None,
+                model: None,
+                permission_mode: None,
+            }),
+        ),
+        (
+            json!({ "child": "01J9CHILD" }),
+            ToolCall::Promote(PromoteInput {
+                child: SessionId::new("01J9CHILD"),
+                goal: None,
+            }),
+        ),
     ];
     for (arguments, expected) in cases {
         let tool = expected.tool();
@@ -370,6 +441,11 @@ fn calls_parse_validate_and_round_trip() {
             ToolCall::Schedule(input) => serde_json::to_value(input),
             ToolCall::Remember(input) => serde_json::to_value(input),
             ToolCall::Forget(input) => serde_json::to_value(input),
+            ToolCall::Ledger(input) => serde_json::to_value(input),
+            ToolCall::Memory(input) => serde_json::to_value(input),
+            ToolCall::SearchHistory(input) => serde_json::to_value(input),
+            ToolCall::StartSession(input) => serde_json::to_value(input),
+            ToolCall::Promote(input) => serde_json::to_value(input),
         };
         assert_eq!(back.unwrap(), arguments);
     }
@@ -858,20 +934,35 @@ fn a_command_without_its_arguments_answers_with_its_schema() {
 }
 
 #[test]
-fn only_a_bots_sessions_get_the_memory_tools() {
-    let names = |bot| -> Vec<String> {
-        tools_list(bot)
+fn only_a_bots_sessions_get_the_memory_tools_and_only_an_agent_its_own() {
+    let names = |kind| -> Vec<String> {
+        tools_list(kind)
             .tools
             .into_iter()
             .map(|tool| tool.name)
             .collect()
     };
+    let plain = names(Kind::Plain);
     assert!(
-        !names(false)
+        !plain
             .iter()
-            .any(|name| name == "remember" || name == "forget")
+            .any(|name| name == "remember" || name == "forget" || name == "ledger")
     );
-    assert_eq!(names(true).len(), names(false).len() + 2);
+    let bot = names(Kind::Bot);
+    assert_eq!(bot.len(), plain.len() + 2);
+    assert!(!bot.iter().any(|name| name == "ledger"));
+    let agent = names(Kind::PersonalAgent);
+    assert_eq!(agent.len(), plain.len() + 5);
+    assert!(!agent.iter().any(|name| name == "remember"));
+    for name in [
+        "ledger",
+        "memory",
+        "search_history",
+        "start_session",
+        "promote",
+    ] {
+        assert!(agent.iter().any(|tool| tool == name), "{name}");
+    }
 }
 
 fn schedule_input(action: ScheduleAction) -> ScheduleInput {
@@ -894,7 +985,7 @@ fn schedule_input(action: ScheduleAction) -> ScheduleInput {
 /// `schedule` takes one flat object for every action; each parses, validates and round-trips.
 #[test]
 fn schedule_calls_parse_validate_and_round_trip() {
-    use herder_protocol::{Need, ProjectId, ScheduleId};
+    use herder_protocol::{Need, ScheduleId};
     let create = ScheduleInput {
         name: Some("Nightly fixes".into()),
         prompt: Some("Find fixes and open a PR for each.".into()),

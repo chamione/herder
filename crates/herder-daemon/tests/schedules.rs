@@ -544,13 +544,15 @@ impl HostDaemon {
             .await
     }
 
-    /// The host's sessions.
+    /// The host's sessions, but for personal agents, which the hub starts on its own while
+    /// hub work is on.
     async fn sessions(&self) -> Vec<SessionId> {
         let sessions = self.sessions.clone();
         self.runtime
             .run(async move { sessions.sessions().await.unwrap() })
             .await
             .into_iter()
+            .filter(|head| head.personal_agent.is_none())
             .map(|head| head.session_id)
             .collect()
     }

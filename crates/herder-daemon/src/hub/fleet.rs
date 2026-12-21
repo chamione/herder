@@ -64,6 +64,8 @@ pub(crate) struct Fleet {
     schedules: Arc<super::schedules::Schedules>,
     /// The sessions people asked for on the best machine.
     placements: Arc<super::placements::Placements>,
+    /// Each person's personal agent.
+    agents: Arc<super::personal_agents::PersonalAgents>,
 }
 
 /// How often at most clients get the hub's status.
@@ -79,6 +81,11 @@ impl Fleet {
         schedules: Arc<super::schedules::Schedules>,
         placements: Arc<super::placements::Placements>,
     ) -> Self {
+        let agents = Arc::new(super::personal_agents::PersonalAgents::new(
+            Arc::clone(&schedules),
+            Arc::clone(&auth),
+            Arc::clone(&store),
+        ));
         Self {
             store,
             fanout,
@@ -94,7 +101,13 @@ impl Fleet {
             web: Arc::default(),
             schedules,
             placements,
+            agents,
         }
+    }
+
+    /// Each person's personal agent.
+    pub(crate) fn agents(&self) -> &Arc<super::personal_agents::PersonalAgents> {
+        &self.agents
     }
 
     /// Enrolls `public_key`, a WireGuard public key in base64, as device `device`'s with the
@@ -148,7 +161,13 @@ impl Fleet {
         user_id: &UserId,
         command: CommandBody,
     ) -> Result<CommandResult, ErrorInfo> {
-        super::personal_agent::command(&self.store, user_id, command).await
+        let mut result = super::personal_agent::command(&self.store, user_id, command).await;
+        if let Ok(CommandResult::PersonalAgent { agent }) = &mut result
+            && let Some(person) = self.auth.person_of(user_id)
+        {
+            (agent.session, agent.waiting) = self.agents.agent_of(&person);
+        }
+        result
     }
 
     /// Answers web artifact commands with `web`; once.

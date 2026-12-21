@@ -257,6 +257,61 @@ The owner has not reviewed these yet. Change them here before they are built:
 - No hub store change: the sessions an agent watches are its ledger's, and scheduled runs
   report to the agent of the person who created the job (P39.6).
 
+### Decided in P39.6
+
+- **Who runs it.** The hub's `hub::personal_agents` gives every person on the hub one agent
+  while hub work is on, and checks every second. It places the agent the way it places any
+  session, with no project: a ticked machine that is online, has the person on it and has an
+  account with room. When nothing fits, the person's `PersonalAgent.waiting` says why. A host
+  that refuses, or does not answer within the offer timeout, is skipped for a minute. The hub
+  takes the newest live marked session in its index as the person's current agent, so it finds
+  the agent again after a restart.
+- **The session.** It is a chat on the hub's default account choice for the machine. Its CLI
+  runs read-only: no shell, no edits. Its herder tools act with its person's authority, capped
+  by the machine's `[hub_work] max_permission`. That cap applies to the permission ceiling of
+  its messages, its helpers' modes and the sessions it starts. Its `command` runs as its
+  person through the daemon's own agent control. That control never opens a terminal for any
+  agent, and a member is refused one by role anyway.
+- **What it is told.** The MCP `initialize` instructions add the agent's rules, its name and
+  the hub's agent prompt. Its first prompt, written by the hub and sent as the person, holds
+  its name, the agent prompt, its ledger and memory, and, after a move, its last conversation:
+  the old session's items as the handoff condenses them (`handoff::transcript`, 8,000 tokens),
+  as `person:`, `you:` and `note:` lines. A brand-new agent replies with one line. A moved
+  agent carries on without saying anything.
+- **Moving.** An agent whose machine stays disconnected for 5 minutes is placed again and
+  seeded from the old session. One its person archived is replaced at once, without the old
+  conversation. `Server::personal_agent_grace` shortens the 5 minutes for tests.
+- **Its tools** (`Tool::AGENT`, served only to a session marked as an agent):
+  - `ledger` and `memory` carry P39.5's commands through the host.
+  - `search_history` searches this person's agent sessions on the agent's own machine,
+    newest first.
+  - `start_session` starts a visible session as the person, on this machine when it has the
+    project, else through `place_session` (which then needs a `provider`, and waits up to a
+    minute for the session). It then adds an active ledger entry.
+  - `promote` runs `promote_session` as the person and adds a ledger entry.
+  - `spawn` from an agent needs the helper's `project_id`. The helper is a non-chat child on a
+    new worktree of this machine's clone. A helper whose `needs` this machine lacks is refused
+    with a pointer to `start_session`.
+- **Parent, not child.** `send_session` from an agent is refused for a session on its own
+  machine that is another session's child, and names the parent. A child on another machine
+  is not checked yet.
+- **Notes.** The hub reads each batch as it replicates. A session is watched when an active or
+  blocked ledger entry names it, or when it is the agent's helper. The agent gets an agent
+  message from that session when:
+  - a turn finishes, with its final message and PRs;
+  - a turn fails;
+  - it asks a question or an approval, with the ids;
+  - the person writes to it directly. A session's first prompt is not counted, since that
+    opens the work.
+
+  Each note goes to the agent's machine as a hub-originated `session_message`, keyed
+  `herder-note:<session>:<seq>` so a resent batch delivers nothing twice. The hub drops it
+  while that machine is away. The agent answers a watched session's question with `command
+  answer_question`, which works for sessions on its own machine, or with `answer` for a
+  helper's routed question.
+- **Scheduled runs.** When a host reports a run done or failed, the agent of the person who
+  created the job gets a note, keyed `herder-run:<run>`. Missed runs are not reported.
+
 ## Contract changes
 
 | Contract | Change |
