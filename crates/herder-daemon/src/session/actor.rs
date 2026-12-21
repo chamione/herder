@@ -2930,6 +2930,9 @@ impl Actor {
         if self.prompts == Some(titles::REFRESH_AFTER) {
             titles::auto(&self.inner, self.session.session_id.clone());
         }
+        if self.queue.is_empty() {
+            titles::summarize(&self.inner, self.session.session_id.clone());
+        }
         self.start_next().await;
     }
 

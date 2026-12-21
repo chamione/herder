@@ -1,9 +1,9 @@
-//! Session titles a small model generates from the conversation.
+//! Session titles and summaries a small model generates from the conversation.
 //!
 //! Once [`super::SessionManager::generate_titles`] runs, the daemon titles each session by
 //! running its provider's unmodified CLI once, the way [`TitleCli`] says (`claude -p --model
 //! haiku`, `codex exec`), with [`INSTRUCTION`] and the conversation so far on stdin and the
-//! title on stdout. The run uses the titling account's config dir like a session's CLI,
+//! title on stdout. It summarizes each session the same way, with [`SUMMARY_INSTRUCTION`]. The run uses the titling account's config dir like a session's CLI,
 //! never its credentials, and runs in a scope of the session's with the session's limits
 //! ([`crate::resources::Scopes::launch_aside`]), in the session's worktree; the account's usage
 //! is refreshed after it.
@@ -13,10 +13,14 @@
 //!   `ai_requested`); a title they choose while a run is under way wins over its result.
 //! - On `retitle_session`, as `ai_requested` `by` the user who asked: from the whole
 //!   conversation so far, replacing any title, unless a user renamed the session meanwhile.
+//! - A summary, a sentence or two on the session's goal and where it stands, each time a turn
+//!   ends with no prompt queued: after the first turn, and again whenever the session goes idle
+//!   after more turns. One summary run per session at a time; a turn that ends during one asks
+//!   for one more run once it is done.
 //!
 //! The conversation is the prompts and the agent's replies, each cut to [`MESSAGE_CHARS`],
 //! condensed to [`BUDGET`] tokens the way a handoff is ([`crate::handoff::transcript`]). A run
-//! that fails, times out or answers no usable title is logged and changes nothing.
+//! that fails, times out or answers no usable title or summary is logged and changes nothing.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -25,8 +29,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use herder_protocol::{
-    AccountId, EventBody, Item, ItemBody, MAX_TITLE_CHARS, Provider, SessionId, SessionStatus,
-    TitleSource, UserId, clean_title,
+    AccountId, EventBody, Item, ItemBody, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, Provider, SessionId,
+    SessionStatus, TitleSource, UserId, clean_summary, clean_title,
 };
 use herder_store::Session;
 use nix::sys::signal::{Signal, killpg};
@@ -56,7 +60,13 @@ pub const INSTRUCTION: &str = "Write a title for the coding session below: 3 to 
     name its task, in the language the user writes in. Answer with the title alone on one \
     line, with no quotes, no trailing period and no explanation.";
 
-/// How sessions are titled: the `[titles]` table, resolved.
+/// What the model is asked for a summary, followed by the conversation.
+pub const SUMMARY_INSTRUCTION: &str = "Summarize the coding session below in one or two short \
+    sentences: what it is trying to achieve and where it stands now, in the language the user \
+    writes in. Answer with the summary alone, in plain text with no heading, no quotes and no \
+    explanation.";
+
+/// How sessions are titled and summarized: the `[titles]` table, resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TitlesConfig {
     /// Whether sessions get generated titles at all.
@@ -140,10 +150,22 @@ impl TitleCli {
 /// The CLI each provider titles with.
 pub type TitleClis = HashMap<Provider, TitleCli>;
 
-/// What titles sessions, once set.
+/// What titles and summarizes sessions, once set.
 pub(super) struct Titler {
-    pub(super) config: TitlesConfig,
-    pub(super) clis: TitleClis,
+    config: TitlesConfig,
+    clis: TitleClis,
+    /// Sessions with a summary run under way, each with whether another was asked for meanwhile.
+    summarizing: std::sync::Mutex<HashMap<SessionId, bool>>,
+}
+
+impl Titler {
+    pub(super) fn new(config: TitlesConfig, clis: TitleClis) -> Self {
+        Self {
+            config,
+            clis,
+            summarizing: std::sync::Mutex::default(),
+        }
+    }
 }
 
 /// Why a title is generated.
@@ -179,6 +201,48 @@ pub(super) fn auto(inner: &Arc<Inner>, session_id: SessionId) {
     if enabled(inner) {
         tokio::spawn(generate(Arc::clone(inner), session_id, Ask::Auto));
     }
+}
+
+/// Summarizes `session_id` in the background, or once more after the run under way.
+pub(super) fn summarize(inner: &Arc<Inner>, session_id: SessionId) {
+    let Some(titler) = inner.titler.get().filter(|titler| titler.config.enabled) else {
+        return;
+    };
+    {
+        let mut summarizing = lock(&titler.summarizing);
+        if let Some(again) = summarizing.get_mut(&session_id) {
+            *again = true;
+            return;
+        }
+        summarizing.insert(session_id.clone(), false);
+    }
+    let inner = Arc::clone(inner);
+    tokio::spawn(async move {
+        loop {
+            summarize_once(&inner, &session_id).await;
+            let Some(titler) = inner.titler.get() else {
+                return;
+            };
+            let mut summarizing = lock(&titler.summarizing);
+            match summarizing.get_mut(&session_id) {
+                Some(again) if *again => *again = false,
+                _ => {
+                    summarizing.remove(&session_id);
+                    return;
+                }
+            }
+        }
+    });
+}
+
+/// The sessions being summarized; a panic while they were held left them consistent, as each
+/// change is one map operation.
+fn lock(
+    summarizing: &std::sync::Mutex<HashMap<SessionId, bool>>,
+) -> std::sync::MutexGuard<'_, HashMap<SessionId, bool>> {
+    summarizing
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Starts titling `session` from its conversation at `by`'s request; refused as unsupported
@@ -235,42 +299,9 @@ async fn generate(inner: Arc<Inner>, session_id: SessionId, ask: Ask) {
     if matches!(ask, Ask::Auto) && chosen(&session) {
         return;
     }
-    let mut run = match resolve(&inner, &session) {
-        Ok(run) => run,
-        Err(why) => return debug!(%session_id, "not titling the session: {why}"),
+    let Some((run, answer)) = ask_model(&inner, &session, INSTRUCTION).await else {
+        return;
     };
-    run.account = match inner.ready_to_start(&run.account_id, run.account).await {
-        Ok(account) => account,
-        Err(error) => return debug!(%session_id, "not titling the session: {}", error.message),
-    };
-    let events = match inner.journal.all(session_id.clone()).await {
-        Ok(events) => events,
-        Err(err) => return warn!(%session_id, "cannot read the conversation to title: {err:#}"),
-    };
-    let items = events.into_iter().filter_map(|event| match event.body {
-        EventBody::ItemAdded { item } => Some(item),
-        _ => None,
-    });
-    let prompt = format!(
-        "{INSTRUCTION}\n\n<conversation>\n{}\n</conversation>\n",
-        conversation(items)
-    );
-    let launcher = match inner.scopes.get() {
-        Some(scopes) => {
-            let limits = scopes.limits(session.parent.is_some());
-            scopes.launch_aside(&session_id, &limits)
-        }
-        None => Vec::new(),
-    };
-    let mut env: BTreeMap<String, String> = std::env::vars().collect();
-    // Marks the run as the session's, for archive to find.
-    env.insert(processes::SESSION_ENV.to_owned(), session_id.to_string());
-    let cwd = PathBuf::from(&session.worktree);
-    let answer = tokio::select! {
-        answer = answer(&run, &launcher, env, &cwd, &prompt) => answer,
-        () = inner.shutdown.cancelled() => return,
-    };
-    inner.refresh_usage.stale();
     let title = match answer {
         Ok(output) => match title(&output) {
             Some(title) => title,
@@ -301,6 +332,92 @@ async fn generate(inner: Arc<Inner>, session_id: SessionId, ask: Ask) {
     let body = EventBody::TitleChanged { title, source };
     if let Err(err) = inner.journal.record(session_id.clone(), by, body).await {
         warn!(%session_id, "cannot journal a title: {err:#}");
+    }
+}
+
+/// Runs the small model on `session`'s conversation after `instruction`: the run and its
+/// answer, or `None` when it cannot run, logged, or the daemon shuts down meanwhile.
+async fn ask_model(
+    inner: &Inner,
+    session: &Session,
+    instruction: &str,
+) -> Option<(Run, Result<String, String>)> {
+    let session_id = &session.session_id;
+    let mut run = match resolve(inner, session) {
+        Ok(run) => run,
+        Err(why) => {
+            debug!(%session_id, "not asking the title model: {why}");
+            return None;
+        }
+    };
+    run.account = match inner.ready_to_start(&run.account_id, run.account).await {
+        Ok(account) => account,
+        Err(error) => {
+            debug!(%session_id, "not asking the title model: {}", error.message);
+            return None;
+        }
+    };
+    let events = match inner.journal.all(session_id.clone()).await {
+        Ok(events) => events,
+        Err(err) => {
+            warn!(%session_id, "cannot read the conversation for the title model: {err:#}");
+            return None;
+        }
+    };
+    let items = events.into_iter().filter_map(|event| match event.body {
+        EventBody::ItemAdded { item } => Some(item),
+        _ => None,
+    });
+    let prompt = format!(
+        "{instruction}\n\n<conversation>\n{}\n</conversation>\n",
+        conversation(items)
+    );
+    let launcher = match inner.scopes.get() {
+        Some(scopes) => {
+            let limits = scopes.limits(session.parent.is_some());
+            scopes.launch_aside(session_id, &limits)
+        }
+        None => Vec::new(),
+    };
+    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    // Marks the run as the session's, for archive to find.
+    env.insert(processes::SESSION_ENV.to_owned(), session_id.to_string());
+    let cwd = PathBuf::from(&session.worktree);
+    let answer = tokio::select! {
+        answer = answer(&run, &launcher, env, &cwd, &prompt) => answer,
+        () = inner.shutdown.cancelled() => return None,
+    };
+    inner.refresh_usage.stale();
+    Some((run, answer))
+}
+
+/// Summarizes `session_id` and journals the summary, unless it is the session's already; logs
+/// why when it cannot.
+async fn summarize_once(inner: &Inner, session_id: &SessionId) {
+    let Some(session) = live(inner, session_id).await else {
+        return;
+    };
+    let Some((run, answer)) = ask_model(inner, &session, SUMMARY_INSTRUCTION).await else {
+        return;
+    };
+    let summary = match answer {
+        Ok(output) => match summary(&output) {
+            Some(summary) => summary,
+            None => return warn!(%session_id, "the title model answered no summary: {output:?}"),
+        },
+        Err(why) => {
+            return warn!(%session_id, account_id = %run.account_id, "cannot summarize the session: {why}");
+        }
+    };
+    let Some(session) = live(inner, session_id).await else {
+        return;
+    };
+    if session.summary.as_deref() == Some(summary.as_str()) {
+        return;
+    }
+    let body = EventBody::SummaryChanged { summary };
+    if let Err(err) = inner.journal.record(session_id.clone(), None, body).await {
+        warn!(%session_id, "cannot journal a summary: {err:#}");
     }
 }
 
@@ -447,6 +564,27 @@ fn title(output: &str) -> Option<String> {
     clean_title(&line).map(str::to_owned)
 }
 
+/// The summary in a model's `output`: its lines joined into one, without a `Summary:` label or
+/// the quotes and emphasis models add, cut to [`MAX_SUMMARY_CHARS`] at a word.
+fn summary(output: &str) -> Option<String> {
+    let text = output.split_whitespace().collect::<Vec<_>>().join(" ");
+    let undecorate = |text: &str| -> String {
+        text.trim_matches(|c: char| c.is_whitespace() || "\"'`*#“”‘’".contains(c))
+            .to_owned()
+    };
+    let text = undecorate(&text);
+    let text = undecorate(text.strip_prefix("Summary:").unwrap_or(&text));
+    let text = match text.char_indices().nth(MAX_SUMMARY_CHARS - 1) {
+        Some((end, _)) => {
+            let cut = &text[..end];
+            let cut = cut.rsplit_once(' ').map_or(cut, |(words, _)| words);
+            format!("{}…", cut.trim_end_matches([',', ';', ':', ' ']))
+        }
+        None => text,
+    };
+    clean_summary(&text).map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use herder_protocol::{ItemId, TurnId};
@@ -560,6 +698,24 @@ mod tests {
         assert!(long.chars().count() <= MAX_TITLE_CHARS && long.starts_with("word word"));
         for none in ["", " \n \n", "\"\"", "..."] {
             assert_eq!(title(none), None, "{none:?}");
+        }
+    }
+
+    #[test]
+    fn a_summary_is_the_answer_on_one_line_without_decoration() {
+        assert_eq!(
+            summary("**Summary:** Fixes the flaky login test.\n\nThe fix is in review.\n")
+                .as_deref(),
+            Some("Fixes the flaky login test. The fix is in review.")
+        );
+        let long = summary(&"word ".repeat(200)).unwrap();
+        assert!(long.chars().count() <= MAX_SUMMARY_CHARS, "{long}");
+        assert!(
+            long.starts_with("word word") && long.ends_with("word…"),
+            "{long}"
+        );
+        for none in ["", " \n \n", "\"\"", "Summary:"] {
+            assert_eq!(summary(none), None, "{none:?}");
         }
     }
 

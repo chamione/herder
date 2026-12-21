@@ -2657,6 +2657,7 @@ mod tests {
                 parent_host: None,
                 task: None,
                 title: None,
+                summary: None,
                 project_id: None,
                 account_id: AccountId::new("a"),
                 children_need_you: 0,

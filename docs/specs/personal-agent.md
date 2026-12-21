@@ -112,6 +112,20 @@ The owner has not reviewed these yet. Change them here before they are built:
 - No memory shared across people at first. The agent prompt and the repo play that role.
 - A visible session the agent starts is owned by its person, as if they had started it.
 
+### Decided in P39.3
+
+- A summary is journaled as a `summary_changed` event (`summary`, no `by`), projected to the
+  session row and carried as `summary` on `SessionHead` and on the hub's `SessionSummary`.
+  It is at most `MAX_SUMMARY_CHARS` (400) characters, one line (`clean_summary`).
+- The summary job is the title job with its own instruction: same `[titles]` config, CLI,
+  model and account; titles off means no summaries either.
+- It runs each time a turn ends with no prompt queued (the session goes idle, or waits for
+  background agents), so the first summary follows the first turn. One run per session at a
+  time; turns that end during one ask for a single further run. An unchanged summary is not
+  journaled again.
+- Showing it under the title in the session list is left for P39.7; P39.3 is the contract and
+  the daemon.
+
 ### Decided in P39.4
 
 - A host carries both over its replication connection for the person who prompted the
@@ -122,8 +136,8 @@ The owner has not reviewed these yet. Change them here before they are built:
   per-daemon user, not by passkey, is refused before anything reaches the hub.
 - `overview` keeps this host's `sessions` and adds `machines`: every other machine that
   replicates to the hub, whether it is online, and its sessions as the hub's index summarizes
-  them (title, project, status, branch, PRs, parent, task; the summary once P39.3 adds it to
-  the index). A person on the hub sees every machine's sessions, as in their own app. With
+  them (title, project, status, branch, PRs, parent, task, summary). A
+  person on the hub sees every machine's sessions, as in their own app. With
   the hub out of reach or the person refused, `machines_unavailable` says why and the call
   still succeeds. Without a hub neither field is present.
 - `send_session` to a session this host does not have goes through the hub when the host

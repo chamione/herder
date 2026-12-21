@@ -595,6 +595,7 @@ mod tests {
             parent_host: None,
             task: None,
             title: Some("Fix the login".into()),
+            summary: None,
             head_seq: 0,
             updated_at: Timestamp::now(),
             origin: None,

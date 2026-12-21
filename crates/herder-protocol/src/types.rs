@@ -85,6 +85,16 @@ pub fn clean_title(raw: &str) -> Option<&str> {
     valid.then_some(title)
 }
 
+/// `raw` as a session summary: trimmed, non-empty, at most [`crate::MAX_SUMMARY_CHARS`]
+/// characters with no control characters; `None` when it is not one.
+pub fn clean_summary(raw: &str) -> Option<&str> {
+    let summary = raw.trim();
+    let valid = !summary.is_empty()
+        && summary.chars().count() <= crate::MAX_SUMMARY_CHARS
+        && !summary.chars().any(char::is_control);
+    valid.then_some(summary)
+}
+
 /// How much the agent may do without asking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

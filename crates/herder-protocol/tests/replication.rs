@@ -66,6 +66,7 @@ impl Host {
             parent_host: None,
             task: None,
             title: None,
+            summary: None,
             head_seq: self.journals[session_id].len() as Seq,
             updated_at: at(),
             chat: false,

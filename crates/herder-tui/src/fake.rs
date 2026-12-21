@@ -21,6 +21,7 @@ pub fn head(id: &str, project: Option<&str>) -> SessionHead {
         parent_host: None,
         task: None,
         title: None,
+        summary: None,
         project_id: project.map(herder_protocol::ProjectId::new),
         account_id: AccountId::new("claude-main"),
         children_need_you: 0,

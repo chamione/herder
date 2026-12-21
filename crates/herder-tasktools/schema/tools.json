@@ -1198,6 +1198,13 @@
                           }
                         ]
                       },
+                      "summary": {
+                        "description": "A sentence or two on what the session is about; absent until it has one.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
                       "task": {
                         "description": "Short label of the session's task.",
                         "type": [
@@ -1625,6 +1632,13 @@
                       "type": "string",
                       "const": "moved"
                     }
+                  ]
+                },
+                "summary": {
+                  "description": "A sentence or two on what the session is about, from its latest `summary_changed`;\nabsent until it has one.",
+                  "type": [
+                    "string",
+                    "null"
                   ]
                 },
                 "task": {

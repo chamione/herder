@@ -340,6 +340,9 @@ pub struct SessionSummary {
     /// The session's current title; absent until it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// A sentence or two on what the session is about; absent until it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     /// Seq of the session's latest event on the host; the hub is caught up once it holds it.
     pub head_seq: Seq,
     /// `at` of the session's latest event.

@@ -94,6 +94,7 @@ impl Backend for TestBackend {
                 parent_host: None,
                 task: session.task,
                 title: session.title,
+                summary: None,
                 project_id: None,
                 account_id: session.account_id,
                 children_need_you: 0,

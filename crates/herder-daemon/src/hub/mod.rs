@@ -944,6 +944,7 @@ mod tests {
                     parent_host: None,
                     task: None,
                     title: None,
+                    summary: None,
                     head_seq: 0,
                     updated_at: herder_protocol::Timestamp::now(),
                     origin: None,

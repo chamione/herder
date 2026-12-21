@@ -3712,6 +3712,24 @@
           ]
         },
         {
+          "description": "The session's summary changed: a sentence or two on its goal and where it stands, written\nby the small model that writes titles once a turn ends with nothing queued.",
+          "type": "object",
+          "properties": {
+            "summary": {
+              "description": "New summary, as [`crate::clean_summary`] returns it.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "summary_changed"
+            }
+          },
+          "required": [
+            "type",
+            "summary"
+          ]
+        },
+        {
           "description": "The session was forked here, `by` the user who forked it: the history before this event\nis that of the session it was forked from.",
           "type": "object",
           "properties": {
@@ -6603,6 +6621,13 @@
         "status": {
           "description": "Where the session stands.",
           "$ref": "#/$defs/SessionStatus"
+        },
+        "summary": {
+          "description": "A sentence or two on what the session is about, from its latest `summary_changed`;\nabsent until it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "task": {
           "description": "Short label of the session's task, shown in the task tree.",

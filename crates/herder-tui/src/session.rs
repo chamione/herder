@@ -646,6 +646,7 @@ impl Session {
                 self.title = Some((title, source));
                 None
             }
+            EventBody::SummaryChanged { .. } => None,
             EventBody::SessionForked { from_host, .. } => Some(Entry::Forked { from_host }),
             EventBody::ArtifactPublished {
                 title,

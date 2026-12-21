@@ -120,6 +120,8 @@ pub struct Session {
     pub title: Option<String>,
     /// Who chose the current title; `None` while there is none.
     pub title_source: Option<TitleSource>,
+    /// Current summary, from the latest `summary_changed`; `None` until the first.
+    pub summary: Option<String>,
     /// Whether the session is a chat, about no project.
     pub chat: bool,
     /// The bot that started the session; `None` when the apps or an agent did.
@@ -798,7 +800,7 @@ fn queued_prompt(row: &Row<'_>) -> rusqlite::Result<QueuedPrompt> {
 
 const SESSION_SELECT: &str = "SELECT session_id, repo, worktree, branch, provider, account_id,
     model, permission_mode, parent, task, status, last_seq, updated_at, title, title_source,
-    parent_host, chat, origin FROM sessions";
+    parent_host, chat, origin, summary FROM sessions";
 
 fn latest_seq(conn: &Connection, session: &SessionId) -> Result<Seq> {
     let max: Option<Seq> = conn
@@ -844,6 +846,7 @@ fn read_session(row: &Row<'_>) -> rusqlite::Result<Session> {
             .map_err(|err| {
                 rusqlite::Error::FromSqlConversionFailure(17, Type::Text, Box::new(err))
             })?,
+        summary: row.get(18)?,
     })
 }
 

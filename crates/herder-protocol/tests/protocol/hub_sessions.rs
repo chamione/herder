@@ -83,6 +83,7 @@ pub fn hub() -> Vec<HubMessage> {
         parent_host: None,
         task: None,
         title: Some("Fix the padding".into()),
+        summary: None,
         head_seq: 42,
         updated_at: "2026-12-21T12:00:00Z".parse().unwrap(),
         origin: None,

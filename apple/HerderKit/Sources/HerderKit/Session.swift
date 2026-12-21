@@ -322,7 +322,8 @@ struct SessionModel {
             prs.removeAll { $0.number == number }
         case .titleChanged(let title, _):
             titled = title
-        case .itemAdded, .childSpawned, .childReported, .sessionForked, .artifactPublished, .threadLinked, .unknown:
+        case .itemAdded, .childSpawned, .childReported, .sessionForked, .artifactPublished, .summaryChanged, .threadLinked,
+             .unknown:
             break
         }
     }
@@ -406,7 +407,7 @@ struct SessionModel {
         case .prLinked(let pr): notice("Pull request #\(pr.number) linked: \(pr.title)")
         case .prUnlinked(let number): notice("Pull request #\(number) unlinked")
         case .sessionCreated, .sessionStatusChanged, .prUpdated,
-             .titleChanged, .threadLinked, .unknown:
+             .titleChanged, .summaryChanged, .threadLinked, .unknown:
             break
         }
     }
@@ -546,7 +547,7 @@ struct SessionModel {
         case .prUnlinked(let number): add(.prUnlinked(number))
         case .titleChanged(let title, _): add(.titled(title))
         case .sessionStatusChanged, .turnStarted, .itemAdded, .approvalEscalated, .questionEscalated, .artifactPublished,
-             .threadLinked, .unknown:
+             .summaryChanged, .threadLinked, .unknown:
             break
         }
     }
@@ -650,6 +651,7 @@ struct SessionModel {
         case .prUpdated(let pr): return "PR #\(pr.number) \(pr.state.word.lowercased()), CI \(pr.ci)"
         case .prUnlinked(let number): return "PR #\(number) unlinked"
         case .titleChanged(let title, _): return "Title: \(title)"
+        case .summaryChanged(let summary): return "Summary: \(firstLine(summary))"
         case .sessionForked(let fromSession, let fromHost): return "Machine: from \(fromHost) (\(fromSession))"
         case .artifactPublished(let title, _, _, _, _): return "Published: \(title)"
         case .threadLinked(let thread): return "Thread linked: \(thread.botId) in \(thread.channelId)"

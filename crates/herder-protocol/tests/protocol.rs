@@ -1114,6 +1114,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
                     parent_host: None,
                     task: None,
                     title: Some("Flaky auth tests".into()),
+                    summary: Some("Fixes the flaky auth tests; the fix is in review.".into()),
                     project_id: Some(ProjectId::new("github.com/herder-sh/herder")),
                     account_id: account_id(),
                     children_need_you: 1,
@@ -1160,6 +1161,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
                     parent_host: None,
                     task: Some("Fix the flaky auth tests".into()),
                     title: None,
+                    summary: None,
                     project_id: None,
                     account_id: account_id(),
                     children_need_you: 0,
@@ -1177,6 +1179,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
                     parent_host: None,
                     task: None,
                     title: Some("What is a monad?".into()),
+                    summary: None,
                     project_id: None,
                     account_id: account_id(),
                     children_need_you: 0,
@@ -2169,6 +2172,13 @@ fn server_fixtures() -> Vec<ServerMessage> {
             EventBody::TitleChanged {
                 title: "Auth test timeouts".into(),
                 source: TitleSource::AiRequested,
+            },
+        ),
+        event(
+            21,
+            None,
+            EventBody::SummaryChanged {
+                summary: "Fixes the flaky auth tests; the fix is in review.".into(),
             },
         ),
         event(
@@ -4283,6 +4293,7 @@ fn summary(status: SessionStatus, prs: Vec<PullRequest>) -> SessionSummary {
         parent_host: None,
         task: None,
         title: None,
+        summary: None,
         head_seq: 17,
         updated_at: at(),
         chat: false,

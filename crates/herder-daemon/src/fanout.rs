@@ -1136,6 +1136,7 @@ mod tests {
                 parent_host: None,
                 task: None,
                 title: None,
+                summary: None,
                 project_id: None,
                 account_id: herder_protocol::AccountId::new("claude"),
                 children_need_you: 0,

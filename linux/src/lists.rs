@@ -884,6 +884,7 @@ pub mod tests {
             parent_host: None,
             task: None,
             title: Some(format!("Title of {id}")),
+            summary: None,
             project_id: project.map(ProjectId::new),
             chat: false,
             account_id: AccountId::new("claude-main"),

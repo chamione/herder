@@ -443,6 +443,9 @@ pub enum EventBody {
         title: String,
         source: TitleSource,
     },
+    SummaryChanged {
+        summary: String,
+    },
     SessionForked {
         from_session: SessionId,
         from_host: HostId,
@@ -2111,6 +2114,10 @@ pub struct SessionHead {
     pub parent_host: Option<HostId>,
     pub task: Option<String>,
     pub title: Option<String>,
+    // Defaulted, so Swift and Kotlin code that builds a session head, as tests do, need not
+    // name it.
+    #[uniffi(default = None)]
+    pub summary: Option<String>,
     pub project_id: Option<ProjectId>,
     pub chat: bool,
     pub account_id: AccountId,

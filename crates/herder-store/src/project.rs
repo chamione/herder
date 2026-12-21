@@ -88,6 +88,10 @@ pub(crate) fn apply(tx: &Transaction<'_>, event: &Event) -> Result<()> {
             )?
             .execute(params![id, title, tag(source)?])?;
         }
+        EventBody::SummaryChanged { summary } => {
+            tx.prepare_cached("UPDATE sessions SET summary = ?2 WHERE session_id = ?1")?
+                .execute(params![id, summary])?;
+        }
         EventBody::PrLinked { pr } => {
             write_pr(
                 tx,

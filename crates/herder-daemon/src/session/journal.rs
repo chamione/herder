@@ -209,6 +209,7 @@ impl Journal {
                 parent_host: session.parent_host,
                 task: session.task,
                 title: session.title,
+                summary: session.summary,
                 head_seq: session.last_seq,
                 updated_at: session.updated_at,
                 origin: session.origin,
@@ -473,6 +474,7 @@ fn heads(store: &Store, projects: &Projects) -> herder_store::Result<Vec<Session
             parent_host: session.parent_host,
             task: session.task,
             title: session.title,
+            summary: session.summary,
             account_id: session.account_id,
             origin: session.origin,
         })

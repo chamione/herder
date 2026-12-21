@@ -126,7 +126,7 @@ pub use skills::{
     AccountSkills, LibrarySkill, MAX_SKILL_BYTES, MAX_SKILL_NAME_CHARS, ProviderReload,
     SessionSkill, SkillFile, SkillReload, SkillSource, SkillsStatus, is_valid_skill_name,
 };
-pub use types::{PermissionMode, Provider, clean_title};
+pub use types::{PermissionMode, Provider, clean_summary, clean_title};
 pub use usage::{
     FailoverTotal, HubFailoverTotal, HubUsageTotal, TurnUsage, UsagePeriod, UsageTotal,
 };
@@ -153,6 +153,9 @@ pub const LATEST_EVENTS_BYTES: usize = 64 * 1024;
 
 /// Most characters a session title may have.
 pub const MAX_TITLE_CHARS: usize = 80;
+
+/// Most characters a session summary may have.
+pub const MAX_SUMMARY_CHARS: usize = 400;
 
 /// Most turns a host may be set to run at once with `set_resource_limits`.
 pub const MAX_TURNS_LIMIT: u32 = 64;

@@ -1563,13 +1563,13 @@ impl SessionManager {
             .map_err(|_| anyhow::anyhow!("turns are admitted already"))
     }
 
-    /// Titles sessions as `config` says, with the CLI `clis` names for each provider
-    /// ([`titles`]); once per manager. Without it, sessions get only the titles users type and
-    /// `retitle_session` is unsupported.
+    /// Titles and summarizes sessions as `config` says, with the CLI `clis` names for each
+    /// provider ([`titles`]); once per manager. Without it, sessions get only the titles users
+    /// type, no summaries, and `retitle_session` is unsupported.
     pub fn generate_titles(&self, config: TitlesConfig, clis: TitleClis) -> anyhow::Result<()> {
         self.inner
             .titler
-            .set(Titler { config, clis })
+            .set(Titler::new(config, clis))
             .map_err(|_| anyhow::anyhow!("titles are generated already"))
     }
 

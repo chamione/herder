@@ -15,7 +15,7 @@ use herder_daemon::projects::{Overrides, ProjectEntry, ProjectsConfig};
 use herder_daemon::resources::{
     self, Admission, Host, OomKill, ReadHost, Reading, ResourcesConfig, Scopes,
 };
-use herder_daemon::session::titles::INSTRUCTION;
+use herder_daemon::session::titles::{INSTRUCTION, SUMMARY_INSTRUCTION};
 use herder_daemon::session::{
     AccountConfig, Accounts, Adapters, Endpoint, EndpointKey, EventSink, FailoverConfig,
     KEEP_ARCHIVED_WORKTREE, SessionManager, Setup, TitleCli, TitleClis, TitlesConfig,
@@ -569,6 +569,7 @@ async fn restart_lists_sessions_and_resumes_seeded_from_the_journal() {
             parent_host: None,
             task: None,
             title: None,
+            summary: None,
             project_id: None,
             account_id: account(),
             children_need_you: 0,
@@ -6627,15 +6628,20 @@ async fn successful_switches_cancel_limit_waits_and_invalid_switches_keep_them()
     }
 }
 
-/// A stand-in title CLI writing into `dir`: run `n` saves its arguments, its stdin and its
-/// config dir as `args-<n>`, `stdin-<n>` and `config-<n>`, then runs `answer`, which may use
-/// `$n`.
+/// A stand-in title CLI writing into `dir`: title run `n` saves its arguments, its stdin and
+/// its config dir as `args-<n>`, `stdin-<n>` and `config-<n>`, then runs `answer`, which may
+/// use `$n`. A summary run does the same with `summary-` before each name and answers
+/// `Summary <n>.`
 fn title_cli(dir: &Path, answer: &str) -> TitleCli {
     let program = dir.join("title-cli");
     let script = format!(
-        "#!/bin/sh\nd='{}'\necho run >> \"$d/runs\"\nn=$(wc -l < \"$d/runs\" | tr -d ' ')\n\
-         printf '%s\\n' \"$@\" > \"$d/args-$n\"\n\
-         cat > \"$d/stdin-$n\"\nprintf '%s' \"$FAKE_CONFIG_DIR\" > \"$d/config-$n\"\n{answer}\n",
+        "#!/bin/sh\nd='{}'\nin=$(cat)\n\
+         case \"$in\" in Summarize*) p=summary-;; *) p=;; esac\n\
+         echo run >> \"$d/${{p}}runs\"\nn=$(wc -l < \"$d/${{p}}runs\" | tr -d ' ')\n\
+         printf '%s\\n' \"$@\" > \"$d/${{p}}args-$n\"\n\
+         printf '%s\\n' \"$in\" > \"$d/${{p}}stdin-$n\"\n\
+         printf '%s' \"$FAKE_CONFIG_DIR\" > \"$d/${{p}}config-$n\"\n\
+         if [ -n \"$p\" ]; then echo \"Summary $n.\"; exit; fi\n{answer}\n",
         dir.display()
     );
     let staged = dir.join("title-cli.tmp");
@@ -6826,6 +6832,7 @@ async fn disabled_titles_run_nothing() {
     assert_eq!(error.code, ErrorCode::Unsupported);
     settle().await;
     assert_eq!(title_runs(&dir.path().join("cli")), 0);
+    assert!(!dir.path().join("cli/summary-runs").exists());
     assert!(titles(&daemon, &session).await.is_empty());
     daemon.stop().await;
 }
@@ -6853,6 +6860,73 @@ async fn a_failed_title_run_changes_nothing() {
     let sessions = daemon.manager.sessions().await.unwrap();
     assert_eq!(sessions[0].status, SessionStatus::Idle);
     assert_eq!(sessions[0].title, None);
+    daemon.stop().await;
+}
+
+/// The session's `summary_changed` summaries, oldest first.
+async fn summaries(daemon: &Daemon, session: &SessionId) -> Vec<String> {
+    let events = daemon.journal(session).await;
+    events
+        .into_iter()
+        .filter_map(|event| match event.body {
+            EventBody::SummaryChanged { summary } => Some(summary),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Waits until the session's journal holds `count` summaries.
+async fn until_summaries(daemon: &Daemon, session: &SessionId, count: usize) -> Vec<String> {
+    for _ in 0..200 {
+        let summaries = summaries(daemon, session).await;
+        if summaries.len() >= count {
+            return summaries;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!(
+        "no {count} summaries; got {:?}",
+        summaries(daemon, session).await
+    );
+}
+
+#[tokio::test]
+async fn a_summary_follows_the_first_turn_and_each_idle_after_more_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut daemon = titling(dir.path(), TitlesConfig::default(), "echo Title").await;
+    let session = daemon.create().await;
+    let cli = dir.path().join("cli");
+    let read = |name: &str| std::fs::read_to_string(cli.join(name)).unwrap();
+
+    prompt_turn(&mut daemon, &session, "First.", 1).await;
+    assert_eq!(until_summaries(&daemon, &session, 1).await, ["Summary 1."]);
+    assert_eq!(read("summary-args-1"), "--one-shot\n--model\nfake-small\n");
+    assert_eq!(
+        read("summary-stdin-1"),
+        format!(
+            "{SUMMARY_INSTRUCTION}\n\n<conversation>\nUser: First.\n\nAgent: One.\n</conversation>\n"
+        )
+    );
+    let head = daemon.manager.sessions().await.unwrap().pop().unwrap();
+    assert_eq!(head.summary.as_deref(), Some("Summary 1."));
+
+    // Idle again after another turn: summarized again, from the conversation so far.
+    prompt_turn(&mut daemon, &session, "Second.", 2).await;
+    let summaries = until_summaries(&daemon, &session, 2).await;
+    assert_eq!(summaries, ["Summary 1.", "Summary 2."]);
+    assert!(read("summary-stdin-2").contains("User: Second.\n\nAgent: Two.\n"));
+    let head = daemon.manager.sessions().await.unwrap().pop().unwrap();
+    assert_eq!(head.summary.as_deref(), Some("Summary 2."));
+
+    // No turn, no summary.
+    settle().await;
+    assert_eq!(
+        std::fs::read_to_string(cli.join("summary-runs"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
     daemon.stop().await;
 }
 

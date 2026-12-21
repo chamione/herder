@@ -575,6 +575,7 @@ impl Session {
             })),
             // Shown from the session list's title.
             EventBody::TitleChanged { .. }
+            | EventBody::SummaryChanged { .. }
             | EventBody::ThreadLinked { .. }
             | EventBody::Unknown => None,
         };

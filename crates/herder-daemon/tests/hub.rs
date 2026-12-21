@@ -536,6 +536,50 @@ async fn sessions_appear_in_the_hub_and_follow_live() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sessions_summary_reaches_the_hubs_session_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host_dir, hub_dir) = (tmp.path().join("host"), tmp.path().join("hub"));
+    std::fs::create_dir_all(&host_dir).unwrap();
+    seed(&host_dir, 2, 1);
+    let summary = "Fixes the padding of the session list; the PR is in review.";
+    append(
+        &mut Store::open(host_dir.join("herder.db")).unwrap(),
+        &SessionId::new("s2"),
+        EventBody::SummaryChanged {
+            summary: summary.into(),
+        },
+    );
+    let hub = Hub::start(&hub_dir, 0).await;
+    let host = HostDaemon::start(&host_dir, hub.config()).await;
+    caught_up(&host_dir, &hub_dir).await;
+    let summaries = Hub::summaries(&hub_dir);
+    let of = |id: &str| {
+        summaries
+            .iter()
+            .find(|s| s.session_id.as_str() == id)
+            .and_then(|s| s.summary.clone())
+    };
+    assert_eq!(of("s1"), None);
+    assert_eq!(of("s2").as_deref(), Some(summary));
+
+    // A client of the hub reads it on the session's head.
+    let client = Client::open(
+        tmp.path().join("client").display().to_string(),
+        "test".into(),
+    )
+    .unwrap();
+    hub.join(&client).await;
+    machine_when(&client, |m| {
+        m.sessions
+            .iter()
+            .any(|s| s.session_id.as_str() == "s2" && s.summary.as_deref() == Some(summary))
+    })
+    .await;
+    host.runtime.kill().await;
+    hub.runtime.kill().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hub_restarted_mid_stream_gets_the_rest() {
     let tmp = tempfile::tempdir().unwrap();
     let (host_dir, hub_dir) = (tmp.path().join("host"), tmp.path().join("hub"));

@@ -185,6 +185,7 @@ mod tests {
             parent_host: None,
             task: None,
             title: None,
+            summary: None,
             head_seq: 1,
             updated_at: at,
             chat: false,

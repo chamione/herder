@@ -3021,6 +3021,13 @@
           "description": "Current status.",
           "$ref": "#/$defs/SessionStatus"
         },
+        "summary": {
+          "description": "A sentence or two on what the session is about; absent until it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "task": {
           "description": "Short label of the session's task.",
           "type": [

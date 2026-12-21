@@ -300,6 +300,12 @@ pub enum EventBody {
         /// Who chose it.
         source: TitleSource,
     },
+    /// The session's summary changed: a sentence or two on its goal and where it stands, written
+    /// by the small model that writes titles once a turn ends with nothing queued.
+    SummaryChanged {
+        /// New summary, as [`crate::clean_summary`] returns it.
+        summary: String,
+    },
     /// The session was forked here, `by` the user who forked it: the history before this event
     /// is that of the session it was forked from.
     SessionForked {

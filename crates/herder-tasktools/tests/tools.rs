@@ -655,6 +655,9 @@ fn outputs_match_their_schemas() {
                         parent_host: None,
                         task: None,
                         title: Some("Fix the padding".into()),
+                        summary: Some(
+                            "Fixes the session list padding; the PR is in review.".into(),
+                        ),
                         head_seq: 12,
                         updated_at: herder_protocol::Timestamp::now(),
                         origin: None,

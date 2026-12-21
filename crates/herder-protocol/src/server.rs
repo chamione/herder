@@ -467,6 +467,10 @@ pub struct SessionHead {
     /// The session's current title, from its latest `title_changed`; absent until it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// A sentence or two on what the session is about, from its latest `summary_changed`;
+    /// absent until it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     /// Project of the session's repository, as resolved under the daemon's current config;
     /// absent until the daemon's project discovery has seen the repository, and for a chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
