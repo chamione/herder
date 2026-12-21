@@ -3119,6 +3119,17 @@
               "description": "Starting permission mode.",
               "$ref": "#/$defs/PermissionMode"
             },
+            "personal_agent": {
+              "description": "The person whose personal agent the session is, a chat the hub started for them;\nabsent for any other session.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PersonId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "provider": {
               "description": "Provider of the starting account.",
               "$ref": "#/$defs/Provider"
@@ -3787,6 +3798,24 @@
           "required": [
             "type",
             "summary"
+          ]
+        },
+        {
+          "description": "The session, a personal agent's hidden helper, was promoted to a visible top-level\nsession of the agent's person, `by` the user who promoted it: it is no longer a child,\nand acts for them from here on.",
+          "type": "object",
+          "properties": {
+            "from_parent": {
+              "description": "The personal agent's session it was a child of.",
+              "$ref": "#/$defs/SessionId"
+            },
+            "type": {
+              "type": "string",
+              "const": "session_promoted"
+            }
+          },
+          "required": [
+            "type",
+            "from_parent"
           ]
         },
         {
@@ -5178,6 +5207,24 @@
         "prompt": {
           "description": "The hub's agent prompt, which every personal agent on it gets; empty until an owner\nwrites one.",
           "type": "string"
+        },
+        "session": {
+          "description": "Where the agent runs now: the machine and its session, which the apps pin at the top\nof the session list. Absent while none runs.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LedgerSession"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "waiting": {
+          "description": "Why none runs now, for the person, such as \"no online machine runs hub work\"; absent\nwhile one runs or is starting.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -6769,6 +6816,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/HostId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "personal_agent": {
+          "description": "The person whose personal agent the session is; absent for any other session. Its\nchildren are the agent's hidden helpers.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonId"
             },
             {
               "type": "null"

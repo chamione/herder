@@ -102,6 +102,7 @@ impl Backend for TestBackend {
                 threads: Vec::new(),
                 chat: false,
                 origin: None,
+                personal_agent: None,
             })
             .collect())
     }
@@ -345,6 +346,7 @@ impl Daemon {
                 failover_pin: None,
                 chat: false,
                 origin: None,
+                personal_agent: None,
             },
         );
         session

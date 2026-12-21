@@ -699,6 +699,7 @@ fn target(command: &CommandBody) -> Option<&SessionId> {
     match command {
         CommandBody::ArchiveSession { session_id, .. }
         | CommandBody::UnarchiveSession { session_id }
+        | CommandBody::PromoteSession { session_id }
         | CommandBody::SendPrompt { session_id, .. }
         | CommandBody::GetAttachment { session_id, .. }
         | CommandBody::GetLatestEvents { session_id }

@@ -93,6 +93,7 @@ fn session(
             failover_pin: None,
             chat: false,
             origin: None,
+            personal_agent: None,
         },
     )?;
     append(

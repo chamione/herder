@@ -230,6 +230,14 @@ pub enum CommandBody {
         /// Target session.
         session_id: SessionId,
     },
+    /// Promote a personal agent's hidden helper, one of its children, to a visible top-level
+    /// session of the agent's person, which the agent watches from then on. Refused for a
+    /// session that is not a personal agent's child. Answered with `applied`; the session
+    /// journals `session_promoted`.
+    PromoteSession {
+        /// The helper.
+        session_id: SessionId,
+    },
     /// Set the session's title; archived and moved sessions refuse it.
     RenameSession {
         /// Target session.

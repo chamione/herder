@@ -498,7 +498,7 @@
       ]
     },
     {
-      "description": "Whether this host created the session a [`HubMessage::StartPlacedSession`] asked for.",
+      "description": "Whether this host created the session a [`HubMessage::StartPlacedSession`] or\n[`HubMessage::StartPersonalAgent`] asked for.",
       "type": "object",
       "properties": {
         "type": {
@@ -3175,6 +3175,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/HostId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "personal_agent": {
+          "description": "The person whose personal agent the session is; absent for any other session.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonId"
             },
             {
               "type": "null"

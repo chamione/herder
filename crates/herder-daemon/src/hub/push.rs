@@ -599,6 +599,7 @@ mod tests {
             head_seq: 0,
             updated_at: Timestamp::now(),
             origin: None,
+            personal_agent: None,
         }
     }
 

@@ -118,6 +118,7 @@ fn seed(data_dir: &FsPath, session: &str) {
                 failover_pin: None,
                 chat: false,
                 origin: None,
+                personal_agent: None,
             },
         })
         .unwrap();

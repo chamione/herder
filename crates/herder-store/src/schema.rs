@@ -7,7 +7,7 @@ use crate::{Error, Result};
 /// Migration `i` takes the schema from version `i` to `i + 1`. Append only; never edit a shipped entry.
 const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22,
+    V22, V23,
 ];
 
 /// Schema version this build writes.
@@ -296,6 +296,9 @@ CREATE TABLE artifact_heads (
 
 /// Session summaries: the latest `summary_changed`; none for sessions before.
 const V22: &str = "ALTER TABLE sessions ADD COLUMN summary TEXT;";
+
+/// Personal agents: the person a session is the personal agent of; none for sessions before.
+const V23: &str = "ALTER TABLE sessions ADD COLUMN personal_agent TEXT;";
 
 /// Brings the schema up to [`VERSION`] in one transaction, refusing a database from a newer build.
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {

@@ -661,6 +661,7 @@ fn outputs_match_their_schemas() {
                         head_seq: 12,
                         updated_at: herder_protocol::Timestamp::now(),
                         origin: None,
+                        personal_agent: None,
                     }],
                 }],
                 machines_unavailable: None,

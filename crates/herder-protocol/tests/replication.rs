@@ -71,6 +71,7 @@ impl Host {
             updated_at: at(),
             chat: false,
             origin: None,
+            personal_agent: None,
         }
     }
 
@@ -159,6 +160,7 @@ impl Host {
             | HubMessage::ChildUpdate(_)
             | HubMessage::ChildUpdateAck(_)
             | HubMessage::StartPlacedSession(_)
+            | HubMessage::StartPersonalAgent(_)
             // Scheduled work never touches the journals either.
             | HubMessage::OfferRun(_)
             | HubMessage::RunLease { .. }

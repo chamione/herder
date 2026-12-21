@@ -908,6 +908,7 @@ pub mod tests {
             queue: Vec::new(),
             threads: Vec::new(),
             origin: None,
+            personal_agent: None,
         }
     }
 
@@ -988,6 +989,7 @@ pub mod tests {
             failover_pin: None,
             chat: false,
             origin: None,
+            personal_agent: None,
         }
     }
 

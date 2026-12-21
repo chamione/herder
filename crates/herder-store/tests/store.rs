@@ -9,9 +9,9 @@ use std::time::Duration;
 use herder_protocol::{
     AccountId, Attachment, AttachmentId, BotFact, BotId, BotKind, BotPlace, CiStatus, CommandId,
     CommandResult, ErrorClass, Event, EventBody, FactId, FailoverTotal, HostId, Item, ItemBody,
-    ItemId, JournalRecord, Mergeable, PermissionMode, PrState, PromptId, Provider, PullRequest,
-    ReviewStatus, SessionId, SessionOrigin, SessionStatus, ThreadLink, Timestamp, TitleSource,
-    TurnError, TurnId, TurnUsage, UsageTotal, UserId,
+    ItemId, JournalRecord, Mergeable, PermissionMode, PersonId, PrState, PromptId, Provider,
+    PullRequest, ReviewStatus, SessionId, SessionOrigin, SessionStatus, ThreadLink, Timestamp,
+    TitleSource, TurnError, TurnId, TurnUsage, UsageTotal, UserId,
 };
 use herder_store::{
     COMMAND_RESULTS_KEPT, Error, NativeSession, NewEvent, QueuedPrompt, Session, Store,
@@ -40,6 +40,7 @@ fn created() -> EventBody {
         failover_pin: None,
         chat: false,
         origin: None,
+        personal_agent: None,
     }
 }
 
@@ -72,6 +73,7 @@ fn child_created(parent: &SessionId, task: &str) -> EventBody {
         failover_pin: None,
         chat: false,
         origin: None,
+        personal_agent: None,
     }
 }
 
@@ -169,6 +171,7 @@ fn fold(events: &[Event]) -> Projections {
             parent_host,
             task,
             origin,
+            personal_agent,
             ..
         } = &event.body
         {
@@ -192,6 +195,7 @@ fn fold(events: &[Event]) -> Projections {
                 updated_at: event.at,
                 chat: false,
                 origin: origin.clone(),
+                personal_agent: personal_agent.clone(),
             });
             branches.extend(branch.clone());
         }
@@ -217,6 +221,10 @@ fn fold(events: &[Event]) -> Projections {
                 s.title_source = Some(*source);
             }
             EventBody::SummaryChanged { summary } => s.summary = Some(summary.clone()),
+            EventBody::SessionPromoted { .. } => {
+                s.parent = None;
+                s.parent_host = None;
+            }
             EventBody::PrLinked { pr } => {
                 prs.insert(pr.number, pr.clone());
             }
@@ -369,6 +377,7 @@ fn a_session_in_its_folder_itself_owns_no_branch() {
         failover_pin: None,
         chat: false,
         origin: None,
+        personal_agent: None,
     };
     store.append(new_event(&s, 0, body)).unwrap();
     let session = store.session(&s).unwrap().unwrap();
@@ -485,6 +494,48 @@ fn children_list_a_task_tree() {
         ]
     );
     for s in [&primary, &api, &docs] {
+        assert_projections_match_journal(&store, s);
+    }
+}
+
+#[test]
+fn a_personal_agent_is_projected_and_its_promoted_helper_leaves_its_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("herder.db")).unwrap();
+    let agent = SessionId::new("agent");
+    let helper = SessionId::new("helper");
+    let mut body = created();
+    if let EventBody::SessionCreated { personal_agent, .. } = &mut body {
+        *personal_agent = Some(PersonId::new("ada"));
+    }
+    store.append(new_event(&agent, 0, body)).unwrap();
+    store
+        .append(new_event(&helper, 1, child_created(&agent, "fix")))
+        .unwrap();
+    assert_eq!(
+        store.session(&agent).unwrap().unwrap().personal_agent,
+        Some(PersonId::new("ada"))
+    );
+    assert_eq!(
+        store.session(&helper).unwrap().unwrap().personal_agent,
+        None
+    );
+    assert_eq!(store.children(&agent).unwrap().len(), 1);
+
+    store
+        .append(new_event(
+            &helper,
+            2,
+            EventBody::SessionPromoted {
+                from_parent: agent.clone(),
+            },
+        ))
+        .unwrap();
+    let promoted = store.session(&helper).unwrap().unwrap();
+    assert_eq!((promoted.parent, promoted.parent_host), (None, None));
+    assert_eq!(promoted.task.as_deref(), Some("fix"));
+    assert!(store.children(&agent).unwrap().is_empty());
+    for s in [&agent, &helper] {
         assert_projections_match_journal(&store, s);
     }
 }
@@ -744,14 +795,14 @@ fn migrations_create_reopen_and_refuse_newer_schemas() {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap()
     };
-    assert_eq!(version(&path), 22);
+    assert_eq!(version(&path), 23);
 
     // Back to the v13 schema, where every session had a branch; reopening rebuilds the
     // sessions table and keeps them.
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN chat; DROP INDEX sessions_parent;
+            "ALTER TABLE sessions DROP COLUMN personal_agent; ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN chat; DROP INDEX sessions_parent;
              CREATE TABLE sessions_v13 (
                  session_id TEXT NOT NULL PRIMARY KEY, repo TEXT NOT NULL,
                  worktree TEXT NOT NULL, branch TEXT NOT NULL, provider TEXT NOT NULL,
@@ -767,7 +818,7 @@ fn migrations_create_reopen_and_refuse_newer_schemas() {
         .unwrap();
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.latest_seq(&s).unwrap(), 1);
-    assert_eq!(version(&path), 22);
+    assert_eq!(version(&path), 23);
     assert_eq!(
         store.session(&s).unwrap().unwrap().branch.as_deref(),
         Some("feature")
@@ -788,12 +839,12 @@ fn migrations_create_reopen_and_refuse_newer_schemas() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN parent_host; DROP TABLE turn_usage;
+            "ALTER TABLE sessions DROP COLUMN personal_agent; ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN parent_host; DROP TABLE turn_usage;
              ALTER TABLE session_prs DROP COLUMN head_sha; ALTER TABLE session_prs DROP COLUMN unresolved_threads; DROP INDEX events_type_at; ALTER TABLE sessions DROP COLUMN chat; DROP TABLE IF EXISTS session_threads; DROP TABLE bot_facts; DROP TABLE artifact_heads; DROP TABLE artifact_versions; PRAGMA user_version = 11;",
         )
         .unwrap();
     let store = Store::open(&path).unwrap();
-    assert_eq!(version(&path), 22);
+    assert_eq!(version(&path), 23);
     assert_eq!(store.session(&s).unwrap().unwrap().parent_host, None);
     drop(store);
 
@@ -802,13 +853,13 @@ fn migrations_create_reopen_and_refuse_newer_schemas() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN chat; ALTER TABLE sessions DROP COLUMN parent_host;
+            "ALTER TABLE sessions DROP COLUMN personal_agent; ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN chat; ALTER TABLE sessions DROP COLUMN parent_host;
              ALTER TABLE sessions DROP COLUMN title; ALTER TABLE sessions DROP COLUMN title_source;
              ALTER TABLE queued_prompts DROP COLUMN prompt_id; ALTER TABLE queued_prompts DROP COLUMN agent_message; ALTER TABLE queued_prompts DROP COLUMN retry_at; DROP TABLE IF EXISTS agent_message_receipts; DROP TABLE turn_usage; ALTER TABLE session_prs DROP COLUMN head_sha; ALTER TABLE session_prs DROP COLUMN unresolved_threads; DROP INDEX events_type_at; DROP TABLE IF EXISTS session_threads; DROP TABLE bot_facts; DROP TABLE artifact_heads; DROP TABLE artifact_versions; PRAGMA user_version = 7;",
         )
         .unwrap();
     let store = Store::open(&path).unwrap();
-    assert_eq!(version(&path), 22);
+    assert_eq!(version(&path), 23);
     let session = store.session(&s).unwrap().unwrap();
     assert_eq!((session.title, session.title_source), (None, None));
     drop(store);
@@ -818,7 +869,7 @@ fn migrations_create_reopen_and_refuse_newer_schemas() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN chat; ALTER TABLE sessions DROP COLUMN parent_host;
+            "ALTER TABLE sessions DROP COLUMN personal_agent; ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN chat; ALTER TABLE sessions DROP COLUMN parent_host;
              ALTER TABLE sessions DROP COLUMN title; ALTER TABLE sessions DROP COLUMN title_source;
              ALTER TABLE session_prs DROP COLUMN head_branch; DROP TABLE native_sessions;
              ALTER TABLE queued_prompts DROP COLUMN prompt_id; ALTER TABLE queued_prompts DROP COLUMN agent_message; ALTER TABLE queued_prompts DROP COLUMN retry_at;
@@ -826,7 +877,7 @@ fn migrations_create_reopen_and_refuse_newer_schemas() {
         )
         .unwrap();
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(version(&path), 22);
+    assert_eq!(version(&path), 23);
     let mut untracked = pr(7, PrState::Open);
     untracked.head_branch = None;
     assert_eq!(store.session_prs(&s).unwrap(), [untracked]);
@@ -850,7 +901,7 @@ fn migrations_create_reopen_and_refuse_newer_schemas() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN chat; ALTER TABLE sessions DROP COLUMN parent_host;
+            "ALTER TABLE sessions DROP COLUMN personal_agent; ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN chat; ALTER TABLE sessions DROP COLUMN parent_host;
              ALTER TABLE sessions DROP COLUMN title; ALTER TABLE sessions DROP COLUMN title_source;
              ALTER TABLE session_prs DROP COLUMN head_branch;
              DROP TABLE session_branches; DROP TABLE command_results; DROP TABLE queued_prompts;
@@ -858,7 +909,7 @@ fn migrations_create_reopen_and_refuse_newer_schemas() {
         )
         .unwrap();
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(version(&path), 22);
+    assert_eq!(version(&path), 23);
     assert_eq!(store.session_branches(&s).unwrap(), ["feature"]);
     store
         .append(new_event(&s, 1, checked_out("spike")))
@@ -870,7 +921,7 @@ fn migrations_create_reopen_and_refuse_newer_schemas() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN parent_host;
+            "ALTER TABLE sessions DROP COLUMN personal_agent; ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN parent_host;
              ALTER TABLE session_prs DROP COLUMN head_branch;
              DROP TABLE session_branches;
              DROP TABLE command_results;
@@ -885,7 +936,7 @@ fn migrations_create_reopen_and_refuse_newer_schemas() {
         )
         .unwrap();
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(version(&path), 22);
+    assert_eq!(version(&path), 23);
     assert_eq!(store.session_branches(&s).unwrap(), ["feature"]);
     let session = store.session(&s).unwrap().unwrap();
     assert_eq!((session.parent, session.task), (None, None));
@@ -906,13 +957,13 @@ fn migrations_create_reopen_and_refuse_newer_schemas() {
 
     Connection::open(&path)
         .unwrap()
-        .pragma_update(None, "user_version", 23)
+        .pragma_update(None, "user_version", 24)
         .unwrap();
     assert!(matches!(
         Store::open(&path),
         Err(Error::TooNew {
-            found: 23,
-            supported: 22
+            found: 24,
+            supported: 23
         })
     ));
 }
@@ -990,7 +1041,7 @@ fn v19_takes_a_session_a_bot_created_before_for_the_bots() {
     // Back to the v18 schema, as a build before origins left it.
     Connection::open(&path)
         .unwrap()
-        .execute_batch("ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; DROP TABLE bot_facts; DROP TABLE artifact_heads; DROP TABLE artifact_versions; PRAGMA user_version = 18;")
+        .execute_batch("ALTER TABLE sessions DROP COLUMN personal_agent; ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; DROP TABLE bot_facts; DROP TABLE artifact_heads; DROP TABLE artifact_versions; PRAGMA user_version = 18;")
         .unwrap();
     let store = Store::open(&path).unwrap();
     let origin = |session| store.session(session).unwrap().unwrap().origin;
@@ -1015,7 +1066,7 @@ fn v17_projects_chats_and_takes_every_session_before_for_none() {
     // Back to the v16 schema, as a build before chats left it.
     Connection::open(&path)
         .unwrap()
-        .execute_batch("ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN chat; DROP TABLE IF EXISTS session_threads; DROP TABLE bot_facts; DROP TABLE artifact_heads; DROP TABLE artifact_versions; PRAGMA user_version = 16;")
+        .execute_batch("ALTER TABLE sessions DROP COLUMN personal_agent; ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN chat; DROP TABLE IF EXISTS session_threads; DROP TABLE bot_facts; DROP TABLE artifact_heads; DROP TABLE artifact_versions; PRAGMA user_version = 16;")
         .unwrap();
     let mut store = Store::open(&path).unwrap();
     assert!(!store.session(&s).unwrap().unwrap().chat);
@@ -1033,6 +1084,7 @@ fn v17_projects_chats_and_takes_every_session_before_for_none() {
         failover_pin: None,
         chat: true,
         origin: None,
+        personal_agent: None,
     };
     store.append(new_event(&chat, 0, body)).unwrap();
     assert!(store.session(&chat).unwrap().unwrap().chat);
@@ -1064,7 +1116,7 @@ fn v15_keeps_pull_requests_tracked_before_without_a_head_commit() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE session_prs DROP COLUMN head_sha;
+            "ALTER TABLE sessions DROP COLUMN personal_agent; ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE session_prs DROP COLUMN head_sha;
              ALTER TABLE session_prs DROP COLUMN unresolved_threads; DROP INDEX events_type_at; ALTER TABLE sessions DROP COLUMN chat; DROP TABLE IF EXISTS session_threads; DROP TABLE bot_facts; DROP TABLE artifact_heads; DROP TABLE artifact_versions; PRAGMA user_version = 14;",
         )
         .unwrap();
@@ -1095,7 +1147,7 @@ fn v16_indexes_events_by_type_and_time() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; DROP INDEX events_type_at; ALTER TABLE sessions DROP COLUMN chat; DROP TABLE IF EXISTS session_threads; DROP TABLE bot_facts; DROP TABLE artifact_heads; DROP TABLE artifact_versions; PRAGMA user_version = 15;",
+            "ALTER TABLE sessions DROP COLUMN personal_agent; ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; DROP INDEX events_type_at; ALTER TABLE sessions DROP COLUMN chat; DROP TABLE IF EXISTS session_threads; DROP TABLE bot_facts; DROP TABLE artifact_heads; DROP TABLE artifact_versions; PRAGMA user_version = 15;",
         )
         .unwrap();
     drop(Store::open(&path).unwrap());
@@ -1122,7 +1174,7 @@ fn v13_adds_an_empty_turn_usage_table() {
     // Back to the v12 schema, as a build before turn usage left it.
     Connection::open(&path)
         .unwrap()
-        .execute_batch("ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; DROP TABLE turn_usage; ALTER TABLE session_prs DROP COLUMN head_sha; ALTER TABLE session_prs DROP COLUMN unresolved_threads; DROP INDEX events_type_at; ALTER TABLE sessions DROP COLUMN chat; DROP TABLE IF EXISTS session_threads; DROP TABLE bot_facts; DROP TABLE artifact_heads; DROP TABLE artifact_versions; PRAGMA user_version = 12;")
+        .execute_batch("ALTER TABLE sessions DROP COLUMN personal_agent; ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; DROP TABLE turn_usage; ALTER TABLE session_prs DROP COLUMN head_sha; ALTER TABLE session_prs DROP COLUMN unresolved_threads; DROP INDEX events_type_at; ALTER TABLE sessions DROP COLUMN chat; DROP TABLE IF EXISTS session_threads; DROP TABLE bot_facts; DROP TABLE artifact_heads; DROP TABLE artifact_versions; PRAGMA user_version = 12;")
         .unwrap();
     let store = Store::open(&path).unwrap();
     assert_eq!(store.latest_seq(&s).unwrap(), 1);
@@ -1669,7 +1721,7 @@ fn v8_queue_migration_preserves_prompts_with_no_deadline() {
     let connection = Connection::open(&path).unwrap();
     connection
         .execute_batch(
-            "ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN parent_host;
+            "ALTER TABLE sessions DROP COLUMN personal_agent; ALTER TABLE sessions DROP COLUMN summary; ALTER TABLE sessions DROP COLUMN origin; ALTER TABLE sessions DROP COLUMN parent_host;
          ALTER TABLE queued_prompts DROP COLUMN prompt_id; ALTER TABLE queued_prompts DROP COLUMN agent_message; ALTER TABLE queued_prompts DROP COLUMN retry_at;
          INSERT INTO queued_prompts (session_id, position, by, text, attachments, retry)
          VALUES ('s1', 0, 'alice', 'continue', '[]', 1);

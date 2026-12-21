@@ -1168,6 +1168,7 @@ mod tests {
                 threads: Vec::new(),
                 chat: false,
                 origin: None,
+                personal_agent: None,
             }]
         };
         let first = Arc::new(Outbox::default());

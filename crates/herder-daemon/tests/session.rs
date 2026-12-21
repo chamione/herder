@@ -577,6 +577,7 @@ async fn restart_lists_sessions_and_resumes_seeded_from_the_journal() {
             threads: Vec::new(),
             chat: false,
             origin: None,
+            personal_agent: None,
         }]
     );
     // Nothing starts until the next prompt.
@@ -1617,6 +1618,34 @@ async fn commands_for_unknown_sessions_and_accounts_are_not_found() {
     };
     let error = daemon.manager.handle(alice(), create).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn only_a_personal_agents_helper_is_promoted() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::open(dir.path(), "first.jsonl", Default::default()).await;
+    let promote = |session_id: &str| CommandBody::PromoteSession {
+        session_id: SessionId::new(session_id),
+    };
+    let error = daemon.manager.handle(alice(), promote("nope")).await;
+    assert_eq!(error.unwrap_err().code, ErrorCode::NotFound);
+    // A session of its own, no one's child, has nothing to be promoted from.
+    let Ok(CommandResult::SessionCreated { session_id }) =
+        daemon.manager.handle(alice(), create_chat(None)).await
+    else {
+        panic!("expected a created chat");
+    };
+    let error = daemon
+        .manager
+        .handle(alice(), promote(session_id.as_str()))
+        .await;
+    assert_eq!(error.unwrap_err().code, ErrorCode::BadRequest);
+    let journal = daemon.journal(&session_id).await;
+    assert!(
+        !journal
+            .iter()
+            .any(|event| matches!(event.body, EventBody::SessionPromoted { .. }))
+    );
 }
 
 #[tokio::test]
@@ -3399,6 +3428,7 @@ async fn a_child_switches_to_any_account_like_its_primary() {
         failover_pin: None,
         chat: false,
         origin: None,
+        personal_agent: None,
     };
     let (primary, child) = (SessionId::new("primary"), SessionId::new("child"));
     let daemon = Switching::open(

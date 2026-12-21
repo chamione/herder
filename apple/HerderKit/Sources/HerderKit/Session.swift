@@ -241,11 +241,11 @@ struct SessionModel {
         if case .itemAdded(let item) = event.body { itemTimes["\(item.turnId)/\(item.id)"] = at }
         switch event.body {
         case .itemAdded(let item): if case .userMessage = item.body, let by = event.by { actsFor = by }
-        case .sessionForked: actsFor = event.by
+        case .sessionForked, .sessionPromoted: actsFor = event.by
         default: break
         }
         switch event.body {
-        case .sessionCreated(let repo, let worktree, let branch, let provider, let accountId, let model, let mode, let parent, let parentHost, let task, _, _, _):
+        case .sessionCreated(let repo, let worktree, let branch, let provider, let accountId, let model, let mode, let parent, let parentHost, let task, _, _, _, _):
             self.repo = repo
             self.worktree = worktree
             self.branch = branch
@@ -325,6 +325,9 @@ struct SessionModel {
             prs.removeAll { $0.number == number }
         case .titleChanged(let title, _):
             titled = title
+        case .sessionPromoted:
+            parent = nil
+            parentHost = nil
         case .itemAdded, .childSpawned, .childReported, .sessionForked, .artifactPublished, .summaryChanged, .threadLinked,
              .unknown:
             break
@@ -410,7 +413,7 @@ struct SessionModel {
         case .prLinked(let pr): notice("Pull request #\(pr.number) linked: \(pr.title)")
         case .prUnlinked(let number): notice("Pull request #\(number) unlinked")
         case .sessionCreated, .sessionStatusChanged, .prUpdated,
-             .titleChanged, .summaryChanged, .threadLinked, .unknown:
+             .titleChanged, .summaryChanged, .sessionPromoted, .threadLinked, .unknown:
             break
         }
     }
@@ -503,7 +506,7 @@ struct SessionModel {
             moments.append(Moment(id: event.seq, at: at, turn: turn, kind: kind))
         }
         switch event.body {
-        case .sessionCreated(_, _, let branch, _, _, _, _, _, _, _, _, _, _): add(.created(branch: branch))
+        case .sessionCreated(_, _, let branch, _, _, _, _, _, _, _, _, _, _, _): add(.created(branch: branch))
         case .branchCheckedOut(let branch): add(.setting("Checked out \(branch)"))
         case .permissionModeChanged(let mode): add(.setting("Permissions set to \(mode.label.lowercased())"))
         case .turnCompleted(let turnId, _), .turnInterrupted(let turnId), .turnFailed(let turnId, _):
@@ -550,7 +553,7 @@ struct SessionModel {
         case .prUnlinked(let number): add(.prUnlinked(number))
         case .titleChanged(let title, _): add(.titled(title))
         case .sessionStatusChanged, .turnStarted, .itemAdded, .approvalEscalated, .questionEscalated, .artifactPublished,
-             .summaryChanged, .threadLinked, .unknown:
+             .summaryChanged, .sessionPromoted, .threadLinked, .unknown:
             break
         }
     }
@@ -616,7 +619,7 @@ struct SessionModel {
     /// An event as one line of the session's history.
     static func describe(_ body: EventBody) -> String {
         switch body {
-        case .sessionCreated(_, _, let branch, let provider, let accountId, let model, _, _, _, _, _, _, _):
+        case .sessionCreated(_, _, let branch, let provider, let accountId, let model, _, _, _, _, _, _, _, _):
             return "Created \(branch.map { "on \($0)" } ?? "in the folder") · \(provider) \(model) · \(accountId)"
         case .branchCheckedOut(let branch): return "Checked out \(branch)"
         case .sessionStatusChanged(let status, _): return "Status: \(status)"
@@ -655,6 +658,7 @@ struct SessionModel {
         case .prUnlinked(let number): return "PR #\(number) unlinked"
         case .titleChanged(let title, _): return "Title: \(title)"
         case .summaryChanged(let summary): return "Summary: \(firstLine(summary))"
+        case .sessionPromoted: return "Promoted to its own session"
         case .sessionForked(let fromSession, let fromHost): return "Machine: from \(fromHost) (\(fromSession))"
         case .artifactPublished(let title, _, _, _, _): return "Published: \(title)"
         case .threadLinked(let thread): return "Thread linked: \(thread.botId) in \(thread.channelId)"

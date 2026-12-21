@@ -58,6 +58,30 @@ pub struct PersonalAgent {
     /// writes one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prompt: String,
+    /// Where the agent runs now: the machine and its session, which the apps pin at the top
+    /// of the session list. Absent while none runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<LedgerSession>,
+    /// Why none runs now, for the person, such as "no online machine runs hub work"; absent
+    /// while one runs or is starting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
+}
+
+/// The hub asks a host to start a person's personal agent, with
+/// [`crate::HubMessage::StartPersonalAgent`]: a chat session created as the person, marked as
+/// their agent (`personal_agent` in its `session_created`), sent `prompt`. The host answers
+/// with [`crate::HostMessage::PlacedSessionStarted`] under the same `placement_id`; for one it
+/// already started, with the same session rather than a second one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PersonalAgentStart {
+    /// The request, as the hub's placements number them.
+    pub placement_id: crate::PlacementId,
+    /// Whose agent it is: the host creates it as this person, who must be an owner or a
+    /// member of it.
+    pub person_id: PersonId,
+    /// Its first prompt: what it carries on from, its ledger, memory and recent conversation.
+    pub prompt: String,
 }
 
 /// Where a piece of work in the ledger stands.

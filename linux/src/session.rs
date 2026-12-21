@@ -561,6 +561,10 @@ impl Session {
                     "switched to this machine (from {from_host})"
                 )))
             }
+            EventBody::SessionPromoted { .. } => {
+                self.acts_for.clone_from(&event.by);
+                Some(Entry::Switch("promoted to its own session".into()))
+            }
             EventBody::ArtifactPublished {
                 title,
                 attachment,
@@ -728,6 +732,7 @@ pub mod tests {
             chat: false,
             origin: None,
             failover_pin: None,
+            personal_agent: None,
         }
     }
 

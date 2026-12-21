@@ -652,6 +652,11 @@ impl Session {
                 None
             }
             EventBody::SummaryChanged { .. } => None,
+            EventBody::SessionPromoted { .. } => {
+                self.parent = None;
+                self.parent_host = None;
+                Some(notice("Promoted to its own session".into(), Tone::Info))
+            }
             EventBody::SessionForked { from_host, .. } => Some(Entry::Forked { from_host }),
             EventBody::ArtifactPublished {
                 title,
