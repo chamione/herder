@@ -1521,8 +1521,12 @@ async fn the_latest_events_overtake_a_long_replay() {
             _ => {}
         }
     }
-    // Some 9.6 MB of replay waited; about 100 kB of it came first.
-    assert!(ahead < 40, "{ahead} events of {CHUNK} bytes came first");
+    // Some 9.6 MB of replay waited; what the kernel's auto-tuned send buffer holds came
+    // first, a few hundred kB that varies by machine. Behind the replay, ~1170 would.
+    assert!(
+        ahead < CHUNKS / 8,
+        "{ahead} events of {CHUNK} bytes came first"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
