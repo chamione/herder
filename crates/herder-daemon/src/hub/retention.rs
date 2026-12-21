@@ -190,6 +190,7 @@ mod tests {
             updated_at: at,
             chat: false,
             origin: None,
+            personal_agent: None,
         };
         store.put_summary(&host, &summary).unwrap();
     }

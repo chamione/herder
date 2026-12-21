@@ -62,6 +62,11 @@ fn agent(named: bool) -> PersonalAgent {
         } else {
             String::new()
         },
+        session: named.then(|| LedgerSession {
+            session_id: SessionId::new("01J9AGENT"),
+            host_id: HostId::new("01J9HOST"),
+        }),
+        waiting: (!named).then(|| "no online machine runs hub work".into()),
     }
 }
 
@@ -225,6 +230,15 @@ fn a_ledger_entry_is_flat_on_the_wire() {
     let unnamed = serde_json::to_value(agent(false)).unwrap();
     assert_eq!(
         unnamed,
-        serde_json::json!({ "name": "Collie", "default_name": "Collie" })
+        serde_json::json!({
+            "name": "Collie",
+            "default_name": "Collie",
+            "waiting": "no online machine runs hub work",
+        })
+    );
+    let running = serde_json::to_value(agent(true)).unwrap();
+    assert_eq!(
+        running["session"],
+        serde_json::json!({ "session_id": "01J9AGENT", "host_id": "01J9HOST" })
     );
 }

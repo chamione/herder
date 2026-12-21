@@ -87,6 +87,7 @@ pub fn hub() -> Vec<HubMessage> {
         head_seq: 42,
         updated_at: "2026-12-21T12:00:00Z".parse().unwrap(),
         origin: None,
+        personal_agent: None,
     };
     let mut messages = vec![
         HubMessage::HubSessions(HubSessions {

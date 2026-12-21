@@ -142,7 +142,7 @@ pub fn host() -> Vec<HostMessage> {
 }
 
 pub fn hub() -> Vec<HubMessage> {
-    [spec(), bare()]
+    let mut messages: Vec<HubMessage> = [spec(), bare()]
         .into_iter()
         .map(|spec| {
             HubMessage::StartPlacedSession(PlacedSessionStart {
@@ -151,7 +151,13 @@ pub fn hub() -> Vec<HubMessage> {
                 spec,
             })
         })
-        .collect()
+        .collect();
+    messages.push(HubMessage::StartPersonalAgent(PersonalAgentStart {
+        placement_id: placement_id(),
+        person_id: person(),
+        prompt: "You are Collie, carrying on: your ledger has one entry.".into(),
+    }));
+    messages
 }
 
 #[test]

@@ -238,6 +238,25 @@ The owner has not reviewed these yet. Change them here before they are built:
   to tell clients apart by person, and comes when an app needs the state live.
 - A revoked person's state stays in the store, reachable by nobody.
 
+### Decided in P39.6a
+
+- A personal agent is a chat session marked as its person's: `session_created` carries
+  `personal_agent` (the person), projected to the store's `sessions.personal_agent` and carried
+  as `personal_agent` on `SessionHead` and the hub's `SessionSummary`. Its children are its
+  hidden helpers; the apps leave them out of the session list.
+- The hub starts one with `start_personal_agent` (`PersonalAgentStart { placement_id,
+  person_id, prompt }`) to the host it picked; the host answers with P39.1's
+  `placed_session_started`.
+- `PersonalAgent` gains `session` (the machine and session it runs in now) and `waiting` (why
+  none runs), so the apps can pin it.
+- `promote_session { session_id }` makes a helper a visible top-level session: the helper
+  journals `session_promoted { from_parent }`, `by` the user who promoted it, its projection
+  drops its parent, and it acts for that user from then on. Only a child, on the same machine,
+  of a personal agent's session is promoted; one with a request waiting for its agent is
+  refused until the agent answers it.
+- No hub store change: the sessions an agent watches are its ledger's, and scheduled runs
+  report to the agent of the person who created the job (P39.6).
+
 ## Contract changes
 
 | Contract | Change |
@@ -247,6 +266,8 @@ The owner has not reviewed these yet. Change them here before they are built:
 | Hub store | Ledger entries, personal memory, agent names and the hub's agent prompt. |
 | `herder-protocol` (P39.5) | `get_personal_agent`, `set_personal_agent_name`, `set_personal_agent_defaults`, `list_ledger`, `put_ledger_entry`, `delete_ledger_entry`, `get_personal_memory`, `set_personal_fact`, `delete_personal_fact`; `personal_agent_command` from a host to its hub for a person, answered with `personal_agent_command_result`. |
 | `herder-tasktools` | `overview` and `send_session` across machines. Ledger, memory and session-search tools for the personal agent. |
+| `herder-protocol` (P39.6a) | `personal_agent` on `session_created`, `SessionHead` and `SessionSummary`; `session_promoted` and `promote_session`; `start_personal_agent`; `session` and `waiting` on `PersonalAgent`. |
+| `herder-store` (P39.6a) | `sessions.personal_agent`; `session_promoted` clears a session's parent. |
 
 ## Layers
 

@@ -365,6 +365,20 @@
       ]
     },
     {
+      "description": "Start a person's personal agent on this host; answered with\n[`HostMessage::PlacedSessionStarted`]. Sent as [`HubMessage::StartPlacedSession`] is,\nto a host whose latest facts name the person among its owners or members.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "start_personal_agent"
+        }
+      },
+      "$ref": "#/$defs/PersonalAgentStart",
+      "required": [
+        "type"
+      ]
+    },
+    {
       "description": "Run a person's artifact edit request in a fresh editing session on this host. Sent\nonly to a host whose [`HostMessage::ArtifactEditors`] names the person, and again on\neach reconnect until the host reports it finished or failed. The host answers with\n[`HostMessage::ArtifactEditStatus`]: for an edit id it already took, its current\nstatus rather than a second session; for a started edit it no longer knows, `failed`.",
       "type": "object",
       "properties": {
@@ -2004,6 +2018,24 @@
         "prompt": {
           "description": "The hub's agent prompt, which every personal agent on it gets; empty until an owner\nwrites one.",
           "type": "string"
+        },
+        "session": {
+          "description": "Where the agent runs now: the machine and its session, which the apps pin at the top\nof the session list. Absent while none runs.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LedgerSession"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "waiting": {
+          "description": "Why none runs now, for the person, such as \"no online machine runs hub work\"; absent\nwhile one runs or is starting.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -2143,6 +2175,29 @@
             "error"
           ]
         }
+      ]
+    },
+    "PersonalAgentStart": {
+      "description": "The hub asks a host to start a person's personal agent, with\n[`crate::HubMessage::StartPersonalAgent`]: a chat session created as the person, marked as\ntheir agent (`personal_agent` in its `session_created`), sent `prompt`. The host answers\nwith [`crate::HostMessage::PlacedSessionStarted`] under the same `placement_id`; for one it\nalready started, with the same session rather than a second one.",
+      "type": "object",
+      "properties": {
+        "person_id": {
+          "description": "Whose agent it is: the host creates it as this person, who must be an owner or a\nmember of it.",
+          "$ref": "#/$defs/PersonId"
+        },
+        "placement_id": {
+          "description": "The request, as the hub's placements number them.",
+          "$ref": "#/$defs/PlacementId"
+        },
+        "prompt": {
+          "description": "Its first prompt: what it carries on from, its ledger, memory and recent conversation.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "placement_id",
+        "person_id",
+        "prompt"
       ]
     },
     "PersonalFact": {
@@ -3554,6 +3609,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/HostId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "personal_agent": {
+          "description": "The person whose personal agent the session is; absent for any other session.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonId"
             },
             {
               "type": "null"

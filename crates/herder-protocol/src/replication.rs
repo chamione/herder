@@ -248,7 +248,8 @@ pub enum HostMessage {
     /// session; answered with [`HubMessage::PersonalAgentCommandResult`]. See
     /// [`crate::PersonalAgentCommand`].
     PersonalAgentCommand(crate::PersonalAgentCommand),
-    /// Whether this host created the session a [`HubMessage::StartPlacedSession`] asked for.
+    /// Whether this host created the session a [`HubMessage::StartPlacedSession`] or
+    /// [`HubMessage::StartPersonalAgent`] asked for.
     PlacedSessionStarted(crate::PlacedSessionResult),
     /// A message type newer than this build; skip it.
     #[serde(other, skip_serializing)]
@@ -353,6 +354,9 @@ pub struct SessionSummary {
     /// The bot that started the session; absent when the apps or an agent did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::SessionOrigin>,
+    /// The person whose personal agent the session is; absent for any other session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal_agent: Option<crate::PersonId>,
 }
 
 /// Events of one session with consecutive seqs, oldest first.
@@ -612,6 +616,10 @@ pub enum HubMessage {
     /// its owners or members. A host that does not answer in a few seconds is passed over
     /// for a minute.
     StartPlacedSession(crate::PlacedSessionStart),
+    /// Start a person's personal agent on this host; answered with
+    /// [`HostMessage::PlacedSessionStarted`]. Sent as [`HubMessage::StartPlacedSession`] is,
+    /// to a host whose latest facts name the person among its owners or members.
+    StartPersonalAgent(crate::PersonalAgentStart),
     /// Run a person's artifact edit request in a fresh editing session on this host. Sent
     /// only to a host whose [`HostMessage::ArtifactEditors`] names the person, and again on
     /// each reconnect until the host reports it finished or failed. The host answers with

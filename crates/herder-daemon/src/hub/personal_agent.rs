@@ -191,6 +191,8 @@ fn agent(store: &HubStore, person: &UserId) -> Result<PersonalAgent> {
         name: name.unwrap_or_else(|| default_name.clone()),
         default_name,
         prompt,
+        session: None,
+        waiting: None,
     })
 }
 
@@ -416,6 +418,8 @@ mod tests {
                 named: true,
                 default_name: "Rex".into(),
                 prompt: "Answer briefly.".into(),
+                session: None,
+                waiting: None,
             }
         );
         let CommandResult::PersonalAgent { agent } =

@@ -316,7 +316,9 @@ pub(super) fn no_hub() -> SecretError {
 
 /// Who sent the latest prompt in `events` that a person sent. A fork's history before its
 /// `session_forked` was prompted on another host, `by` that host's users, none of them this
-/// daemon's: the fork stands for the user who forked it until someone prompts it here.
+/// daemon's: the fork stands for the user who forked it until someone prompts it here. A
+/// promoted helper's prompts before its `session_promoted` came from its agent, for no one: it
+/// stands for the user who promoted it.
 fn prompter(events: &[Event]) -> Option<UserId> {
     for event in events.iter().rev() {
         match &event.body {
@@ -326,7 +328,9 @@ fn prompter(events: &[Event]) -> Option<UserId> {
             {
                 return event.by.clone();
             }
-            EventBody::SessionForked { .. } => return event.by.clone(),
+            EventBody::SessionForked { .. } | EventBody::SessionPromoted { .. } => {
+                return event.by.clone();
+            }
             _ => {}
         }
     }
@@ -472,11 +476,15 @@ impl SessionManager {
             let Some(created) = events.first() else {
                 return Err(tool_internal(format!("session {session} does not exist")));
             };
+            let promoted = events
+                .iter()
+                .any(|event| matches!(event.body, EventBody::SessionPromoted { .. }));
             if let EventBody::SessionCreated {
                 parent: Some(parent),
                 parent_host: None,
                 ..
             } = &created.body
+                && !promoted
             {
                 session = parent.clone();
                 continue;

@@ -911,6 +911,24 @@
           ]
         },
         {
+          "description": "Promote a personal agent's hidden helper, one of its children, to a visible top-level\nsession of the agent's person, which the agent watches from then on. Refused for a\nsession that is not a personal agent's child. Answered with `applied`; the session\njournals `session_promoted`.",
+          "type": "object",
+          "properties": {
+            "session_id": {
+              "description": "The helper.",
+              "$ref": "#/$defs/SessionId"
+            },
+            "type": {
+              "type": "string",
+              "const": "promote_session"
+            }
+          },
+          "required": [
+            "type",
+            "session_id"
+          ]
+        },
+        {
           "description": "Set the session's title; archived and moved sessions refuse it.",
           "type": "object",
           "properties": {
@@ -4454,6 +4472,17 @@
               "description": "Starting permission mode.",
               "$ref": "#/$defs/PermissionMode"
             },
+            "personal_agent": {
+              "description": "The person whose personal agent the session is, a chat the hub started for them;\nabsent for any other session.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PersonId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "provider": {
               "description": "Provider of the starting account.",
               "$ref": "#/$defs/Provider"
@@ -5122,6 +5151,24 @@
           "required": [
             "type",
             "summary"
+          ]
+        },
+        {
+          "description": "The session, a personal agent's hidden helper, was promoted to a visible top-level\nsession of the agent's person, `by` the user who promoted it: it is no longer a child,\nand acts for them from here on.",
+          "type": "object",
+          "properties": {
+            "from_parent": {
+              "description": "The personal agent's session it was a child of.",
+              "$ref": "#/$defs/SessionId"
+            },
+            "type": {
+              "type": "string",
+              "const": "session_promoted"
+            }
+          },
+          "required": [
+            "type",
+            "from_parent"
           ]
         },
         {

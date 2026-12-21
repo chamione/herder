@@ -156,6 +156,9 @@ pub(super) enum Request {
     },
     /// Another host took the session over: stop it and make it read-only here.
     MovedAway,
+    /// Makes this child, a personal agent's helper, a top-level session of `by`, the user who
+    /// promoted it; refused while a request of it waits for its primary.
+    Promote,
     /// The agent's `store_secret` or `request_secret`: asks the user to approve `ask`; `done`
     /// learns the set an owner stored the value in, or `None` when the user denied it.
     /// Refused unless a turn runs.
@@ -907,6 +910,7 @@ impl Actor {
             }
             Request::SetUp { command, timeout } => self.set_up(command, timeout).await,
             Request::MovedAway => self.moved_away().await,
+            Request::Promote => self.promote(by).await?,
             Request::Secret { ask, done } => self.ask_secret(ask, done).await?,
             Request::GetSecretToStore { approval_id } => {
                 // A `request_secret` holds no value: the owner's app supplies it.
@@ -1740,6 +1744,40 @@ impl Actor {
     /// Brings an archived session back: its worktree as archive left it, or, once removed,
     /// added back at the path it had on the session's own branch; and makes the session
     /// writable again.
+    /// Makes this child a top-level session: it journals `session_promoted`, `by` whoever
+    /// promoted it, so it acts for them from then on, and its primary no longer waits on it.
+    async fn promote(&mut self, by: Option<UserId>) -> Result<(), ErrorInfo> {
+        let Some(parent) = self.session.parent.clone() else {
+            return Err(error(
+                ErrorCode::BadRequest,
+                "the session is no child, so there is nothing to promote it from",
+            ));
+        };
+        let routed = |open: &Open| open.route == Route::Primary;
+        if self.approvals.iter().any(|(_, open)| routed(open))
+            || self.questions.values().any(|(_, open)| routed(open))
+        {
+            return Err(error(
+                ErrorCode::Conflict,
+                "the helper waits for its agent to answer it; answer it first, then promote it",
+            ));
+        }
+        self.record(
+            by,
+            EventBody::SessionPromoted {
+                from_parent: parent.clone(),
+            },
+        )
+        .await
+        .map_err(super::internal)?;
+        self.inner
+            .tasks
+            .set_working(&parent, &self.session.session_id, false);
+        self.session.parent = None;
+        self.session.parent_host = None;
+        Ok(())
+    }
+
     async fn unarchive(&mut self, by: Option<UserId>) -> Result<(), ErrorInfo> {
         match self.session.status {
             SessionStatus::Archived => {}

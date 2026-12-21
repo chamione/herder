@@ -361,6 +361,9 @@ fn client_fixtures() -> Vec<ClientMessage> {
         command(CommandBody::UnarchiveSession {
             session_id: session_id(),
         }),
+        command(CommandBody::PromoteSession {
+            session_id: SessionId::new("01J9HELPER"),
+        }),
         command(CommandBody::ListDirectory {
             path: "~/Projects".into(),
         }),
@@ -1154,6 +1157,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
                             name: "general".into(),
                         },
                     }),
+                    personal_agent: None,
                 },
                 SessionHead {
                     session_id: SessionId::new("01J9CHILD"),
@@ -1172,6 +1176,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
                     threads: Vec::new(),
                     chat: false,
                     origin: None,
+                    personal_agent: None,
                 },
                 SessionHead {
                     session_id: SessionId::new("01J9CHAT"),
@@ -1195,6 +1200,26 @@ fn server_fixtures() -> Vec<ServerMessage> {
                         by: "Ada".into(),
                         place: BotPlace::Direct,
                     }),
+                    personal_agent: None,
+                },
+                SessionHead {
+                    session_id: SessionId::new("01J9AGENT"),
+                    host_id: None,
+                    head_seq: 3,
+                    status: SessionStatus::Idle,
+                    parent: None,
+                    parent_host: None,
+                    task: None,
+                    title: Some("Collie".into()),
+                    summary: None,
+                    project_id: None,
+                    account_id: account_id(),
+                    children_need_you: 0,
+                    queue: Vec::new(),
+                    threads: Vec::new(),
+                    chat: true,
+                    origin: None,
+                    personal_agent: Some(PersonId::new("01J9OWNER")),
                 },
             ],
         },
@@ -1952,6 +1977,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
                         name: "general".into(),
                     },
                 }),
+                personal_agent: None,
             },
         ),
         event(2, owner, EventBody::TurnStarted { turn_id: turn_id() }),
@@ -2182,6 +2208,13 @@ fn server_fixtures() -> Vec<ServerMessage> {
             None,
             EventBody::SummaryChanged {
                 summary: "Fixes the flaky auth tests; the fix is in review.".into(),
+            },
+        ),
+        event(
+            21,
+            owner,
+            EventBody::SessionPromoted {
+                from_parent: SessionId::new("01J9AGENT"),
             },
         ),
         event(
@@ -2816,6 +2849,7 @@ fn task_fixtures() -> Vec<ServerMessage> {
                 failover_pin: None,
                 chat: false,
                 origin: None,
+                personal_agent: None,
             },
         ),
         in_primary(
@@ -2853,6 +2887,7 @@ fn task_fixtures() -> Vec<ServerMessage> {
                 failover_pin: None,
                 chat: false,
                 origin: None,
+                personal_agent: None,
             },
         }),
         ServerMessage::Event(Event {
@@ -2879,6 +2914,7 @@ fn task_fixtures() -> Vec<ServerMessage> {
                     by: "Ada".into(),
                     place: BotPlace::Direct,
                 }),
+                personal_agent: None,
             },
         }),
         in_primary(
@@ -3270,6 +3306,7 @@ fn remote_parent_and_child_host_are_on_the_wire_only_when_set() {
         failover_pin: None,
         chat: false,
         origin: None,
+        personal_agent: None,
     };
     let spawned = |host_id: Option<HostId>| EventBody::ChildSpawned {
         child_session_id: SessionId::new("c"),
@@ -4303,6 +4340,7 @@ fn summary(status: SessionStatus, prs: Vec<PullRequest>) -> SessionSummary {
         updated_at: at(),
         chat: false,
         origin: None,
+        personal_agent: None,
     }
 }
 

@@ -385,6 +385,16 @@ impl Replicator {
                                         send(&mut ws, HostMessage::PlacedSessionStarted(refused)).await?;
                                     }
                                 },
+                                // Personal agents start with P39.6.
+                                HubMessage::StartPersonalAgent(start) => {
+                                    let refused = PlacedSessionResult {
+                                        placement_id: start.placement_id,
+                                        outcome: PlacedSessionOutcome::Refused {
+                                            message: "this machine does not run personal agents yet".into(),
+                                        },
+                                    };
+                                    send(&mut ws, HostMessage::PlacedSessionStarted(refused)).await?;
+                                }
                                 message @ (HubMessage::SpawnChild(_)
                                 | HubMessage::ChildSpawnResult(_)
                                 | HubMessage::ChildCommand(_)
@@ -1075,6 +1085,7 @@ impl Link {
             | HubMessage::RunLease { .. }
             | HubMessage::RunWithdrawn { .. }
             | HubMessage::StartPlacedSession(_)
+            | HubMessage::StartPersonalAgent(_)
             | HubMessage::Unknown => {}
             // Children on other machines are taken before.
             HubMessage::SpawnChild(_)
@@ -1187,6 +1198,7 @@ mod tests {
             updated_at: herder_protocol::Timestamp::now(),
             chat: false,
             origin: None,
+            personal_agent: None,
         };
         for i in 0..10_000 {
             summary.session_id = SessionId::new(i.to_string());

@@ -990,6 +990,13 @@
                           "null"
                         ]
                       },
+                      "personal_agent": {
+                        "description": "The person whose personal agent the session is; absent for any other session.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
                       "project_id": {
                         "description": "Project of the session's repository, as resolved under the host's current config; for\na chat, the local project id of its folder, which no project has.",
                         "type": "string"
@@ -1481,6 +1488,13 @@
                     "null"
                   ]
                 },
+                "personal_agent": {
+                  "description": "The person whose personal agent the session is; absent for any other session. Its\nchildren are the agent's hidden helpers.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "project_id": {
                   "description": "Project of the session's repository, as resolved under the daemon's current config;\nabsent until the daemon's project discovery has seen the repository, and for a chat.",
                   "type": [
@@ -1744,6 +1758,7 @@
                   "create_session",
                   "archive_session",
                   "unarchive_session",
+                  "promote_session",
                   "rename_session",
                   "retitle_session",
                   "fork_session",

@@ -177,6 +177,7 @@ fn seed(data_dir: &Path, session: &str) {
                 failover_pin: None,
                 chat: false,
                 origin: None,
+                personal_agent: None,
             },
         })
         .unwrap();

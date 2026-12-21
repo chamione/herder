@@ -589,6 +589,7 @@ impl HubStore {
                     queue: Vec::new(),
                     threads: Vec::new(),
                     origin: summary.origin.clone(),
+                    personal_agent: summary.personal_agent.clone(),
                 })
             })
             .collect())
@@ -1320,6 +1321,7 @@ mod tests {
             updated_at: "2027-01-15T08:00:00Z".parse().unwrap(),
             chat: false,
             origin: None,
+            personal_agent: None,
         }
     }
 

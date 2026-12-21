@@ -346,6 +346,7 @@ pub enum EventBody {
         failover_pin: Option<bool>,
         chat: bool,
         origin: Option<SessionOrigin>,
+        personal_agent: Option<PersonId>,
     },
     BranchCheckedOut {
         branch: String,
@@ -449,6 +450,9 @@ pub enum EventBody {
     },
     SummaryChanged {
         summary: String,
+    },
+    SessionPromoted {
+        from_parent: SessionId,
     },
     SessionForked {
         from_session: SessionId,
@@ -689,6 +693,9 @@ pub enum CommandBody {
         session_id: SessionId,
     },
     UnarchiveSession {
+        session_id: SessionId,
+    },
+    PromoteSession {
         session_id: SessionId,
     },
     RenameSession {
@@ -1447,6 +1454,11 @@ pub struct PersonalAgent {
     pub named: bool,
     pub default_name: String,
     pub prompt: String,
+    // Defaulted, so Swift and Kotlin code that builds one, as tests do, need not name them.
+    #[uniffi(default = None)]
+    pub session: Option<LedgerSession>,
+    #[uniffi(default = None)]
+    pub waiting: Option<String>,
 }
 
 #[uniffi::remote(Enum)]
@@ -2145,6 +2157,10 @@ pub struct SessionHead {
     // name it.
     #[uniffi(default = None)]
     pub origin: Option<SessionOrigin>,
+    // Defaulted, so Swift and Kotlin code that builds a session head, as tests do, need not
+    // name it.
+    #[uniffi(default = None)]
+    pub personal_agent: Option<PersonId>,
 }
 
 #[uniffi::remote(Record)]

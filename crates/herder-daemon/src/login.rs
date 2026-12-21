@@ -1703,6 +1703,7 @@ mod tests {
                     failover_pin: None,
                     chat: false,
                     origin: None,
+                    personal_agent: None,
                 },
             })
             .unwrap();
@@ -1841,6 +1842,7 @@ mod tests {
             failover_pin: None,
             chat: false,
             origin: None,
+            personal_agent: None,
         };
         let archived = || EventBody::SessionStatusChanged {
             status: SessionStatus::Archived,

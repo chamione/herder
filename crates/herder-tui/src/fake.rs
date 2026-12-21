@@ -29,6 +29,7 @@ pub fn head(id: &str, project: Option<&str>) -> SessionHead {
         threads: Vec::new(),
         chat: false,
         origin: None,
+        personal_agent: None,
     }
 }
 
@@ -94,6 +95,7 @@ pub fn created_in(repo: &str, branch: &str, parent: Option<&str>, task: Option<&
         failover_pin: None,
         chat: false,
         origin: None,
+        personal_agent: None,
     }
 }
 

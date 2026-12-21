@@ -747,6 +747,7 @@ impl View {
                 self.task = task;
             }
             EventBody::BranchCheckedOut { branch } => self.branch = Some(branch),
+            EventBody::SessionPromoted { .. } => self.parent = None,
             EventBody::SessionStatusChanged { status, retry_at } => {
                 self.status = status;
                 self.retry_at = retry_at;

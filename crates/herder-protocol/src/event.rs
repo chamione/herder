@@ -97,6 +97,10 @@ pub enum EventBody {
         /// The bot that started the session; absent when the apps or an agent did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<crate::SessionOrigin>,
+        /// The person whose personal agent the session is, a chat the hub started for them;
+        /// absent for any other session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        personal_agent: Option<crate::PersonId>,
     },
     /// The session's worktree had a branch checked out that the session had not had before.
     /// The session owns it from then on, including after its worktree is removed. The branch
@@ -305,6 +309,13 @@ pub enum EventBody {
     SummaryChanged {
         /// New summary, as [`crate::clean_summary`] returns it.
         summary: String,
+    },
+    /// The session, a personal agent's hidden helper, was promoted to a visible top-level
+    /// session of the agent's person, `by` the user who promoted it: it is no longer a child,
+    /// and acts for them from here on.
+    SessionPromoted {
+        /// The personal agent's session it was a child of.
+        from_parent: SessionId,
     },
     /// The session was forked here, `by` the user who forked it: the history before this event
     /// is that of the session it was forked from.

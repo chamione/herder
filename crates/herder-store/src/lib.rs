@@ -33,9 +33,9 @@ use std::path::Path;
 
 use herder_protocol::{
     AccountId, Attachment, BotFact, BotId, CommandId, CommandResult, Event, EventBody, FactId,
-    FailoverTotal, HostId, JournalRecord, PermissionMode, PromptId, Provider, PullRequest,
-    RawEventBody, Seq, SessionId, SessionOrigin, SessionStatus, ThreadLink, Timestamp, TitleSource,
-    TurnId, TurnUsage, UsageTotal, UserId,
+    FailoverTotal, HostId, JournalRecord, PermissionMode, PersonId, PromptId, Provider,
+    PullRequest, RawEventBody, Seq, SessionId, SessionOrigin, SessionStatus, ThreadLink, Timestamp,
+    TitleSource, TurnId, TurnUsage, UsageTotal, UserId,
 };
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -126,6 +126,8 @@ pub struct Session {
     pub chat: bool,
     /// The bot that started the session; `None` when the apps or an agent did.
     pub origin: Option<SessionOrigin>,
+    /// The person whose personal agent the session is; `None` for any other session.
+    pub personal_agent: Option<PersonId>,
     /// Current status; `Idle` until the first status change.
     pub status: SessionStatus,
     /// Seq of the latest event, equal to [`Store::latest_seq`].
@@ -800,7 +802,7 @@ fn queued_prompt(row: &Row<'_>) -> rusqlite::Result<QueuedPrompt> {
 
 const SESSION_SELECT: &str = "SELECT session_id, repo, worktree, branch, provider, account_id,
     model, permission_mode, parent, task, status, last_seq, updated_at, title, title_source,
-    parent_host, chat, origin, summary FROM sessions";
+    parent_host, chat, origin, summary, personal_agent FROM sessions";
 
 fn latest_seq(conn: &Connection, session: &SessionId) -> Result<Seq> {
     let max: Option<Seq> = conn
@@ -847,6 +849,7 @@ fn read_session(row: &Row<'_>) -> rusqlite::Result<Session> {
                 rusqlite::Error::FromSqlConversionFailure(17, Type::Text, Box::new(err))
             })?,
         summary: row.get(18)?,
+        personal_agent: row.get::<_, Option<String>>(19)?.map(PersonId::new),
     })
 }
 

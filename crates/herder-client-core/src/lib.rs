@@ -2670,6 +2670,7 @@ mod tests {
                 threads: Vec::new(),
                 chat: false,
                 origin: None,
+                personal_agent: None,
             }],
             logs: vec![vec![Event {
                 session_id,

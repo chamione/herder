@@ -498,6 +498,10 @@ pub struct SessionHead {
     /// The bot that started the session; absent when the apps or an agent did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::SessionOrigin>,
+    /// The person whose personal agent the session is; absent for any other session. Its
+    /// children are the agent's hidden helpers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal_agent: Option<crate::PersonId>,
 }
 
 /// A prompt waiting in a session's queue.

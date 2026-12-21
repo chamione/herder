@@ -872,6 +872,38 @@ impl SessionManager {
         self.handle_from(by, command, None).await
     }
 
+    /// Refuses to promote `session_id` unless it is a helper: a child, on this host, of a
+    /// personal agent's session.
+    async fn promotable(&self, session_id: &SessionId) -> Result<(), ErrorInfo> {
+        let not_helper = || {
+            error(
+                ErrorCode::BadRequest,
+                "only a personal agent's helper, one of its children, is promoted",
+            )
+        };
+        let session = self
+            .inner
+            .journal
+            .session(session_id.clone())
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| error(ErrorCode::NotFound, format!("no session {session_id}")))?;
+        let (Some(parent), None) = (session.parent, session.parent_host) else {
+            return Err(not_helper());
+        };
+        let parent = self
+            .inner
+            .journal
+            .session(parent)
+            .await
+            .map_err(internal)?
+            .ok_or_else(not_helper)?;
+        if parent.personal_agent.is_none() {
+            return Err(not_helper());
+        }
+        Ok(())
+    }
+
     /// Applies a command as [`Self::handle`] does; a session it creates records that `origin`,
     /// the bot that started it, did.
     pub async fn handle_from(
@@ -950,6 +982,10 @@ impl SessionManager {
                 preview,
             } => return self.attachment(&session_id, &attachment_id, preview).await,
             CommandBody::UnarchiveSession { session_id } => (session_id, Request::Unarchive),
+            CommandBody::PromoteSession { session_id } => {
+                self.promotable(&session_id).await?;
+                (session_id, Request::Promote)
+            }
             CommandBody::ListDirectory { path } => {
                 return tokio::task::spawn_blocking(move || crate::browse::list(&path))
                     .await
@@ -2862,6 +2898,7 @@ impl SessionManager {
             failover_pin: request.failover_pin,
             chat: request.chat,
             origin: request.origin,
+            personal_agent: None,
         };
         inner
             .journal

@@ -23,14 +23,16 @@ pub(crate) fn apply(tx: &Transaction<'_>, event: &Event) -> Result<()> {
             task,
             chat,
             origin,
+            personal_agent,
             ..
         } => {
             let origin = origin.as_ref().map(serde_json::to_string).transpose()?;
             tx.prepare_cached(
                 "INSERT INTO sessions (session_id, repo, worktree, branch, provider, account_id,
                      model, permission_mode, parent, parent_host, task, status, last_seq, updated_at,
-                     chat, origin)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                     chat, origin, personal_agent)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                     ?17)",
             )?
             .execute(params![
                 id,
@@ -49,12 +51,19 @@ pub(crate) fn apply(tx: &Transaction<'_>, event: &Event) -> Result<()> {
                 SqlTime(event.at),
                 chat,
                 origin,
+                personal_agent.as_ref().map(herder_protocol::PersonId::as_str),
             ])?;
             if let Some(branch) = branch {
                 add_branch(tx, id, branch, event.seq)?;
             }
         }
         EventBody::BranchCheckedOut { branch } => add_branch(tx, id, branch, event.seq)?,
+        EventBody::SessionPromoted { .. } => {
+            tx.prepare_cached(
+                "UPDATE sessions SET parent = NULL, parent_host = NULL WHERE session_id = ?1",
+            )?
+            .execute(params![id])?;
+        }
         EventBody::SessionStatusChanged { status, .. } => {
             tx.prepare_cached("UPDATE sessions SET status = ?2 WHERE session_id = ?1")?
                 .execute(params![id, tag(status)?])?;
