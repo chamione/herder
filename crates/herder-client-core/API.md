@@ -1,6 +1,6 @@
 # herder-client-core public API
 
-`CLIENT_API_VERSION = 35`
+`CLIENT_API_VERSION = 36`
 
 This is the reviewed reference for the API the TUI, the `herder` CLI and the native apps
 (SwiftUI, GTK4, Compose) build on. The rustdoc of each item is the detailed contract; this file
@@ -75,6 +75,10 @@ says what exists, why, and how it maps to foreign languages.
   P26.22 added, compatibly, the `GetHubUsage` command with its `HubUsage` result
   (`HubUsageTotal`, `HubFailoverTotal`): what each of a hub's provider logins was used for on
   every host, which a hub adds up from the journals they replicate (see Turn usage).
+  P39.2 added `Machine::placements`, version 36 (a new field breaks struct literals): a
+  hub's sessions asked for on the best machine (`place_session`), as its `placements` message
+  last listed them, which an app follows to show why a request waits and to open the session
+  once placed.
 
 ## Shape, and how it maps to UniFFI
 
@@ -134,7 +138,7 @@ the daemon does not remember it, so a resend after a reconnect asks again.
 | PRs       | `PrLinked` / `PrUpdated` / `PrUnlinked` events                       | `send`: `LinkPr`, `UnlinkPr`                                                              |
 | Accounts  | `Machine::accounts`, `failover` (the pin; every account takes part in rotation), `Machine::providers` (each runnable CLI on the machine); `AccountSwitched` / `ProviderSwitched` events | `Client::add_account` with `NewAccount` (a login terminal), `install_provider` (an install terminal; owners only), `log_in_account` (a login terminal for an account whose login expired), `close_terminal` (cancels a login: no account, the config dir the machine created removed); `send`: `SwitchAccount`, `SwitchProvider`. `provider_catalog`, `catalog_entry`, `next_account_id` and `provider_hints` are the shared add-account and model lists |
 | Skills    | `Machine::skills` (the library as that daemon has it: `repo`, `head`, `last_pull`, `pull_error`, each skill's `name`, `description`, whether `enabled` there and the `providers` it reaches, and per provider when a running session sees a change: `live`, `next_turn` or `next_session`), `Machine::session_skills` (per live session, the library, project and account skills its agent may use, each with its `source`); `SkillsStatus::accounts` lists each account's own skills, for a session not started yet | owners: `send`: `SetSkillsRepo`, `PutSkill`, `DeleteSkill`, `ImportSkill`, `PullSkills`, `SetSkillEnabled` (per machine); members are refused with `forbidden`. A write commits and pushes through the one daemon it is sent to. The client keeps every machine where the user is owner on one library: an accepted `SetSkillsRepo` is sent on to the others, and to any that connects later naming another repository or none (as one paired since); a repository set from another device on a connected machine becomes the library; after an accepted write every other machine gets `PullSkills`, at once or once it reconnects. Each machine's `skills` (`head`, `last_pull`, `pull_error`) shows where it stands |
-| Fleet     | `Machine::hosts` (a hub), `Machine::hub` (what it holds of each host, live), `SessionHead::host_id`, `Machine::projects`, `resources`, `session_usage` | read-only: a hub rejects commands with `read_only`. To fork any session (its host up or gone) onto a host, call `Client::fork_session` with the machine that lists it and the destination (owners of the destination only) → `CommandResult::SessionForked`; the new session joins the destination's list, the original is left as it is. It forks a session of the destination from its own journal, else relays the history from a connected machine that lists it (its own machine, else a hub the client is signed in to); hosts never read each other's sessions |
+| Fleet     | `Machine::hosts` (a hub), `Machine::hub` (what it holds of each host, live), `Machine::placements` (a hub's best-machine requests, live; `PlaceSession`, `CancelPlacement`), `SessionHead::host_id`, `Machine::projects`, `resources`, `session_usage` | read-only: a hub rejects commands with `read_only`. To fork any session (its host up or gone) onto a host, call `Client::fork_session` with the machine that lists it and the destination (owners of the destination only) → `CommandResult::SessionForked`; the new session joins the destination's list, the original is left as it is. It forks a session of the destination from its own journal, else relays the history from a connected machine that lists it (its own machine, else a hub the client is signed in to); hosts never read each other's sessions |
 
 ## Reference
 
