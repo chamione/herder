@@ -1189,6 +1189,28 @@ pub enum CommandBody {
         /// The machines that run its work.
         hosts: Vec<crate::HostId>,
     },
+    /// On a hub, create a session on the best machine: the hub picks the host, by the
+    /// placement rules of scheduled runs, and that host creates the session as the person
+    /// asking and sends it `spec`'s prompt. Answered at once with `placement`: `starting` on
+    /// the host picked, or `waiting` with why no machine takes it; the hub's `placements`
+    /// then follows it to `placed`, with the session. A resend places a second session. Refused with `unsupported` on a daemon that is not a hub, or while the hub's
+    /// Scheduled jobs integration is off.
+    PlaceSession {
+        /// What to create.
+        spec: crate::PlacementSpec,
+    },
+    /// On a hub, list the sessions asked for with `place_session` that wait or were placed in
+    /// the last ten minutes, as `placements` sends them. Answered with `placements`. Refused
+    /// with `unsupported` on a daemon that is not a hub.
+    ListPlacements,
+    /// On a hub, stop waiting for a machine for a `place_session` request: the person's own,
+    /// or anyone's for an owner. One a host is already creating, or created, goes on. Answered
+    /// with `applied`. Refused with `not_found` for no such waiting request, and with
+    /// `unsupported` on a daemon that is not a hub.
+    CancelPlacement {
+        /// The request.
+        placement_id: crate::PlacementId,
+    },
     /// On a hub, list the provider logins its CLIProxyAPI holds, without their tokens;
     /// owners only. Answered with `provider_logins`. It changes nothing, so a resend is
     /// answered afresh. Refused with `unsupported` on a daemon that is not a hub, or a hub

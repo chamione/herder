@@ -72,6 +72,7 @@ mod link;
 pub mod local_preview;
 mod personal_agent;
 pub mod pin;
+pub(crate) mod placements;
 pub(crate) mod preview;
 mod push;
 mod relay;
@@ -170,6 +171,8 @@ struct Shared {
     children: children::Children,
     /// Messages to sessions on other machines the hub forwarded and has no result of yet.
     session_messages: hub_sessions::SessionMessages,
+    /// Sessions people asked for on the best machine.
+    placements: Arc<placements::Placements>,
 }
 
 impl Shared {
@@ -207,6 +210,11 @@ impl Server {
             Arc::clone(&auth),
             Arc::clone(&fanout),
         ));
+        let placements = Arc::new(placements::Placements::new(
+            Arc::clone(&schedules),
+            Arc::clone(&auth),
+            Arc::clone(&fanout),
+        ));
         let fleet = Fleet::new(
             Arc::clone(&store),
             Arc::clone(&fanout),
@@ -214,6 +222,7 @@ impl Server {
             secrets_key.clone(),
             Arc::clone(&relays),
             Arc::clone(&schedules),
+            Arc::clone(&placements),
         );
         let host_id = host.id.clone();
         let children = children::Children::new(Arc::clone(&store), Arc::clone(&schedules));
@@ -267,6 +276,7 @@ impl Server {
                 schedules,
                 children,
                 session_messages: hub_sessions::SessionMessages::default(),
+                placements,
             }),
         }
     }
@@ -419,6 +429,7 @@ impl Server {
             async move { fleet.publish_status(shutdown).await }
         });
         tokio::spawn(Arc::clone(&self.shared.schedules).run(shutdown.child_token()));
+        tokio::spawn(Arc::clone(&self.shared.placements).run(shutdown.child_token()));
         let flusher = tokio::spawn({
             let fanout = Arc::clone(&self.shared.fanout);
             let shutdown = shutdown.clone();

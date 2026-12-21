@@ -26,9 +26,9 @@ use herder_protocol::{
     Account, ArtifactEditId, ArtifactEditStatus, Attachment, AttachmentData, Batch, DeviceId,
     Event, FetchedSecret, HostFacts, HostHello, HostMessage, HostSecretFetch, HubHello, HubMessage,
     Item, ItemId, JournalRecord, MAX_BATCH_EVENTS, PersonId, PersonalAgentCommand,
-    PersonalAgentOutcome, REPLICATION_VERSION, RejectReason, RelayGrant, ScheduleCommand,
-    ScheduleCommandOutcome, SecretError, SecretFetch, SecretInfo, Seq, SessionHead, SessionId,
-    SessionStatus, SessionSummary,
+    PersonalAgentOutcome, PlacedSessionOutcome, PlacedSessionResult, REPLICATION_VERSION,
+    RejectReason, RelayGrant, ScheduleCommand, ScheduleCommandOutcome, SecretError, SecretFetch,
+    SecretInfo, Seq, SessionHead, SessionId, SessionStatus, SessionSummary,
 };
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
@@ -373,6 +373,18 @@ impl Replicator {
                                         working.work.withdrawn(&self.sessions, &run_id);
                                     }
                                 }
+                                HubMessage::StartPlacedSession(start) => match &working {
+                                    Some(working) => working.work.start_placed(&self.sessions, start),
+                                    None => {
+                                        let refused = PlacedSessionResult {
+                                            placement_id: start.placement_id,
+                                            outcome: PlacedSessionOutcome::Refused {
+                                                message: "this machine takes no hub work".into(),
+                                            },
+                                        };
+                                        send(&mut ws, HostMessage::PlacedSessionStarted(refused)).await?;
+                                    }
+                                },
                                 message @ (HubMessage::SpawnChild(_)
                                 | HubMessage::ChildSpawnResult(_)
                                 | HubMessage::ChildCommand(_)
@@ -1062,6 +1074,7 @@ impl Link {
             | HubMessage::OfferRun(_)
             | HubMessage::RunLease { .. }
             | HubMessage::RunWithdrawn { .. }
+            | HubMessage::StartPlacedSession(_)
             | HubMessage::Unknown => {}
             // Children on other machines are taken before.
             HubMessage::SpawnChild(_)

@@ -496,6 +496,20 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "Whether this host created the session a [`HubMessage::StartPlacedSession`] asked for.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "placed_session_started"
+        }
+      },
+      "$ref": "#/$defs/PlacedSessionResult",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
@@ -1602,6 +1616,13 @@
           "description": "The highest permission mode the host runs hub work in; a run asking for more runs in\nthis one.",
           "$ref": "#/$defs/PermissionMode"
         },
+        "members": {
+          "description": "The host's members, by person id: with its owners, the people the hub places\nsessions for on it (`place_session`).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PersonId"
+          }
+        },
         "os": {
           "description": "The OS, as Rust's `std::env::consts::OS` names it, such as `macos` or `linux`.",
           "type": "string"
@@ -2194,6 +2215,119 @@
         }
       ]
     },
+    "PlacedSessionOutcome": {
+      "description": "Whether a host created a placed session.",
+      "oneOf": [
+        {
+          "description": "The session exists, and its first prompt, if any, was sent.",
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "started"
+            },
+            "session_id": {
+              "description": "The session.",
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "outcome",
+            "session_id"
+          ]
+        },
+        {
+          "description": "The host created none; the hub tries another machine.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "description": "Why, for the person.",
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "refused"
+            }
+          },
+          "required": [
+            "outcome",
+            "message"
+          ]
+        }
+      ]
+    },
+    "PlacedSessionResult": {
+      "description": "A host's answer to [`PlacedSessionStart`].",
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "description": "How it went.",
+          "$ref": "#/$defs/PlacedSessionOutcome"
+        },
+        "placement_id": {
+          "description": "The request.",
+          "$ref": "#/$defs/PlacementId"
+        }
+      },
+      "required": [
+        "placement_id",
+        "outcome"
+      ]
+    },
+    "PlacementId": {
+      "description": "Identifies a request for a session on the best machine, on its hub; a ULID, opaque.",
+      "type": "string"
+    },
+    "PlacementSpec": {
+      "description": "What a person asks for when they create a session on the best machine.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "Model, in the provider's own naming; absent for the provider's default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "needs": {
+          "description": "What the machine must be or have besides; empty when any will do.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Need"
+          }
+        },
+        "permission_mode": {
+          "description": "Starting permission mode; the project's default on the chosen machine when absent.\nEither way no more than that machine's highest permission mode for hub work.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_id": {
+          "description": "The project the session works on, on a new worktree and branch of the chosen\nmachine's clone; the machine must have one.",
+          "$ref": "#/$defs/ProjectId"
+        },
+        "prompt": {
+          "description": "The session's first prompt, sent once it is created; absent for none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "The provider the session runs on; the machine must have an account of it with room.",
+          "$ref": "#/$defs/Provider"
+        }
+      },
+      "required": [
+        "project_id",
+        "provider"
+      ]
+    },
     "PrState": {
       "description": "Lifecycle state of a pull request.",
       "oneOf": [
@@ -2443,7 +2577,7 @@
       ]
     },
     "ScheduleCommandBody": {
-      "description": "The schedule commands a host carries, each the client command of the same name.",
+      "description": "The schedule commands a host carries, each the client command of the same name, and the\nplacement commands, which the Scheduled jobs integration governs too.",
       "oneOf": [
         {
           "description": "`add_schedule`.",
@@ -2574,6 +2708,55 @@
           "required": [
             "type",
             "schedule_id"
+          ]
+        },
+        {
+          "description": "`place_session`: create a session on the best machine, for the person.",
+          "type": "object",
+          "properties": {
+            "spec": {
+              "description": "What to create.",
+              "$ref": "#/$defs/PlacementSpec"
+            },
+            "type": {
+              "type": "string",
+              "const": "place_session"
+            }
+          },
+          "required": [
+            "type",
+            "spec"
+          ]
+        },
+        {
+          "description": "`list_placements`.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "list_placements"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "`cancel_placement`.",
+          "type": "object",
+          "properties": {
+            "placement_id": {
+              "description": "The request.",
+              "$ref": "#/$defs/PlacementId"
+            },
+            "type": {
+              "type": "string",
+              "const": "cancel_placement"
+            }
+          },
+          "required": [
+            "type",
+            "placement_id"
           ]
         }
       ]

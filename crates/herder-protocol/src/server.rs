@@ -116,6 +116,12 @@ pub enum ServerMessage {
         /// Every job, ordered by name, then id.
         schedules: Vec<crate::ScheduleSummary>,
     },
+    /// The sessions asked for with `place_session` that wait or were placed in the last ten
+    /// minutes, everyone's; sent by a hub only, after hello and whenever one changes.
+    Placements {
+        /// The requests, oldest first.
+        placements: Vec<crate::Placement>,
+    },
     /// Every project with a clone on this daemon's host; sent after hello and whenever any of
     /// it changes. Clients merge the lists of all their daemons by `project_id`.
     Projects {
@@ -977,6 +983,17 @@ pub enum CommandResult {
     ScheduleRun {
         /// The run.
         run: crate::ScheduleRun,
+    },
+    /// A session asked for with `place_session`, answering it.
+    Placement {
+        /// The request and where it stands.
+        placement: crate::Placement,
+    },
+    /// The sessions asked for with `place_session` that wait or were placed in the last ten
+    /// minutes, answering `list_placements`.
+    Placements {
+        /// The requests, oldest first.
+        placements: Vec<crate::Placement>,
     },
     /// What a hub offers devices away from home, answering `get_remote_access` and
     /// `set_remote_access`.

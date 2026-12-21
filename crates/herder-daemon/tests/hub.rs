@@ -3620,6 +3620,7 @@ fn facts(owners: &[&UserId]) -> HostMessage {
             .iter()
             .map(|owner| herder_protocol::PersonId::new(owner.as_str()))
             .collect(),
+        members: Vec::new(),
         max_permission: PermissionMode::FullAccess,
     })
 }

@@ -24,20 +24,21 @@ use herder_protocol::{
     LeftoverDecision, LibrarySkill, LinkedHub, LogFormat, LogSettings, McpServerSettings,
     McpTransport, Mergeable, Need, NewPerson, PasskeyAssertion, PasskeyChallenge, PasskeyCreation,
     PasskeyKey, PasskeyRegistration, PermissionMode, PersonCard, PersonId, PersonInfo,
-    PersonPasskey, PersonalAgent, PersonalFact, PrState, Pressure, Project, ProjectDiscovery,
-    ProjectId, PromptFile, PromptId, Provider, ProviderBinary, ProviderLogin, ProviderLoginState,
-    ProviderReload, ProviderStatus, PublishedArtifact, PullRequest, PushEnvironment,
-    PushRegistration, QuestionId, QueuedPrompt, RefusedPasskey, RegistrationResponse, Relay,
-    RelayGrant, RemoteAccess, RemoteAccessSettings, ResourceSettings, ReviewStatus, Role, Route,
-    RouteState, RouteStatus, RunId, RunState, Schedule, ScheduleId, ScheduleRun, ScheduleSpec,
-    ScheduleSummary, ScheduleTime, ScheduledJobs, SecretAccess, SecretInfo, SecretRef,
-    SecretRequest, SecretSet, SecretStoreRequest, SecretValue, SessionHead, SessionId,
-    SessionOrigin, SessionSkill, SessionStatus, SessionUsage, SignIn, SignInPass, SignInRefusal,
-    SkillFile, SkillReload, SkillSource, SkillsStatus, TelemetrySettings, Terminal, TerminalId,
-    TerminalPurpose, ThreadLink, Timestamp, TitleSettings, TitleSource, TurnError, TurnId,
-    TurnUsage, UpdateStage, UpdateWhen, UsagePeriod, UsageTotal, UsageWindow, UserDevice, UserId,
-    UserInfo, WebArtifactSettings, WebArtifactStorage, WebArtifacts, WebArtifactsCheck,
-    WebArtifactsProbe, WireGuardEnrollment, WireGuardOffer, WireGuardPass, WireGuardSettings,
+    PersonPasskey, PersonalAgent, PersonalFact, Placement, PlacementId, PlacementSpec,
+    PlacementState, PrState, Pressure, Project, ProjectDiscovery, ProjectId, PromptFile, PromptId,
+    Provider, ProviderBinary, ProviderLogin, ProviderLoginState, ProviderReload, ProviderStatus,
+    PublishedArtifact, PullRequest, PushEnvironment, PushRegistration, QuestionId, QueuedPrompt,
+    RefusedPasskey, RegistrationResponse, Relay, RelayGrant, RemoteAccess, RemoteAccessSettings,
+    ResourceSettings, ReviewStatus, Role, Route, RouteState, RouteStatus, RunId, RunState,
+    Schedule, ScheduleId, ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, ScheduledJobs,
+    SecretAccess, SecretInfo, SecretRef, SecretRequest, SecretSet, SecretStoreRequest, SecretValue,
+    SessionHead, SessionId, SessionOrigin, SessionSkill, SessionStatus, SessionUsage, SignIn,
+    SignInPass, SignInRefusal, SkillFile, SkillReload, SkillSource, SkillsStatus,
+    TelemetrySettings, Terminal, TerminalId, TerminalPurpose, ThreadLink, Timestamp, TitleSettings,
+    TitleSource, TurnError, TurnId, TurnUsage, UpdateStage, UpdateWhen, UsagePeriod, UsageTotal,
+    UsageWindow, UserDevice, UserId, UserInfo, WaitReason, WebArtifactSettings, WebArtifactStorage,
+    WebArtifacts, WebArtifactsCheck, WebArtifactsProbe, WireGuardEnrollment, WireGuardOffer,
+    WireGuardPass, WireGuardSettings,
 };
 use serde_json::Value as Json;
 
@@ -74,6 +75,7 @@ string_ids!(
     LedgerEntryId,
     ScheduleId,
     RunId,
+    PlacementId,
 );
 
 // A provider is its wire name; unknown names stay verbatim, as on the wire.
@@ -984,6 +986,13 @@ pub enum CommandBody {
         enabled: bool,
         hosts: Vec<HostId>,
     },
+    PlaceSession {
+        spec: PlacementSpec,
+    },
+    ListPlacements,
+    CancelPlacement {
+        placement_id: PlacementId,
+    },
     ListProviderLogins,
     StartProviderLogin {
         provider: Provider,
@@ -1334,6 +1343,12 @@ pub enum CommandResult {
     },
     ScheduledJobs {
         integration: ScheduledJobs,
+    },
+    Placement {
+        placement: Placement,
+    },
+    Placements {
+        placements: Vec<Placement>,
     },
     ProviderLogins {
         logins: Vec<ProviderLogin>,
@@ -2214,6 +2229,53 @@ pub struct Schedule {
     pub paused: bool,
     pub created_by: UserId,
     pub created_at: Timestamp,
+}
+
+#[uniffi::remote(Record)]
+pub struct PlacementSpec {
+    pub project_id: ProjectId,
+    pub provider: Provider,
+    pub model: Option<String>,
+    pub permission_mode: Option<PermissionMode>,
+    pub needs: Vec<Need>,
+    pub prompt: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Placement {
+    pub placement_id: PlacementId,
+    pub person_id: PersonId,
+    pub project_id: ProjectId,
+    pub provider: Provider,
+    pub needs: Vec<Need>,
+    pub requested_at: Timestamp,
+    pub state: PlacementState,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PlacementState {
+    Waiting {
+        reason: WaitReason,
+        message: String,
+    },
+    Starting {
+        host_id: HostId,
+    },
+    Placed {
+        host_id: HostId,
+        session_id: SessionId,
+    },
+}
+
+#[uniffi::remote(Enum)]
+pub enum WaitReason {
+    Off,
+    NoMachine,
+    Needs,
+    NotCloned,
+    NoAccount,
+    NoRoom,
+    Refused,
 }
 
 #[uniffi::remote(Enum)]

@@ -1308,6 +1308,15 @@ impl SessionManager {
                     "this machine is not a hub: personal agents live on the hub it is linked to",
                 ));
             }
+            CommandBody::PlaceSession { .. }
+            | CommandBody::ListPlacements
+            | CommandBody::CancelPlacement { .. } => {
+                return Err(error(
+                    ErrorCode::Unsupported,
+                    "this machine is not a hub: ask the hub it is linked to for a session on \
+                     the best machine",
+                ));
+            }
             // Every user sees every session, children included, so owners and members get
             // the same totals.
             CommandBody::GetUsageSummary { period } => {

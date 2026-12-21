@@ -190,6 +190,7 @@ pub fn host() -> Vec<HostMessage> {
                 projects: Vec::new(),
                 running_sessions: 0,
                 owners: Vec::new(),
+                members: Vec::new(),
                 max_permission,
             })
         })
@@ -208,6 +209,7 @@ pub fn host() -> Vec<HostMessage> {
             projects: vec![ProjectId::new("github.com/herder-sh/herder")],
             running_sessions: 2,
             owners: vec![PersonId::new("4f1c2b0e-0000-4000-8000-000000000001")],
+            members: vec![PersonId::new("4f1c2b0e-0000-4000-8000-000000000002")],
             max_permission: PermissionMode::FullAccess,
         }),
         HostMessage::AcceptRun { run_id: run_id() },
@@ -260,7 +262,9 @@ pub fn host() -> Vec<HostMessage> {
         ScheduleCommandBody::DeleteSchedule {
             schedule_id: schedule_id(),
         },
-    ];
+    ]
+    .into_iter()
+    .chain(super::placement::carried());
     messages.extend(carried.into_iter().map(|command| {
         HostMessage::ScheduleCommand(ScheduleCommand {
             request_id: 7,
@@ -316,6 +320,7 @@ pub fn hub() -> Vec<HubMessage> {
         .chain([CommandResult::Applied])
         .map(|result| ScheduleCommandOutcome::from_result(result).unwrap())
         .collect();
+    outcomes.extend(super::placement::outcomes());
     outcomes.extend(
         ERROR_CODES
             .into_iter()

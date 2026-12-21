@@ -3203,6 +3203,10 @@ impl FakeHub {
                 jobs.remove(at);
                 CommandResult::Applied
             }
+            // The schedule tool carries no placement command.
+            Body::PlaceSession { .. } | Body::ListPlacements | Body::CancelPlacement { .. } => {
+                return Err(refuse(ErrorCode::BadRequest, "not a schedule command"));
+            }
         })
     }
 }

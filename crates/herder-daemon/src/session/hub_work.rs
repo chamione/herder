@@ -26,7 +26,7 @@
 //! hub connection sends them straight away, so the hub offers work by them. A run the host
 //! holds already carries on.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
@@ -34,8 +34,8 @@ use std::time::Duration;
 use herder_protocol::{
     Account, AccountHeadroom, CommandBody, CommandResult, ErrorClass, ErrorCode, ErrorInfo,
     EventBody, HostFacts, HostMessage, HubWorkSettings, ItemBody, Need, PermissionMode, PersonId,
-    Provider, ReleaseReason, Role, RunId, RunOffer, RunUpdate, SessionId, SessionStatus, Timestamp,
-    UserId,
+    PlacedSessionOutcome, PlacedSessionResult, PlacedSessionStart, PlacementId, Provider,
+    ReleaseReason, Role, RunId, RunOffer, RunUpdate, SessionId, SessionStatus, Timestamp, UserId,
 };
 use jiff::SignedDuration;
 use tokio::sync::watch;
@@ -110,8 +110,25 @@ pub struct HubWork {
     /// How often runs are checkpointed.
     checkpoint_every: Duration,
     runs: Mutex<HashMap<RunId, Held>>,
+    /// The sessions the hub placed here.
+    placed: Mutex<Placed>,
     /// Bumped whenever a run, or the settings, have news for the hub.
     changed: watch::Sender<u64>,
+}
+
+/// How many placed sessions a host remembers its answer for, so a placement the hub sends
+/// again gets the same answer.
+const KEPT_PLACED: usize = 256;
+
+/// The sessions the hub placed on this host, in memory only.
+#[derive(Default)]
+struct Placed {
+    /// Those being created now.
+    starting: HashSet<PlacementId>,
+    /// The latest answered, oldest first, with their answer.
+    done: VecDeque<(PlacementId, PlacedSessionOutcome)>,
+    /// Answers the hub has not been sent yet.
+    unsent: Vec<HostMessage>,
 }
 
 /// A run this host took.
@@ -160,6 +177,7 @@ impl HubWork {
             clock: OnceLock::new(),
             checkpoint_every: CHECKPOINT_EVERY,
             runs: Mutex::default(),
+            placed: Mutex::default(),
             changed: watch::Sender::new(0),
         }
     }
@@ -302,18 +320,76 @@ impl HubWork {
                 .collect(),
             running_sessions: u32::try_from(running).unwrap_or(u32::MAX),
             owners: self.owners(),
+            members: self.people(Role::Member),
             max_permission: self.max_permission(),
         }
     }
 
     /// This host's owners, the people whose hub may hand it work.
     fn owners(&self) -> Vec<PersonId> {
+        self.people(Role::Owner)
+    }
+
+    /// This host's people of `role`.
+    fn people(&self, role: Role) -> Vec<PersonId> {
         self.auth
             .people()
             .into_iter()
-            .filter(|person| person.role == Role::Owner)
+            .filter(|person| person.role == role)
             .map(|person| person.person_id)
             .collect()
+    }
+
+    /// Creates the session the hub placed here, as [`SessionManager::start_placed`] does, and
+    /// queues the answer for the hub. A placement this host started or is starting gets its
+    /// answer again, or none until it is done, never a second session.
+    pub(crate) fn start_placed(
+        self: &Arc<Self>,
+        sessions: &SessionManager,
+        start: PlacedSessionStart,
+    ) {
+        let placement_id = start.placement_id.clone();
+        {
+            let mut placed = self.placed.lock().unwrap_or_else(PoisonError::into_inner);
+            let done = placed
+                .done
+                .iter()
+                .find(|(id, _)| *id == placement_id)
+                .map(|(_, outcome)| outcome.clone());
+            if let Some(outcome) = done {
+                let answer = HostMessage::PlacedSessionStarted(PlacedSessionResult {
+                    placement_id,
+                    outcome,
+                });
+                placed.unsent.push(answer);
+                drop(placed);
+                self.notify();
+                return;
+            }
+            if !placed.starting.insert(placement_id.clone()) {
+                return;
+            }
+        }
+        let (work, sessions) = (Arc::clone(self), sessions.clone());
+        tokio::spawn(async move {
+            let outcome = sessions.start_placed(&work, start).await;
+            let mut placed = work.placed.lock().unwrap_or_else(PoisonError::into_inner);
+            placed.starting.remove(&placement_id);
+            if placed.done.len() >= KEPT_PLACED {
+                placed.done.pop_front();
+            }
+            placed
+                .done
+                .push_back((placement_id.clone(), outcome.clone()));
+            placed
+                .unsent
+                .push(HostMessage::PlacedSessionStarted(PlacedSessionResult {
+                    placement_id,
+                    outcome,
+                }));
+            drop(placed);
+            work.notify();
+        });
     }
 
     /// Answers the hub's offer of a run: takes it, unless this host cannot run it. The hub offers only a run this host does not hold, so a session
@@ -440,6 +516,9 @@ impl HubWork {
             messages.extend(held.unsent.drain(..));
         }
         runs.retain(|_, held| !held.ended);
+        drop(runs);
+        let mut placed = self.placed.lock().unwrap_or_else(PoisonError::into_inner);
+        messages.append(&mut placed.unsent);
         messages
     }
 
@@ -539,6 +618,84 @@ impl SessionManager {
     /// This host's hub work; `None` when it takes none.
     pub(crate) fn hub_work(&self) -> Option<&Arc<HubWork>> {
         self.inner.hub_work.get()
+    }
+
+    /// Creates the session the hub placed here as the person who asked, an owner or member of
+    /// this host, in the permission mode they asked for, else the project's default, capped
+    /// by `[hub_work] max_permission`, and sends its first prompt.
+    async fn start_placed(
+        &self,
+        work: &HubWork,
+        start: PlacedSessionStart,
+    ) -> PlacedSessionOutcome {
+        let placement_id = start.placement_id.clone();
+        match self.create_placed(work, start).await {
+            Ok(session_id) => {
+                info!(%placement_id, %session_id, "started a session the hub placed here");
+                PlacedSessionOutcome::Started { session_id }
+            }
+            Err(message) => {
+                info!(%placement_id, %message, "refused a session the hub placed here");
+                PlacedSessionOutcome::Refused { message }
+            }
+        }
+    }
+
+    async fn create_placed(
+        &self,
+        work: &HubWork,
+        start: PlacedSessionStart,
+    ) -> Result<SessionId, String> {
+        let PlacedSessionStart {
+            person_id, spec, ..
+        } = start;
+        // A person is their own user here.
+        let by = UserId::new(person_id.as_str());
+        let role = work
+            .auth
+            .role(&by)
+            .ok_or("this machine does not have you on it")?;
+        let default = self
+            .project_list()
+            .into_iter()
+            .find(|project| project.project_id == spec.project_id)
+            .ok_or("this machine has no clone of the project")?
+            .default_permission_mode
+            .unwrap_or(PermissionMode::Ask);
+        let mode = spec.permission_mode.unwrap_or(default);
+        let create = CommandBody::CreateSession {
+            repo: None,
+            project_id: Some(spec.project_id),
+            chat: false,
+            branch: None,
+            account_id: None,
+            provider: Some(spec.provider),
+            model: spec.model,
+            permission_mode: Some(cap_permission(mode, work.max_permission())),
+            failover_pin: None,
+        };
+        crate::auth::authorize(role, &create).map_err(|err| err.message)?;
+        let created = self
+            .handle(by.clone(), create)
+            .await
+            .map_err(|err| err.message)?;
+        let CommandResult::SessionCreated { session_id } = created else {
+            return Err("the machine created no session".into());
+        };
+        if let Some(text) = spec.prompt {
+            self.handle(
+                by,
+                CommandBody::SendPrompt {
+                    session_id: session_id.clone(),
+                    text,
+                    images: Vec::new(),
+                    files: Vec::new(),
+                },
+            )
+            .await
+            .map_err(|err| format!("the session started, but not its prompt: {}", err.message))?;
+        }
+        Ok(session_id)
     }
 
     /// Runs `offer` to the end of its session's first turn, reporting it to the hub; or, when

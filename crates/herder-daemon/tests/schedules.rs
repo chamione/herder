@@ -9,7 +9,8 @@
 //! taken over by another from its last pushed checkpoint; a run whose host runs out of
 //! accounts is released and finishes on another; and a host that lost its lease stops its
 //! session before the run moves, and does not take it back when it returns. A job an agent
-//! schedules with the `schedule` tool runs.
+//! schedules with the `schedule` tool runs. A session asked for on the best machine lands on
+//! the host the placement rules pick, and waits, saying why, while none fits.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -33,9 +34,11 @@ use herder_daemon::worktree::Worktrees;
 use herder_daemon::ws::{Host, Tls};
 use herder_protocol::{
     AccountHeadroom, AccountId, CommandBody, CommandResult, ErrorCode, HostFacts, HostHello,
-    HostId, HostMessage, HubMessage, HubWorkSettings, PermissionMode, Project, ProjectId, Provider,
-    REPLICATION_VERSION, Role, RunState, RunUpdate, ScheduleId, ScheduleRun, ScheduleSpec,
-    ScheduleTime, ScheduledJobs, SessionId, SessionStatus, Timestamp, TurnId, UserId,
+    HostId, HostMessage, HubMessage, HubWorkSettings, PermissionMode, PlacedSessionOutcome,
+    PlacedSessionResult, Placement, PlacementId, PlacementSpec, PlacementState, Project, ProjectId,
+    Provider, REPLICATION_VERSION, Role, RunState, RunUpdate, ScheduleId, ScheduleRun,
+    ScheduleSpec, ScheduleTime, ScheduledJobs, SessionId, SessionStatus, Timestamp, TurnId, UserId,
+    WaitReason,
 };
 use herder_store::Store;
 use rustls::pki_types::ServerName;
@@ -1091,6 +1094,7 @@ fn facts(hub: &Hub, headroom: u8) -> HostFacts {
         projects: vec![project()],
         running_sessions: 0,
         owners: vec![alice],
+        members: Vec::new(),
         max_permission: PermissionMode::AutoEdit,
     }
 }
@@ -1741,4 +1745,188 @@ async fn a_job_an_agent_schedules_runs_on_schedule() {
         on_devbox.contains(&run) && on_devbox.contains(&agent),
         "{on_devbox:?}"
     );
+}
+
+/// What a person asks for to create a session of the fake on `project_id` on the best machine.
+fn best_machine(project_id: ProjectId) -> PlacementSpec {
+    PlacementSpec {
+        project_id,
+        provider: fake(),
+        model: None,
+        permission_mode: None,
+        needs: Vec::new(),
+        prompt: Some(PROMPT.into()),
+    }
+}
+
+/// The hub's answer to `place_session` with `spec`, from `client`.
+async fn place(client: &Client, spec: PlacementSpec) -> Placement {
+    match client
+        .send(HostId::new("hub"), CommandBody::PlaceSession { spec })
+        .await
+        .unwrap()
+    {
+        CommandResult::Placement { placement } => placement,
+        other => panic!("not a placement: {other:?}"),
+    }
+}
+
+/// `placement_id` as the hub lists it, once `ready` holds of it.
+async fn placement_when(
+    hub: &Hub,
+    placement_id: &PlacementId,
+    ready: impl Fn(&PlacementState) -> bool,
+) -> Placement {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        let CommandResult::Placements { placements } = hub.send(CommandBody::ListPlacements).await
+        else {
+            panic!("no placement list");
+        };
+        let placement = placements
+            .into_iter()
+            .find(|p| p.placement_id == *placement_id)
+            .expect("the request is listed");
+        if ready(&placement.state) {
+            return placement;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the request never got there: {placement:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_asked_for_on_the_best_machine_lands_where_the_rules_pick() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2027-01-15T02:59:00Z");
+    let hub = Hub::start(&tmp.path().join("hub"), 0, &clock).await;
+    let spec = best_machine(project());
+    assert_eq!(
+        refusal(
+            hub.client
+                .send(
+                    HostId::new("hub"),
+                    CommandBody::PlaceSession { spec: spec.clone() }
+                )
+                .await
+        )
+        .code,
+        ErrorCode::Unsupported,
+        "nothing is placed while Scheduled jobs is off"
+    );
+
+    let laptop = HostDaemon::start(
+        &tmp.path().join("laptop"),
+        "laptop",
+        "alice",
+        on(),
+        hub.host_config("laptop"),
+    )
+    .await;
+    let devbox = HostDaemon::start(
+        &tmp.path().join("devbox"),
+        "devbox",
+        "alice",
+        on(),
+        hub.host_config("devbox"),
+    )
+    .await;
+    // The most room of all, but it refuses what it is sent.
+    let mut roomy = replicating(&hub, "roomy").await;
+    say(&mut roomy, &HostMessage::HostFacts(facts(&hub, 90))).await;
+    // More room still, but not ticked.
+    let mut spare = replicating(&hub, "spare").await;
+    say(&mut spare, &HostMessage::HostFacts(facts(&hub, 100))).await;
+    hub.online(&["laptop", "devbox", "roomy", "spare"]).await;
+    hub.enable(&["laptop", "devbox", "roomy"]).await;
+
+    // No machine has the project: the request waits, saying why.
+    let elsewhere = place(
+        &hub.client,
+        best_machine(ProjectId::new("github.com/org/herder")),
+    )
+    .await;
+    assert_eq!(
+        elsewhere.state,
+        PlacementState::Waiting {
+            reason: WaitReason::NotCloned,
+            message: "no online machine has herder cloned".into(),
+        }
+    );
+    // A member on none of the machines waits for one that has them.
+    let bob = hub.member("bob").await;
+    let bobs = place(&bob, spec.clone()).await;
+    assert!(
+        matches!(
+            bobs.state,
+            PlacementState::Waiting {
+                reason: WaitReason::NoMachine,
+                ..
+            }
+        ),
+        "{bobs:?}"
+    );
+
+    // The most headroom goes first; refused, the request goes to the next by the rules, the
+    // fewest running sessions, then the same pick every time: the devbox.
+    let asked = place(&hub.client, spec).await;
+    assert_eq!(
+        asked.state,
+        PlacementState::Starting {
+            host_id: HostId::new("roomy")
+        }
+    );
+    let HubMessage::StartPlacedSession(start) = next_message(&mut roomy).await else {
+        panic!("the roomiest machine was sent nothing");
+    };
+    assert_eq!(start.placement_id, asked.placement_id);
+    assert_eq!(start.spec.prompt.as_deref(), Some(PROMPT));
+    say(
+        &mut roomy,
+        &HostMessage::PlacedSessionStarted(PlacedSessionResult {
+            placement_id: start.placement_id,
+            outcome: PlacedSessionOutcome::Refused {
+                message: "not today".into(),
+            },
+        }),
+    )
+    .await;
+    let placed = placement_when(&hub, &asked.placement_id, |state| {
+        matches!(state, PlacementState::Placed { .. })
+    })
+    .await;
+    let PlacementState::Placed {
+        host_id,
+        session_id,
+    } = placed.state
+    else {
+        unreachable!();
+    };
+    assert_eq!(host_id, HostId::new("devbox"));
+    assert_eq!(devbox.sessions().await, std::slice::from_ref(&session_id));
+    devbox.status_when(&session_id, SessionStatus::Idle).await;
+    assert!(laptop.sessions().await.is_empty());
+
+    // Cancelled, a waiting request is no longer listed.
+    let CommandResult::Applied = hub
+        .send(CommandBody::CancelPlacement {
+            placement_id: elsewhere.placement_id.clone(),
+        })
+        .await
+    else {
+        panic!("not cancelled");
+    };
+    let CommandResult::Placements { placements } = hub.send(CommandBody::ListPlacements).await
+    else {
+        panic!("no placement list");
+    };
+    assert!(
+        placements
+            .iter()
+            .all(|p| p.placement_id != elsewhere.placement_id)
+    );
+    drop(spare);
 }

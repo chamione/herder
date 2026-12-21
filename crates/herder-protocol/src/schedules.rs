@@ -220,6 +220,10 @@ pub struct HostFacts {
     /// owns.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owners: Vec<PersonId>,
+    /// The host's members, by person id: with its owners, the people the hub places
+    /// sessions for on it (`place_session`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<PersonId>,
     /// The highest permission mode the host runs hub work in; a run asking for more runs in
     /// this one.
     pub max_permission: PermissionMode,
@@ -312,7 +316,8 @@ pub struct ScheduleCommand {
     pub command: ScheduleCommandBody,
 }
 
-/// The schedule commands a host carries, each the client command of the same name.
+/// The schedule commands a host carries, each the client command of the same name, and the
+/// placement commands, which the Scheduled jobs integration governs too.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ScheduleCommandBody {
@@ -352,6 +357,18 @@ pub enum ScheduleCommandBody {
         /// The job.
         schedule_id: ScheduleId,
     },
+    /// `place_session`: create a session on the best machine, for the person.
+    PlaceSession {
+        /// What to create.
+        spec: crate::PlacementSpec,
+    },
+    /// `list_placements`.
+    ListPlacements,
+    /// `cancel_placement`.
+    CancelPlacement {
+        /// The request.
+        placement_id: crate::PlacementId,
+    },
 }
 
 impl From<ScheduleCommandBody> for CommandBody {
@@ -377,6 +394,11 @@ impl From<ScheduleCommandBody> for CommandBody {
             }
             ScheduleCommandBody::DeleteSchedule { schedule_id } => {
                 CommandBody::DeleteSchedule { schedule_id }
+            }
+            ScheduleCommandBody::PlaceSession { spec } => CommandBody::PlaceSession { spec },
+            ScheduleCommandBody::ListPlacements => CommandBody::ListPlacements,
+            ScheduleCommandBody::CancelPlacement { placement_id } => {
+                CommandBody::CancelPlacement { placement_id }
             }
         }
     }
@@ -414,7 +436,17 @@ pub enum ScheduleCommandOutcome {
         /// The run.
         run: ScheduleRun,
     },
-    /// `delete_schedule` applied, as the `applied` result.
+    /// A placed session, answering `place_session`, as the `placement` result.
+    Placement {
+        /// The request and where it stands.
+        placement: crate::Placement,
+    },
+    /// Every placed session, answering `list_placements`, as the `placements` result.
+    Placements {
+        /// The requests, oldest first.
+        placements: Vec<crate::Placement>,
+    },
+    /// `delete_schedule` or `cancel_placement` applied, as the `applied` result.
     Applied,
     /// The hub refused it and changed nothing: `forbidden` for a host its owner does not own,
     /// a person not on the hub, or a member changing a job; and as the client command is
@@ -433,6 +465,8 @@ impl ScheduleCommandOutcome {
             CommandResult::Schedules { schedules } => Self::Schedules { schedules },
             CommandResult::Schedule { schedule, runs } => Self::Schedule { schedule, runs },
             CommandResult::ScheduleRun { run } => Self::ScheduleRun { run },
+            CommandResult::Placement { placement } => Self::Placement { placement },
+            CommandResult::Placements { placements } => Self::Placements { placements },
             CommandResult::Applied => Self::Applied,
             _ => return None,
         })
@@ -444,6 +478,8 @@ impl ScheduleCommandOutcome {
             Self::Schedules { schedules } => Ok(CommandResult::Schedules { schedules }),
             Self::Schedule { schedule, runs } => Ok(CommandResult::Schedule { schedule, runs }),
             Self::ScheduleRun { run } => Ok(CommandResult::ScheduleRun { run }),
+            Self::Placement { placement } => Ok(CommandResult::Placement { placement }),
+            Self::Placements { placements } => Ok(CommandResult::Placements { placements }),
             Self::Applied => Ok(CommandResult::Applied),
             Self::Rejected { error } => Err(error),
         }

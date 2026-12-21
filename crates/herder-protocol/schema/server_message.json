@@ -200,6 +200,27 @@
       ]
     },
     {
+      "description": "The sessions asked for with `place_session` that wait or were placed in the last ten\nminutes, everyone's; sent by a hub only, after hello and whenever one changes.",
+      "type": "object",
+      "properties": {
+        "placements": {
+          "description": "The requests, oldest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Placement"
+          }
+        },
+        "type": {
+          "type": "string",
+          "const": "placements"
+        }
+      },
+      "required": [
+        "type",
+        "placements"
+      ]
+    },
+    {
       "description": "Every project with a clone on this daemon's host; sent after hello and whenever any of\nit changes. Clients merge the lists of all their daemons by `project_id`.",
       "type": "object",
       "properties": {
@@ -2479,6 +2500,45 @@
           "required": [
             "type",
             "run"
+          ]
+        },
+        {
+          "description": "A session asked for with `place_session`, answering it.",
+          "type": "object",
+          "properties": {
+            "placement": {
+              "description": "The request and where it stands.",
+              "$ref": "#/$defs/Placement"
+            },
+            "type": {
+              "type": "string",
+              "const": "placement"
+            }
+          },
+          "required": [
+            "type",
+            "placement"
+          ]
+        },
+        {
+          "description": "The sessions asked for with `place_session` that wait or were placed in the last ten\nminutes, answering `list_placements`.",
+          "type": "object",
+          "properties": {
+            "placements": {
+              "description": "The requests, oldest first.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Placement"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "placements"
+            }
+          },
+          "required": [
+            "type",
+            "placements"
           ]
         },
         {
@@ -5149,6 +5209,125 @@
         "learned_at"
       ]
     },
+    "Placement": {
+      "description": "A request to create a session on the best machine, and where it stands.",
+      "type": "object",
+      "properties": {
+        "needs": {
+          "description": "What its machine must be or have besides.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Need"
+          }
+        },
+        "person_id": {
+          "description": "Who asked; the session is theirs.",
+          "$ref": "#/$defs/PersonId"
+        },
+        "placement_id": {
+          "description": "The request.",
+          "$ref": "#/$defs/PlacementId"
+        },
+        "project_id": {
+          "description": "The project it works on.",
+          "$ref": "#/$defs/ProjectId"
+        },
+        "provider": {
+          "description": "The provider it runs on.",
+          "$ref": "#/$defs/Provider"
+        },
+        "requested_at": {
+          "description": "When it was asked for.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "state": {
+          "description": "Where it stands.",
+          "$ref": "#/$defs/PlacementState"
+        }
+      },
+      "required": [
+        "placement_id",
+        "person_id",
+        "project_id",
+        "provider",
+        "requested_at",
+        "state"
+      ]
+    },
+    "PlacementId": {
+      "description": "Identifies a request for a session on the best machine, on its hub; a ULID, opaque.",
+      "type": "string"
+    },
+    "PlacementState": {
+      "description": "Where a [`Placement`] stands.",
+      "oneOf": [
+        {
+          "description": "No machine takes it now; the hub tries again whenever a machine connects or changes.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "description": "Why, for the person, such as \"no online machine has herder cloned\".",
+              "type": "string"
+            },
+            "reason": {
+              "description": "Why, by the first placement rule no machine passes.",
+              "$ref": "#/$defs/WaitReason"
+            },
+            "state": {
+              "type": "string",
+              "const": "waiting"
+            }
+          },
+          "required": [
+            "state",
+            "reason",
+            "message"
+          ]
+        },
+        {
+          "description": "The hub sent it to `host_id`, which is creating the session.",
+          "type": "object",
+          "properties": {
+            "host_id": {
+              "description": "The machine.",
+              "$ref": "#/$defs/HostId"
+            },
+            "state": {
+              "type": "string",
+              "const": "starting"
+            }
+          },
+          "required": [
+            "state",
+            "host_id"
+          ]
+        },
+        {
+          "description": "The session exists.",
+          "type": "object",
+          "properties": {
+            "host_id": {
+              "description": "The machine it runs on.",
+              "$ref": "#/$defs/HostId"
+            },
+            "session_id": {
+              "description": "The session.",
+              "$ref": "#/$defs/SessionId"
+            },
+            "state": {
+              "type": "string",
+              "const": "placed"
+            }
+          },
+          "required": [
+            "state",
+            "host_id",
+            "session_id"
+          ]
+        }
+      ]
+    },
     "PrState": {
       "description": "Lifecycle state of a pull request.",
       "oneOf": [
@@ -7565,6 +7744,46 @@
         "name",
         "role",
         "devices"
+      ]
+    },
+    "WaitReason": {
+      "description": "Why a [`Placement`] waits: the first placement rule no machine passes.",
+      "oneOf": [
+        {
+          "description": "The hub's Scheduled jobs integration is off, so it places nothing.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "No machine ticked in the integration, owned by one of the hub's owners and with the\nperson as an owner or member, is online.",
+          "type": "string",
+          "const": "no_machine"
+        },
+        {
+          "description": "None of those meets the `needs`.",
+          "type": "string",
+          "const": "needs"
+        },
+        {
+          "description": "None of those has the project cloned.",
+          "type": "string",
+          "const": "not_cloned"
+        },
+        {
+          "description": "None of those has an account of the provider.",
+          "type": "string",
+          "const": "no_account"
+        },
+        {
+          "description": "Every account of the provider on those has hit its limit.",
+          "type": "string",
+          "const": "no_room"
+        },
+        {
+          "description": "The machines that fit refused it or did not answer; the hub tries them again a minute\nlater.",
+          "type": "string",
+          "const": "refused"
+        }
       ]
     },
     "WebArtifactSettings": {

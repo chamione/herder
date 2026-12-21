@@ -112,6 +112,32 @@ The owner has not reviewed these yet. Change them here before they are built:
 - No memory shared across people at first. The agent prompt and the repo play that role.
 - A visible session the agent starts is owned by its person, as if they had started it.
 
+### Decided in P39.1
+
+- A client asks its hub with `place_session` and a `PlacementSpec`: project, provider, optional
+  model, permission mode, `needs` and first prompt. An agent asks through its host with the same
+  command carried as a schedule command (`ScheduleCommandBody::PlaceSession`), as the person who
+  prompted it. `list_placements` and `cancel_placement` go with it, and the hub sends every
+  request to clients as `placements` whenever one changes.
+- The hub answers at once with the `Placement`: `starting` on the host picked, or `waiting` with a
+  `WaitReason` and a message for the person, such as "no online machine has herder cloned". It
+  follows it to `placed`, with the host and session. A waiting request is tried again every second
+  and whenever a host changes, until it is placed or cancelled.
+- One placement (`hub::schedules::place`) serves scheduled runs, `needs` children and placed
+  sessions. Placed sessions add one rule before the others: the machine has the person on it, as
+  an owner or a member. Hosts now report their members in `HostFacts.members` for that. Wait
+  reasons follow the rule order: `off`, `no_machine`, `needs`, `not_cloned`, `no_account`,
+  `no_room`, and `refused` when only machines that turned it down fit.
+- The hub sends the chosen host `start_placed_session`. The host creates the session as the
+  person, in the permission mode asked (else the project's default), capped by
+  `[hub_work] max_permission`, sends the prompt, and answers `placed_session_started`. A host that
+  refuses or does not answer within ten seconds is passed over for that request for a minute. A
+  host that is sent one again answers with the same session, not a second one.
+- Requests live in the hub's memory only: a hub restart drops those still waiting. Placed ones
+  stay listed for ten minutes.
+- Placement needs the Scheduled jobs integration on, and uses its ticked machines. Renaming it to
+  Hub work is left for later.
+
 ### Decided in P39.3
 
 - A summary is journaled as a `summary_changed` event (`summary`, no `by`), projected to the

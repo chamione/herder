@@ -38,7 +38,7 @@ use herder_protocol::{
     CommandBody, CommandResult, ErrorCode, ErrorInfo, HostFacts, HostId, HostMessage, HubMessage,
     JobsMachine, Need, PermissionMode, PersonId, ProjectId, Provider, ReleaseReason, Role, RunId,
     RunOffer, RunState, RunUpdate, Schedule, ScheduleId, ScheduleRun, ScheduleSpec,
-    ScheduleSummary, ScheduleTime, ScheduledJobs, Timestamp, UserId,
+    ScheduleSummary, ScheduleTime, ScheduledJobs, Timestamp, UserId, WaitReason,
 };
 use jiff::SignedDuration;
 use tokio::sync::{Notify, mpsc};
@@ -142,8 +142,8 @@ struct Offer {
     until: tokio::time::Instant,
 }
 
-/// What a piece of the hub's work needs of the host that runs it: a scheduled run, or, from
-/// P36.5, a child on another machine.
+/// What a piece of the hub's work needs of the host that runs it: a scheduled run, a child on
+/// another machine (P36.5), or a session a person asked for on the best machine (P39.1).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Work<'a> {
     /// The project it works on; the host must have a clone of it.
@@ -152,6 +152,9 @@ pub(crate) struct Work<'a> {
     pub(crate) provider: Option<&'a Provider>,
     /// What the host must be or have besides.
     pub(crate) needs: &'a [Need],
+    /// The person it runs as, who must be an owner or member of the host; absent for work
+    /// that runs as the host's first owner.
+    pub(crate) person: Option<&'a PersonId>,
 }
 
 impl Schedules {
@@ -782,6 +785,45 @@ impl Schedules {
         })
     }
 
+    /// Picks the connected host but those in `passed` to run `work`, as [`place`] does; when
+    /// none is eligible, why, by the first placement rule no
+    /// host passes ([`waiting`]), or [`WaitReason::Refused`] when only hosts in `passed` are.
+    pub(crate) fn place_for(
+        &self,
+        work: Work<'_>,
+        passed: &HashSet<HostId>,
+    ) -> Result<HostId, (WaitReason, String)> {
+        let owners = self.owners();
+        let state = self.lock();
+        if state.integration.enabled_at.is_none() {
+            return Err((WaitReason::Off, OFF.into()));
+        }
+        let allowed = &state.integration.hosts;
+        let ticked = || {
+            state
+                .hosts
+                .iter()
+                .filter(|(host, connected)| allowed.contains(*host) && !connected.exhausted)
+                .filter_map(|(host, connected)| Some((host, connected.facts.as_ref()?)))
+        };
+        let open = ticked().filter(|(host, _)| !passed.contains(*host));
+        if let Some(host) = place(open, &owners, allowed, work) {
+            return Ok(host);
+        }
+        if place(ticked(), &owners, allowed, work).is_some() {
+            return Err((
+                WaitReason::Refused,
+                "the machines that fit did not start it; trying them again in a minute".into(),
+            ));
+        }
+        Err(waiting(ticked().map(|(_, facts)| facts), &owners, work))
+    }
+
+    /// Whether the Scheduled jobs integration is on.
+    pub(crate) fn enabled(&self) -> bool {
+        self.lock().integration.enabled_at.is_some()
+    }
+
     /// Whether `host` is connected and one of the hub's owners owns it, as its latest facts
     /// say.
     pub(crate) fn owned_host(&self, host: &HostId) -> bool {
@@ -807,6 +849,7 @@ fn work_of(spec: &ScheduleSpec) -> Work<'_> {
         project_id: &spec.project_id,
         provider: spec.provider.as_ref(),
         needs: &spec.needs,
+        person: None,
     }
 }
 
@@ -1144,12 +1187,115 @@ pub(crate) fn eligible(facts: &HostFacts, owners: &[PersonId], work: Work<'_>) -
 /// free: it is [`eligible`] but for the account.
 pub(crate) fn fits(facts: &HostFacts, owners: &[PersonId], work: Work<'_>) -> bool {
     owned(facts, owners)
+        && has_person(facts, work)
+        && meets(facts, work.needs)
         && facts.projects.contains(work.project_id)
-        && work.needs.iter().all(|need| match need {
-            Need::Macos => facts.os == "macos",
-            Need::Linux => facts.os == "linux",
-            Need::Xcode => facts.xcode,
+}
+
+/// Whether the person `work` runs as, if any, is an owner or member of the host.
+fn has_person(facts: &HostFacts, work: Work<'_>) -> bool {
+    work.person
+        .is_none_or(|person| facts.owners.contains(person) || facts.members.contains(person))
+}
+
+/// Whether the host is and has everything in `needs`.
+fn meets(facts: &HostFacts, needs: &[Need]) -> bool {
+    needs.iter().all(|need| match need {
+        Need::Macos => facts.os == "macos",
+        Need::Linux => facts.os == "linux",
+        Need::Xcode => facts.xcode,
+    })
+}
+
+/// Why no host among `hosts`, the connected ones an owner ticked, each with its latest facts,
+/// is [`eligible`] for `work`: the first placement rule none passes, in the order the hub
+/// applies them, and a message the person can be shown. [`WaitReason::Refused`] is the
+/// caller's to tell.
+pub(crate) fn waiting<'a>(
+    hosts: impl IntoIterator<Item = &'a HostFacts>,
+    owners: &[PersonId],
+    work: Work<'_>,
+) -> (WaitReason, String) {
+    let project = project_name(work.project_id);
+    let provider = work.provider.map_or("provider", provider_name);
+    let mut left: Vec<&HostFacts> = hosts
+        .into_iter()
+        .filter(|facts| owned(facts, owners) && has_person(facts, work))
+        .collect();
+    if left.is_empty() {
+        let message = if work.person.is_some() {
+            "no machine that runs hub work and has you on it is online"
+        } else {
+            "no machine that runs hub work is online"
+        };
+        return (WaitReason::NoMachine, message.into());
+    }
+    left.retain(|facts| meets(facts, work.needs));
+    if left.is_empty() {
+        let needs: Vec<&str> = work.needs.iter().map(|need| need_name(*need)).collect();
+        return (
+            WaitReason::Needs,
+            format!("no online machine is {}", needs.join(" and ")),
+        );
+    }
+    left.retain(|facts| facts.projects.contains(work.project_id));
+    if left.is_empty() {
+        return (
+            WaitReason::NotCloned,
+            format!("no online machine has {project} cloned"),
+        );
+    }
+    let of_provider = |facts: &&HostFacts| {
+        facts.accounts.iter().any(|account| {
+            work.provider.is_none_or(|p| *p == account.provider)
+                && facts.providers.contains(&account.provider)
         })
+    };
+    left.retain(of_provider);
+    if left.is_empty() {
+        return (
+            WaitReason::NoAccount,
+            format!("no online machine with {project} cloned has a {provider} account"),
+        );
+    }
+    (
+        WaitReason::NoRoom,
+        format!(
+            "every {provider} account on the online machines with {project} cloned has hit its \
+             limit"
+        ),
+    )
+}
+
+/// A project's name for people: the last part of its id, as `herder` for
+/// `github.com/herder-sh/herder`.
+fn project_name(project_id: &ProjectId) -> &str {
+    let id = project_id.as_str();
+    id.rsplit(['/', ':'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(id)
+}
+
+/// A provider's name for people.
+fn provider_name(provider: &Provider) -> &str {
+    match provider {
+        Provider::Claude => "Claude",
+        Provider::Codex => "Codex",
+        Provider::Cursor => "Cursor",
+        Provider::Grok => "Grok",
+        Provider::Opencode => "OpenCode",
+        Provider::Gemini => "Gemini",
+        Provider::Other(name) => name,
+    }
+}
+
+/// What a machine that meets `need` is, for people.
+fn need_name(need: Need) -> &'static str {
+    match need {
+        Need::Macos => "a Mac",
+        Need::Linux => "a Linux machine",
+        Need::Xcode => "set up with Xcode",
+    }
 }
 
 /// Whether one of `owners`, the hub's owners, owns the host whose latest facts are `facts`.
@@ -1252,6 +1398,7 @@ mod tests {
             projects: vec![project()],
             running_sessions: running,
             owners: vec![alice()],
+            members: Vec::new(),
             max_permission: PermissionMode::FullAccess,
         }
     }
@@ -1265,6 +1412,7 @@ mod tests {
             project_id: project,
             provider,
             needs,
+            person: None,
         }
     }
 
@@ -1470,6 +1618,64 @@ mod tests {
             &[alice()],
             work(None, &[Need::Linux], &project)
         ));
+    }
+
+    #[test]
+    fn a_session_waits_for_the_first_placement_rule_no_host_passes() {
+        let project = project();
+        let claude = Provider::Claude;
+        let bob = PersonId::new("bob");
+        let mut placed = work(Some(&claude), &[], &project);
+        let reason = |hosts: &[HostFacts], work| waiting(hosts, &[alice()], work).0;
+        assert_eq!(reason(&[], placed), WaitReason::NoMachine);
+        placed.person = Some(&bob);
+        assert_eq!(reason(&[facts(None, 0)], placed), WaitReason::NoMachine);
+        let with_bob = HostFacts {
+            members: vec![bob.clone()],
+            ..facts(None, 0)
+        };
+        assert!(eligible(&with_bob, &[alice()], placed));
+        let mac = [Need::Macos];
+        assert_eq!(
+            waiting(
+                [&with_bob],
+                &[alice()],
+                Work {
+                    needs: &mac,
+                    ..placed
+                }
+            ),
+            (WaitReason::Needs, "no online machine is a Mac".into())
+        );
+        let other = ProjectId::new("github.com/org/herder");
+        assert_eq!(
+            waiting(
+                [&with_bob],
+                &[alice()],
+                Work {
+                    project_id: &other,
+                    ..placed
+                }
+            ),
+            (
+                WaitReason::NotCloned,
+                "no online machine has herder cloned".into()
+            )
+        );
+        let codex = Provider::Codex;
+        let by_codex = Work {
+            provider: Some(&codex),
+            ..placed
+        };
+        assert_eq!(
+            reason(std::slice::from_ref(&with_bob), by_codex),
+            WaitReason::NoAccount
+        );
+        let full = HostFacts {
+            members: vec![bob.clone()],
+            ..facts(Some(0), 0)
+        };
+        assert_eq!(reason(&[full], placed), WaitReason::NoRoom);
     }
 
     #[test]

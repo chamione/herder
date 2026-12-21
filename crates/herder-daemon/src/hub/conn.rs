@@ -806,6 +806,10 @@ async fn receive(
                 shared.schedules.host_message(host, facts).await?;
                 continue;
             }
+            Ok(HostMessage::PlacedSessionStarted(result)) => {
+                shared.placements.started(host, result);
+                continue;
+            }
             Ok(HostMessage::ScheduleCommand(command)) => HubMessage::ScheduleCommandResult(
                 super::schedule_commands::answer(shared, &owners, command).await,
             ),

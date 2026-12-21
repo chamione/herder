@@ -34,9 +34,9 @@ use std::time::Duration;
 
 use herder_protocol::{
     Account, Event, EventBody, FailoverSettings, FleetHost, HostNeed, HostResources, HubStatus,
-    Item, ItemBody, ItemId, Project, ProviderStatus, Role, ScheduleSummary, Seq, ServerMessage,
-    SessionHead, SessionId, SessionSkill, SessionUsage, SkillsStatus, Terminal, TerminalId,
-    UpdateStage,
+    Item, ItemBody, ItemId, Placement, Project, ProviderStatus, Role, ScheduleSummary, Seq,
+    ServerMessage, SessionHead, SessionId, SessionSkill, SessionUsage, SkillsStatus, Terminal,
+    TerminalId, UpdateStage,
 };
 
 use crate::session::EventSink;
@@ -82,6 +82,8 @@ struct State {
     hub: Option<HubStatus>,
     /// A hub's scheduled jobs; `None` on a daemon.
     schedules: Option<Vec<ScheduleSummary>>,
+    /// A hub's placed sessions; `None` on a daemon.
+    placements: Option<Vec<Placement>>,
     /// The skill library's latest status; `None` until the daemon publishes one.
     skills: Option<SkillsStatus>,
     /// The skills of each session that has any.
@@ -234,6 +236,11 @@ impl Fanout {
                 schedules: schedules.clone(),
             });
         }
+        if let Some(placements) = &state.placements {
+            inner.push(ServerMessage::Placements {
+                placements: placements.clone(),
+            });
+        }
         for (session_id, usage) in &state.usage {
             inner.push(ServerMessage::SessionResources {
                 session_id: session_id.clone(),
@@ -334,6 +341,23 @@ impl Fanout {
             schedules: schedules.clone(),
         };
         state.schedules = Some(schedules);
+        for outbox in &state.outboxes {
+            outbox.lock().push(message.clone());
+            outbox.wake();
+        }
+    }
+
+    /// Sends a hub's placed sessions to every client, and to clients that connect later,
+    /// unless they are the ones they have.
+    pub(crate) fn placements(&self, placements: Vec<Placement>) {
+        let mut state = self.lock();
+        if state.placements.as_ref() == Some(&placements) {
+            return;
+        }
+        let message = ServerMessage::Placements {
+            placements: placements.clone(),
+        };
+        state.placements = Some(placements);
         for outbox in &state.outboxes {
             outbox.lock().push(message.clone());
             outbox.wake();

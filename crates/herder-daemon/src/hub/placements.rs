@@ -1,0 +1,298 @@
+//! Sessions the hub places on the best machine (`docs/specs/personal-agent.md`, It runs on
+//! the best machine): a person, or their agent through its host, asks for a session with
+//! `place_session`, and the hub picks the host as it picks one for a scheduled run or a child
+//! with `needs` ([`Schedules::place_for`]), sends it the session to create, and follows it.
+//!
+//! Each turn of [`Placements::run`], every [`TICK`] and on every change, each waiting request
+//! goes to the host the placement picks, which creates the session as the person and answers.
+//! A host that refuses, or does not answer within [`OFFER_TIMEOUT`], is passed over for that
+//! request for [`PASSED_FOR`], and the request waits again. While no host fits, the request
+//! waits with the first placement rule no host passes, for the person to see.
+//!
+//! Requests live in memory only: a restart of the hub drops those still waiting. Placed ones
+//! stay listed for [`KEPT_FOR`], so a client that asked can open the session. Clients get
+//! every request in `placements` whenever one changes.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use herder_protocol::{
+    CommandBody, CommandResult, ErrorCode, ErrorInfo, HostId, HubMessage, PersonId,
+    PlacedSessionOutcome, PlacedSessionResult, PlacedSessionStart, Placement, PlacementId,
+    PlacementSpec, PlacementState, Role, Timestamp, UserId, WaitReason,
+};
+use tokio::sync::Notify;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+use tracing::info;
+
+use super::schedules::{OFF, OFFER_TIMEOUT, Schedules, Work};
+use crate::auth::Auth;
+use crate::fanout::Fanout;
+
+/// How often waiting requests are looked at besides when something changed.
+const TICK: Duration = Duration::from_secs(1);
+
+/// How long a host that refused a request, or did not answer, is passed over for it.
+const PASSED_FOR: Duration = Duration::from_secs(60);
+
+/// How long a placed request stays listed.
+const KEPT_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// The hub's sessions placed on the best machine.
+pub(crate) struct Placements {
+    schedules: Arc<Schedules>,
+    auth: Arc<Auth>,
+    fanout: Arc<Fanout>,
+    /// Woken on every change [`Self::run`] acts on.
+    wake: Notify,
+    state: Mutex<Vec<Request>>,
+}
+
+/// A request, oldest first in the state.
+struct Request {
+    placement: Placement,
+    spec: PlacementSpec,
+    /// While it is starting: until when the host it went to has to answer.
+    answer_by: Option<Instant>,
+    /// The hosts passed over for it, each until when.
+    passed: HashMap<HostId, Instant>,
+    /// When it was placed.
+    placed_at: Option<Instant>,
+}
+
+impl Placements {
+    pub(crate) fn new(schedules: Arc<Schedules>, auth: Arc<Auth>, fanout: Arc<Fanout>) -> Self {
+        Self {
+            schedules,
+            auth,
+            fanout,
+            wake: Notify::new(),
+            state: Mutex::default(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<Request>> {
+        // Every change is a few field writes, so a poisoned state is consistent.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Places waiting requests until `shutdown`.
+    pub(crate) async fn run(self: Arc<Self>, shutdown: CancellationToken) {
+        self.fanout.placements(Vec::new());
+        loop {
+            self.dispatch();
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                () = self.wake.notified() => {}
+                () = tokio::time::sleep(TICK) => {}
+            }
+        }
+    }
+
+    /// Sends each waiting request to the host the placement picks, takes back those whose
+    /// host did not answer in time, drops placed ones listed long enough, and tells clients.
+    fn dispatch(&self) {
+        let now = Instant::now();
+        let mut requests = self.lock();
+        requests.retain(|request| request.placed_at.is_none_or(|at| now < at + KEPT_FOR));
+        for request in requests.iter_mut() {
+            if let PlacementState::Starting { host_id } = &request.placement.state {
+                if request.answer_by.is_some_and(|by| by > now) {
+                    continue;
+                }
+                info!(placement_id = %request.placement.placement_id, %host_id, "a host did not answer a placed session");
+                let host = host_id.clone();
+                request.pass_over(host, now);
+            }
+            if !matches!(request.placement.state, PlacementState::Waiting { .. }) {
+                continue;
+            }
+            request.passed.retain(|_, until| *until > now);
+            let passed: HashSet<HostId> = request.passed.keys().cloned().collect();
+            let work = Work {
+                project_id: &request.spec.project_id,
+                provider: Some(&request.spec.provider),
+                needs: &request.spec.needs,
+                person: Some(&request.placement.person_id),
+            };
+            match self.schedules.place_for(work, &passed) {
+                Ok(host) => {
+                    let start = PlacedSessionStart {
+                        placement_id: request.placement.placement_id.clone(),
+                        person_id: request.placement.person_id.clone(),
+                        spec: request.spec.clone(),
+                    };
+                    if self
+                        .schedules
+                        .send_to(&host, HubMessage::StartPlacedSession(start))
+                    {
+                        info!(placement_id = %request.placement.placement_id, host_id = %host, "session placed on a host");
+                        request.placement.state = PlacementState::Starting { host_id: host };
+                        request.answer_by = Some(now + OFFER_TIMEOUT);
+                    }
+                }
+                Err((reason, message)) => {
+                    request.placement.state = PlacementState::Waiting { reason, message };
+                }
+            }
+        }
+        let listed = requests.iter().map(|r| r.placement.clone()).collect();
+        drop(requests);
+        self.fanout.placements(listed);
+    }
+
+    /// `host`'s answer to a placed session it was sent.
+    pub(crate) fn started(&self, host: &HostId, result: PlacedSessionResult) {
+        let now = Instant::now();
+        let mut requests = self.lock();
+        let Some(request) = requests.iter_mut().find(|request| {
+            request.placement.placement_id == result.placement_id
+                && matches!(&request.placement.state, PlacementState::Starting { host_id } if host_id == host)
+        }) else {
+            info!(placement_id = %result.placement_id, host_id = %host, "a host answered a placed session not its own");
+            return;
+        };
+        match result.outcome {
+            PlacedSessionOutcome::Started { session_id } => {
+                info!(placement_id = %result.placement_id, host_id = %host, %session_id, "placed session started");
+                request.placement.state = PlacementState::Placed {
+                    host_id: host.clone(),
+                    session_id,
+                };
+                request.answer_by = None;
+                request.placed_at = Some(now);
+            }
+            PlacedSessionOutcome::Refused { message } => {
+                info!(placement_id = %result.placement_id, host_id = %host, %message, "a host refused a placed session");
+                request.pass_over(host.clone(), now);
+                request.placement.state = PlacementState::Waiting {
+                    reason: WaitReason::Refused,
+                    message,
+                };
+            }
+        }
+        drop(requests);
+        self.wake.notify_one();
+    }
+
+    /// Answers a placement command from `by`, whom [`crate::auth::authorize`] let through.
+    pub(crate) fn command(
+        &self,
+        by: &UserId,
+        command: CommandBody,
+    ) -> Result<CommandResult, ErrorInfo> {
+        match command {
+            CommandBody::PlaceSession { spec } => self.place(by, spec),
+            CommandBody::ListPlacements => Ok(CommandResult::Placements {
+                placements: self.lock().iter().map(|r| r.placement.clone()).collect(),
+            }),
+            CommandBody::CancelPlacement { placement_id } => self.cancel(by, &placement_id),
+            _ => Err(error(
+                ErrorCode::BadRequest,
+                "not a placement command".into(),
+            )),
+        }
+    }
+
+    /// Takes `by`'s request for a session on the best machine and places it at once if a host
+    /// fits; the request as it then stands.
+    fn place(&self, by: &UserId, spec: PlacementSpec) -> Result<CommandResult, ErrorInfo> {
+        if !self.schedules.enabled() {
+            return Err(error(ErrorCode::Unsupported, OFF.into()));
+        }
+        if spec
+            .prompt
+            .as_deref()
+            .is_some_and(|prompt| prompt.trim().is_empty())
+        {
+            return Err(error(
+                ErrorCode::BadRequest,
+                "a session's first prompt has some text, or is left out".into(),
+            ));
+        }
+        let person_id = self.person(by)?;
+        let placement = Placement {
+            placement_id: PlacementId::new(ulid::Ulid::generate().to_string()),
+            person_id,
+            project_id: spec.project_id.clone(),
+            provider: spec.provider.clone(),
+            needs: spec.needs.clone(),
+            requested_at: Timestamp::now(),
+            state: PlacementState::Waiting {
+                reason: WaitReason::NoMachine,
+                message: "looking for a machine".into(),
+            },
+        };
+        let placement_id = placement.placement_id.clone();
+        info!(%placement_id, project_id = %spec.project_id, "a person asked for a session on the best machine");
+        self.lock().push(Request {
+            placement,
+            spec,
+            answer_by: None,
+            passed: HashMap::new(),
+            placed_at: None,
+        });
+        self.dispatch();
+        let placement = self
+            .lock()
+            .iter()
+            .find(|r| r.placement.placement_id == placement_id)
+            .map(|r| r.placement.clone())
+            .ok_or_else(|| error(ErrorCode::Internal, "the request went away".into()))?;
+        Ok(CommandResult::Placement { placement })
+    }
+
+    /// Stops waiting for a machine for `placement_id`: `by`'s own, or anyone's for an owner.
+    fn cancel(&self, by: &UserId, placement_id: &PlacementId) -> Result<CommandResult, ErrorInfo> {
+        let owner = self.auth.role(by) == Some(Role::Owner);
+        let person = self.auth.person_of(by);
+        let mut requests = self.lock();
+        let before = requests.len();
+        requests.retain(|request| {
+            let mine = owner || person.as_ref() == Some(&request.placement.person_id);
+            !(request.placement.placement_id == *placement_id
+                && mine
+                && matches!(request.placement.state, PlacementState::Waiting { .. }))
+        });
+        if requests.len() == before {
+            return Err(error(
+                ErrorCode::NotFound,
+                "no such request waiting for a machine".into(),
+            ));
+        }
+        drop(requests);
+        info!(%placement_id, "a request for a session on the best machine was cancelled");
+        self.wake.notify_one();
+        Ok(CommandResult::Applied)
+    }
+
+    /// The person `by` is; refused for a user that is no person.
+    fn person(&self, by: &UserId) -> Result<PersonId, ErrorInfo> {
+        self.auth.person_of(by).ok_or_else(|| {
+            error(
+                ErrorCode::Forbidden,
+                "only a person on the hub creates sessions on its machines; sign in with your \
+                 passkey"
+                    .into(),
+            )
+        })
+    }
+}
+
+impl Request {
+    /// Passes `host` over for the request for [`PASSED_FOR`]; it waits again.
+    fn pass_over(&mut self, host: HostId, now: Instant) {
+        self.passed.insert(host, now + PASSED_FOR);
+        self.answer_by = None;
+        self.placement.state = PlacementState::Waiting {
+            reason: WaitReason::Refused,
+            message: "the machine picked did not start it; trying another".into(),
+        };
+    }
+}
+
+fn error(code: ErrorCode, message: String) -> ErrorInfo {
+    ErrorInfo { code, message }
+}

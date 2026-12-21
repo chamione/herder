@@ -3207,6 +3207,55 @@
           ]
         },
         {
+          "description": "On a hub, create a session on the best machine: the hub picks the host, by the\nplacement rules of scheduled runs, and that host creates the session as the person\nasking and sends it `spec`'s prompt. Answered at once with `placement`: `starting` on\nthe host picked, or `waiting` with why no machine takes it; the hub's `placements`\nthen follows it to `placed`, with the session. A resend places a second session. Refused with `unsupported` on a daemon that is not a hub, or while the hub's\nScheduled jobs integration is off.",
+          "type": "object",
+          "properties": {
+            "spec": {
+              "description": "What to create.",
+              "$ref": "#/$defs/PlacementSpec"
+            },
+            "type": {
+              "type": "string",
+              "const": "place_session"
+            }
+          },
+          "required": [
+            "type",
+            "spec"
+          ]
+        },
+        {
+          "description": "On a hub, list the sessions asked for with `place_session` that wait or were placed in\nthe last ten minutes, as `placements` sends them. Answered with `placements`. Refused\nwith `unsupported` on a daemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "list_placements"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "On a hub, stop waiting for a machine for a `place_session` request: the person's own,\nor anyone's for an owner. One a host is already creating, or created, goes on. Answered\nwith `applied`. Refused with `not_found` for no such waiting request, and with\n`unsupported` on a daemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "placement_id": {
+              "description": "The request.",
+              "$ref": "#/$defs/PlacementId"
+            },
+            "type": {
+              "type": "string",
+              "const": "cancel_placement"
+            }
+          },
+          "required": [
+            "type",
+            "placement_id"
+          ]
+        },
+        {
           "description": "On a hub, list the provider logins its CLIProxyAPI holds, without their tokens;\nowners only. Answered with `provider_logins`. It changes nothing, so a resend is\nanswered afresh. Refused with `unsupported` on a daemon that is not a hub, or a hub\nthat runs no CLIProxyAPI.",
           "type": "object",
           "properties": {
@@ -6077,6 +6126,60 @@
             "assertion"
           ]
         }
+      ]
+    },
+    "PlacementId": {
+      "description": "Identifies a request for a session on the best machine, on its hub; a ULID, opaque.",
+      "type": "string"
+    },
+    "PlacementSpec": {
+      "description": "What a person asks for when they create a session on the best machine.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "Model, in the provider's own naming; absent for the provider's default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "needs": {
+          "description": "What the machine must be or have besides; empty when any will do.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Need"
+          }
+        },
+        "permission_mode": {
+          "description": "Starting permission mode; the project's default on the chosen machine when absent.\nEither way no more than that machine's highest permission mode for hub work.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_id": {
+          "description": "The project the session works on, on a new worktree and branch of the chosen\nmachine's clone; the machine must have one.",
+          "$ref": "#/$defs/ProjectId"
+        },
+        "prompt": {
+          "description": "The session's first prompt, sent once it is created; absent for none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "The provider the session runs on; the machine must have an account of it with room.",
+          "$ref": "#/$defs/Provider"
+        }
+      },
+      "required": [
+        "project_id",
+        "provider"
       ]
     },
     "PrState": {

@@ -171,6 +171,7 @@ impl Children {
             project_id: &spawn.project_id,
             provider: Some(&spawn.provider),
             needs: &spawn.needs,
+            person: None,
         };
         let target = match self.schedules.place_now(work, host) {
             Ok(target) => target,

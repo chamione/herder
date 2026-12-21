@@ -351,6 +351,20 @@
       ]
     },
     {
+      "description": "Create a session on this host for a person who asked for one on the best machine, and\nsend its first prompt; answered with [`HostMessage::PlacedSessionStarted`]. Sent only to\na host the hub would send a scheduled run, whose latest facts name the person among\nits owners or members. A host that does not answer in a few seconds is passed over\nfor a minute.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "start_placed_session"
+        }
+      },
+      "$ref": "#/$defs/PlacedSessionStart",
+      "required": [
+        "type"
+      ]
+    },
+    {
       "description": "Run a person's artifact edit request in a fresh editing session on this host. Sent\nonly to a host whose [`HostMessage::ArtifactEditors`] names the person, and again on\neach reconnect until the host reports it finished or failed. The host answers with\n[`HostMessage::ArtifactEditStatus`]: for an edit id it already took, its current\nstatus rather than a second session; for a started edit it no longer knows, `failed`.",
       "type": "object",
       "properties": {
@@ -2155,6 +2169,198 @@
         "learned_at"
       ]
     },
+    "PlacedSessionStart": {
+      "description": "The hub asks a host to create a placed session, with\n[`crate::HubMessage::StartPlacedSession`]. The host answers with\n[`crate::HostMessage::PlacedSessionStarted`]; for a placement it already started, with the\nsame session rather than a second one.",
+      "type": "object",
+      "properties": {
+        "person_id": {
+          "description": "Who asked: the host creates the session as this person, who must be an owner or a\nmember of it.",
+          "$ref": "#/$defs/PersonId"
+        },
+        "placement_id": {
+          "description": "The request.",
+          "$ref": "#/$defs/PlacementId"
+        },
+        "spec": {
+          "description": "What they asked for.",
+          "$ref": "#/$defs/PlacementSpec"
+        }
+      },
+      "required": [
+        "placement_id",
+        "person_id",
+        "spec"
+      ]
+    },
+    "Placement": {
+      "description": "A request to create a session on the best machine, and where it stands.",
+      "type": "object",
+      "properties": {
+        "needs": {
+          "description": "What its machine must be or have besides.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Need"
+          }
+        },
+        "person_id": {
+          "description": "Who asked; the session is theirs.",
+          "$ref": "#/$defs/PersonId"
+        },
+        "placement_id": {
+          "description": "The request.",
+          "$ref": "#/$defs/PlacementId"
+        },
+        "project_id": {
+          "description": "The project it works on.",
+          "$ref": "#/$defs/ProjectId"
+        },
+        "provider": {
+          "description": "The provider it runs on.",
+          "$ref": "#/$defs/Provider"
+        },
+        "requested_at": {
+          "description": "When it was asked for.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "state": {
+          "description": "Where it stands.",
+          "$ref": "#/$defs/PlacementState"
+        }
+      },
+      "required": [
+        "placement_id",
+        "person_id",
+        "project_id",
+        "provider",
+        "requested_at",
+        "state"
+      ]
+    },
+    "PlacementId": {
+      "description": "Identifies a request for a session on the best machine, on its hub; a ULID, opaque.",
+      "type": "string"
+    },
+    "PlacementSpec": {
+      "description": "What a person asks for when they create a session on the best machine.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "Model, in the provider's own naming; absent for the provider's default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "needs": {
+          "description": "What the machine must be or have besides; empty when any will do.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Need"
+          }
+        },
+        "permission_mode": {
+          "description": "Starting permission mode; the project's default on the chosen machine when absent.\nEither way no more than that machine's highest permission mode for hub work.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_id": {
+          "description": "The project the session works on, on a new worktree and branch of the chosen\nmachine's clone; the machine must have one.",
+          "$ref": "#/$defs/ProjectId"
+        },
+        "prompt": {
+          "description": "The session's first prompt, sent once it is created; absent for none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "The provider the session runs on; the machine must have an account of it with room.",
+          "$ref": "#/$defs/Provider"
+        }
+      },
+      "required": [
+        "project_id",
+        "provider"
+      ]
+    },
+    "PlacementState": {
+      "description": "Where a [`Placement`] stands.",
+      "oneOf": [
+        {
+          "description": "No machine takes it now; the hub tries again whenever a machine connects or changes.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "description": "Why, for the person, such as \"no online machine has herder cloned\".",
+              "type": "string"
+            },
+            "reason": {
+              "description": "Why, by the first placement rule no machine passes.",
+              "$ref": "#/$defs/WaitReason"
+            },
+            "state": {
+              "type": "string",
+              "const": "waiting"
+            }
+          },
+          "required": [
+            "state",
+            "reason",
+            "message"
+          ]
+        },
+        {
+          "description": "The hub sent it to `host_id`, which is creating the session.",
+          "type": "object",
+          "properties": {
+            "host_id": {
+              "description": "The machine.",
+              "$ref": "#/$defs/HostId"
+            },
+            "state": {
+              "type": "string",
+              "const": "starting"
+            }
+          },
+          "required": [
+            "state",
+            "host_id"
+          ]
+        },
+        {
+          "description": "The session exists.",
+          "type": "object",
+          "properties": {
+            "host_id": {
+              "description": "The machine it runs on.",
+              "$ref": "#/$defs/HostId"
+            },
+            "session_id": {
+              "description": "The session.",
+              "$ref": "#/$defs/SessionId"
+            },
+            "state": {
+              "type": "string",
+              "const": "placed"
+            }
+          },
+          "required": [
+            "state",
+            "host_id",
+            "session_id"
+          ]
+        }
+      ]
+    },
     "PrState": {
       "description": "Lifecycle state of a pull request.",
       "oneOf": [
@@ -2659,7 +2865,46 @@
           ]
         },
         {
-          "description": "`delete_schedule` applied, as the `applied` result.",
+          "description": "A placed session, answering `place_session`, as the `placement` result.",
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "placement"
+            },
+            "placement": {
+              "description": "The request and where it stands.",
+              "$ref": "#/$defs/Placement"
+            }
+          },
+          "required": [
+            "outcome",
+            "placement"
+          ]
+        },
+        {
+          "description": "Every placed session, answering `list_placements`, as the `placements` result.",
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "placements"
+            },
+            "placements": {
+              "description": "The requests, oldest first.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Placement"
+              }
+            }
+          },
+          "required": [
+            "outcome",
+            "placements"
+          ]
+        },
+        {
+          "description": "`delete_schedule` or `cancel_placement` applied, as the `applied` result.",
           "type": "object",
           "properties": {
             "outcome": {
@@ -3409,6 +3654,46 @@
     "UserId": {
       "description": "Identifies a named user of a daemon; a ULID string, opaque to receivers.",
       "type": "string"
+    },
+    "WaitReason": {
+      "description": "Why a [`Placement`] waits: the first placement rule no machine passes.",
+      "oneOf": [
+        {
+          "description": "The hub's Scheduled jobs integration is off, so it places nothing.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "No machine ticked in the integration, owned by one of the hub's owners and with the\nperson as an owner or member, is online.",
+          "type": "string",
+          "const": "no_machine"
+        },
+        {
+          "description": "None of those meets the `needs`.",
+          "type": "string",
+          "const": "needs"
+        },
+        {
+          "description": "None of those has the project cloned.",
+          "type": "string",
+          "const": "not_cloned"
+        },
+        {
+          "description": "None of those has an account of the provider.",
+          "type": "string",
+          "const": "no_account"
+        },
+        {
+          "description": "Every account of the provider on those has hit its limit.",
+          "type": "string",
+          "const": "no_room"
+        },
+        {
+          "description": "The machines that fit refused it or did not answer; the hub tries them again a minute\nlater.",
+          "type": "string",
+          "const": "refused"
+        }
+      ]
     },
     "WireGuardEnrollment": {
       "description": "A device's enrollment with a hub's WireGuard endpoint, answering `enroll_wireguard`: with\nthe private key it kept, a complete WireGuard peer config.",
