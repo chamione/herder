@@ -69,6 +69,9 @@ struct State {
     connection: Option<(u64, mpsc::UnboundedSender<Ask>)>,
     /// Connections attached so far, to number the next.
     attached: u64,
+    /// Why the host's connections to its hub keep failing, and since when; `None` once the
+    /// hub answered on one. See [`HostSecrets::hub_failed`].
+    trouble: Option<(String, Instant)>,
     cache: HashMap<(SecretUse, SecretRef), Cached>,
 }
 
@@ -187,6 +190,7 @@ impl HostSecrets {
             state.cliproxyapi_through = None;
             state.cache.clear();
             state.connection = None;
+            state.trouble = None;
             drop(state);
             self.reconnected.send_replace(());
             self.set_provider_logins(Vec::new());
@@ -220,6 +224,40 @@ impl HostSecrets {
             (Some(url), _) => Some(pin::Target::Url(url.clone())),
             (None, Some(through)) => Some(pin::Target::Hub(through.clone())),
             (None, None) => None,
+        }
+    }
+
+    /// Records that a connection to the hub ended with `error`, or never opened. The trouble
+    /// lasts from the first such failure until the hub answers on a connection
+    /// ([`HostSecrets::hub_answered`]): a hub that says hello and then nothing more still fails.
+    pub(super) fn hub_failed(&self, error: String) {
+        let mut state = self.lock();
+        let since = state
+            .trouble
+            .take()
+            .map_or_else(Instant::now, |(_, since)| since);
+        state.trouble = Some((error, since));
+    }
+
+    /// Records that the hub answered on the open connection after its hello.
+    pub(super) fn hub_answered(&self) {
+        self.lock().trouble = None;
+    }
+
+    /// Why this host has no account `account_id` from its hub: the error its connections
+    /// to the hub keep failing with, and for how long, when they do; or that the hub, which
+    /// answers, does not list it.
+    pub fn hub_account_missing(&self, account_id: &str) -> String {
+        match &self.lock().trouble {
+            Some((error, since)) => format!(
+                "account {account_id} comes from the hub, which has not answered this host for \
+                 {}: {error}; this host keeps trying",
+                human(since.elapsed())
+            ),
+            None => format!(
+                "account {account_id} comes from the hub, which this host does not have it \
+                 from now; trying again shortly"
+            ),
         }
     }
 
@@ -471,6 +509,16 @@ fn refusal(code: SecretErrorCode, message: &str) -> SecretError {
         message: message.to_owned(),
         secret: None,
         candidates: Vec::new(),
+    }
+}
+
+/// `elapsed` as [`HostSecrets::hub_account_missing`] gives it: `40 s`, `12 min`, `19 h`.
+fn human(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{} min", secs / 60),
+        _ => format!("{} h", secs / 3600),
     }
 }
 
@@ -753,5 +801,57 @@ mod tests {
         let (_attached, _asks) = secrets.attach();
         let error = secrets.list().await.unwrap_err();
         assert_eq!(error.code, SecretErrorCode::HubUnreachable);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_missing_hub_account_says_why_the_hub_has_not_answered() {
+        let secrets = HostSecrets::default();
+        secrets.set_linked(true);
+        // Just after the daemon starts, nothing went wrong yet.
+        assert!(
+            secrets
+                .hub_account_missing("hub-claude")
+                .ends_with("trying again shortly")
+        );
+
+        // A hub that says hello and then nothing more keeps failing, from the first time.
+        secrets.hub_failed("the hub stopped answering for 15s".to_owned());
+        tokio::time::advance(Duration::from_secs(19 * 3600)).await;
+        let _attached = secrets.attach();
+        secrets.hub_failed("the hub stopped answering for 15s".to_owned());
+        assert_eq!(
+            secrets.hub_account_missing("hub-claude"),
+            "account hub-claude comes from the hub, which has not answered this host for 19 h: \
+             the hub stopped answering for 15s; this host keeps trying"
+        );
+
+        // Once the hub answers, the hub's own list is why.
+        secrets.hub_answered();
+        assert!(
+            secrets
+                .hub_account_missing("hub-claude")
+                .ends_with("trying again shortly")
+        );
+        secrets.hub_failed("connection refused".to_owned());
+        assert!(
+            secrets
+                .hub_account_missing("hub-claude")
+                .contains("for 0 s: connection refused")
+        );
+        // Unlinking forgets it.
+        secrets.set_linked(false);
+        secrets.set_linked(true);
+        assert!(
+            secrets
+                .hub_account_missing("hub-claude")
+                .ends_with("trying again shortly")
+        );
+    }
+
+    #[test]
+    fn elapsed_time_reads_in_its_largest_unit() {
+        assert_eq!(human(Duration::from_secs(40)), "40 s");
+        assert_eq!(human(Duration::from_secs(12 * 60 + 5)), "12 min");
+        assert_eq!(human(Duration::from_secs(19 * 3600 + 15 * 60)), "19 h");
     }
 }

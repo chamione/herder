@@ -3793,6 +3793,40 @@ async fn accounts_and_secret_requests_work_while_a_thousand_sessions_are_blocked
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_hub_account_says_why_the_hub_has_not_answered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host_dir = tmp.path().join("host");
+    std::fs::create_dir_all(&host_dir).unwrap();
+    let hub = Hub::start(&tmp.path().join("hub"), 0).await;
+    let mut config = hub.config();
+    // Where the hub should be, something takes each connection and drops it.
+    let gate = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    config.address = gate.local_addr().unwrap().to_string();
+    let drop_all = tokio::spawn(async move {
+        loop {
+            drop(gate.accept().await.unwrap());
+        }
+    });
+    let host = HostDaemon::start(&host_dir, config).await;
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let message = loop {
+        let message = host.secrets.hub_account_missing("hub-claude");
+        if message.contains("has not answered this host") {
+            break message;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no reason given: {message}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(message.ends_with("; this host keeps trying"), "{message}");
+    host.runtime.kill().await;
+    drop_all.abort();
+    hub.runtime.kill().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_reconnects_cannot_steal_the_relay_or_request_secrets() {
     let tmp = tempfile::tempdir().unwrap();
     let host_dir = tmp.path().join("host");

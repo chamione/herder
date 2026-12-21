@@ -196,6 +196,8 @@ impl Replicator {
             let err = result
                 .err()
                 .unwrap_or_else(|| anyhow!("the hub closed the connection"));
+            // Sessions missing their hub accounts say why.
+            self.secrets.hub_failed(format!("{err:#}"));
             if attempt == 0 {
                 warn!(hub = %self.hub.address, "hub control paused, retrying in {wait:?}: {err:#}");
             } else {
@@ -326,7 +328,9 @@ impl Replicator {
 
                     frame = ws.next() => {
                         heard = Instant::now();
-                        match frame.context("the hub closed the connection")?? {
+                        let frame = frame.context("the hub closed the connection")??;
+                        self.secrets.hub_answered();
+                        match frame {
                             Message::Text(text) => match serde_json::from_str(&text)? {
                                 HubMessage::ProviderLogins { logins } => {
                                     self.secrets.set_provider_logins(logins);

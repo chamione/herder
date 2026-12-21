@@ -663,16 +663,16 @@ impl Inner {
     /// Why `account_id`, which is not an account now, cannot run a turn. Hub or a hub login on
     /// a host linked to a hub is `unreachable`: the host has yet to have it from the hub, as just
     /// after the daemon starts, or the hub no longer lists it, so failover moves the session
-    /// or it retries once the hub may be reached again. Any other is `fatal`.
+    /// or it retries once the hub may be reached again; the message says why the hub has not
+    /// answered when it has not. Any other is `fatal`.
     pub(super) fn missing_account(&self, account_id: &AccountId) -> TurnError {
-        let linked = self.secrets.get().is_some_and(|secrets| secrets.linked());
-        if linked && is_hub_account(account_id) {
+        let secrets = self.secrets.get().filter(|secrets| secrets.linked());
+        if let Some(secrets) = secrets
+            && is_hub_account(account_id)
+        {
             return TurnError {
                 class: ErrorClass::Unreachable,
-                message: format!(
-                    "account {account_id} comes from the hub, which this host does not have it \
-                     from now; trying again shortly"
-                ),
+                message: secrets.hub_account_missing(account_id.as_str()),
             };
         }
         TurnError {
