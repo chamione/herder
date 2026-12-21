@@ -25,9 +25,13 @@ pub fn bar(ui: Ui, percent: u8, width: u16) -> Line<'static> {
     } else {
         ui.theme.border_subtle
     };
-    // Whole cells, and any use at all shows.
+    // Whole cells, and any use at all shows, in a bar with room for it.
     let full = (cells * usize::from(percent) + 50) / 100;
-    let full = if percent > 0 { full.max(1) } else { 0 };
+    let full = if percent > 0 {
+        full.max(1).min(cells)
+    } else {
+        0
+    };
     Line::from(vec![
         Span::styled(ui.glyphs.usage_full.repeat(full), Style::new().fg(color)),
         Span::styled(
@@ -72,6 +76,8 @@ mod tests {
         // Any use shows: a cell of fill.
         assert_eq!(bar(ui, 1, 10).spans[0].content, "━");
         assert_eq!(bar(ui, 50, 10).spans[0].content, "━━━━━");
+        // No room for a bar: only the percentage.
+        assert_eq!(super::super::line_width(&bar(ui, 1, 0)), 5);
         // One row each: no block glyph that fills its cell to the next row's.
         assert!(
             !bar(ui, 50, 10)
