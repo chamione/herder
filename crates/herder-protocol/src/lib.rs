@@ -18,6 +18,7 @@ mod bytes;
 mod client;
 pub mod deflate;
 mod event;
+pub mod hub_sessions;
 mod ids;
 mod people;
 mod project;
@@ -52,6 +53,10 @@ pub use event::{
     AgentMessage, Answer, Answerer, ApprovalDecision, ApprovalOutcome, ArtifactVersion, CiStatus,
     ErrorClass, EscalationReason, Event, EventBody, FollowUp, FollowUpReason, Item, ItemBody,
     Mergeable, PrState, PullRequest, ReviewStatus, Route, SessionStatus, TitleSource, TurnError,
+};
+pub use hub_sessions::{
+    HubMachine, HubSessions, HubSessionsOutcome, HubSessionsRequest, SessionMessage,
+    SessionMessageOutcome, SessionMessageRefusal, SessionMessageResult,
 };
 pub use ids::{
     AccountId, ApprovalId, ArtifactEditId, ArtifactId, ArtifactVersionId, AttachmentId, BotId,

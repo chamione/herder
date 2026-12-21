@@ -383,11 +383,14 @@ impl SessionManager {
     /// `overview`: the daemon as its apps see it.
     async fn overview(&self, caller: SessionId) -> Result<OverviewOutput, ToolError> {
         let overview = self.control()?.overview().await.map_err(tool_error)?;
+        let (machines, machines_unavailable) = self.hub_machines(&caller).await;
         Ok(OverviewOutput {
             you: caller,
             sessions: overview.sessions,
             projects: overview.projects,
             accounts: overview.accounts,
+            machines,
+            machines_unavailable,
         })
     }
 
@@ -727,6 +730,26 @@ impl SessionManager {
             .agent_message(&caller, input.message_id)
             .await
             .map_err(tool_error)?;
+        // A session this host does not have may be on another machine of its hub.
+        let here = self
+            .inner
+            .journal
+            .session(input.session_id.clone())
+            .await
+            .map_err(|err| tool_internal(format!("{err:#}")))?
+            .is_some();
+        if !here
+            && let Some(sent) = self
+                .send_hub_session(
+                    &caller,
+                    &input.session_id,
+                    input.text.clone(),
+                    message.clone(),
+                )
+                .await
+        {
+            return sent;
+        }
         self.deliver_agent_message(&input.session_id, input.text, message)
             .await
             .map_err(tool_error)

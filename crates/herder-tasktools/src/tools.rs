@@ -412,11 +412,13 @@ impl From<EscalateInput> for EscalateArgs {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EscalateOutput {}
 
-/// Send a message to an existing independent session on the same daemon.
+/// Send a message to an existing independent session, on this machine or, through the hub,
+/// another.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendSessionInput {
-    /// Destination session ID on this host; never your own session.
+    /// Destination session ID, on this host or another machine of its hub (`overview` lists
+    /// them); never your own session.
     pub session_id: SessionId,
     /// Message text. The recipient sees it as an agent message, not human instructions.
     pub text: String,
@@ -424,7 +426,7 @@ pub struct SendSessionInput {
     pub message_id: String,
 }
 
-/// Acceptance of a same-host agent message, not a promise of a reply.
+/// Acceptance of an agent message, not a promise of a reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SendSessionOutput {
     /// Whether the message was accepted behind an active turn or an existing queued prompt.
@@ -473,7 +475,8 @@ pub struct PublishOutput {
 #[serde(deny_unknown_fields)]
 pub struct OverviewInput {}
 
-/// Result of `overview`: what this host's herder daemon holds, as its apps see it.
+/// Result of `overview`: what this host's herder daemon holds, as its apps see it, and the
+/// sessions of its hub's other machines.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OverviewOutput {
     /// Your own session.
@@ -484,6 +487,14 @@ pub struct OverviewOutput {
     pub projects: Vec<Project>,
     /// Every account sessions may run on, with its usage.
     pub accounts: Vec<Account>,
+    /// Every other machine of this host's hub with its sessions, as the person who prompted
+    /// you may see them; reach one with `send_session`. Empty without a hub.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<herder_protocol::HubMachine>,
+    /// Why `machines` is missing though this host has a hub, such as the hub being out of
+    /// reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machines_unavailable: Option<String>,
 }
 
 /// Arguments of `secrets`: none.

@@ -112,6 +112,32 @@ The owner has not reviewed these yet. Change them here before they are built:
 - No memory shared across people at first. The agent prompt and the repo play that role.
 - A visible session the agent starts is owned by its person, as if they had started it.
 
+### Decided in P39.4
+
+- A host carries both over its replication connection for the person who prompted the
+  agent's session (`acts_for`), as it carries schedule commands (P36.8):
+  `list_hub_sessions`, answered with `hub_sessions`, and `session_message`, answered with
+  `session_message_result` (`herder_protocol::hub_sessions`). The hub takes them only from a
+  host one of its owners owns, for a person on the hub; a person a machine knows only as a
+  per-daemon user, not by passkey, is refused before anything reaches the hub.
+- `overview` keeps this host's `sessions` and adds `machines`: every other machine that
+  replicates to the hub, whether it is online, and its sessions as the hub's index summarizes
+  them (title, project, status, branch, PRs, parent, task; the summary once P39.3 adds it to
+  the index). A person on the hub sees every machine's sessions, as in their own app. With
+  the hub out of reach or the person refused, `machines_unavailable` says why and the call
+  still succeeds. Without a hub neither field is present.
+- `send_session` to a session this host does not have goes through the hub when the host
+  has one. The sending host works out the message (sender, `message_id`, hop count,
+  permission ceiling) from the sender's journal as for a local one; the hub forwards it, under
+  an id of its own, to the host that has the session now; that host delivers it for the
+  person with their role there, refusing a person it does not know, and then applies the same
+  dedupe, permission check and hop limit as for a local message. A member reaches only
+  machines they are on.
+- The hub refuses a message itself: `not_found` when no other machine has the session,
+  `host_busy` (60 s) when its machine is offline, `not_allowed` when its machine is not an
+  owner's. The sender waits up to 60 seconds for the result, `overview` up to 10 for the
+  index; a retry with the same `message_id` delivers once.
+
 ## Contract changes
 
 | Contract | Change |

@@ -9,6 +9,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+#[path = "protocol/hub_sessions.rs"]
+mod hub_sessions;
 #[path = "protocol/schedules.rs"]
 mod schedules;
 
@@ -4524,6 +4526,7 @@ fn host_fixtures() -> Vec<HostMessage> {
     }));
     messages.extend(child_traffic().into_iter().map(ChildTraffic::into_host));
     messages.extend(schedules::host());
+    messages.extend(hub_sessions::host());
     messages
 }
 
@@ -4706,6 +4709,26 @@ fn hub_fixtures() -> Vec<HubMessage> {
     }));
     messages.extend(child_traffic().into_iter().map(ChildTraffic::into_hub));
     messages.extend(schedules::hub());
+    messages.extend(hub_sessions::hub());
+    // The hub's index lists sessions as hosts summarize them, with every value of theirs.
+    let sessions = host_fixtures()
+        .into_iter()
+        .filter_map(|message| match message {
+            HostMessage::Session(summary) => Some(summary),
+            _ => None,
+        })
+        .collect();
+    messages.push(HubMessage::HubSessions(HubSessions {
+        request_id: 5,
+        outcome: HubSessionsOutcome::Listed {
+            machines: vec![HubMachine {
+                host_id: HostId::new("01J9LINUX"),
+                name: "Box".into(),
+                online: false,
+                sessions,
+            }],
+        },
+    }));
     messages
 }
 

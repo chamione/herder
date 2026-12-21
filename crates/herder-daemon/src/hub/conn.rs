@@ -830,6 +830,15 @@ async fn receive(
                 Some(answer) => answer,
                 None => continue,
             },
+            Ok(HostMessage::ListHubSessions(request)) => {
+                HubMessage::HubSessions(super::hub_sessions::list(shared, host, request).await)
+            }
+            Ok(
+                message @ (HostMessage::SessionMessage(_) | HostMessage::SessionMessageResult(_)),
+            ) => match super::hub_sessions::host_message(shared, host, message).await {
+                Some(answer) => answer,
+                None => continue,
+            },
             Ok(HostMessage::Unknown) => continue,
             Err(err) => return fail(ws, bad(&err)).await,
         };

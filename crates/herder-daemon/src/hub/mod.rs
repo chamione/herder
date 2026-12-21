@@ -65,6 +65,7 @@ pub(crate) mod edits;
 mod fleet;
 mod host_secrets;
 mod hub_commands;
+mod hub_sessions;
 mod icons;
 pub mod install;
 mod link;
@@ -166,6 +167,8 @@ struct Shared {
     schedules: Arc<schedules::Schedules>,
     /// Children on other machines, placed on hosts and carried between them.
     children: children::Children,
+    /// Messages to sessions on other machines the hub forwarded and has no result of yet.
+    session_messages: hub_sessions::SessionMessages,
 }
 
 impl Shared {
@@ -262,6 +265,7 @@ impl Server {
                 web: Arc::default(),
                 schedules,
                 children,
+                session_messages: hub_sessions::SessionMessages::default(),
             }),
         }
     }

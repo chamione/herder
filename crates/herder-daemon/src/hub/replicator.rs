@@ -380,6 +380,11 @@ impl Replicator {
                                 | HubMessage::ChildUpdateAck(_)) => {
                                     self.sessions.child_message(message).await;
                                 }
+                                message @ (HubMessage::HubSessions(_)
+                                | HubMessage::SessionMessage(_)
+                                | HubMessage::SessionMessageResult(_)) => {
+                                    self.sessions.hub_session_message(message).await;
+                                }
                                 message => link.receive(message)?,
                             },
                             Message::Close(_) => bail!("the hub closed the connection"),
@@ -1041,7 +1046,11 @@ impl Link {
             | HubMessage::ChildCommand(_)
             | HubMessage::ChildCommandResult(_)
             | HubMessage::ChildUpdate(_)
-            | HubMessage::ChildUpdateAck(_) => {}
+            | HubMessage::ChildUpdateAck(_)
+            // So are sessions on other machines.
+            | HubMessage::HubSessions(_)
+            | HubMessage::SessionMessage(_)
+            | HubMessage::SessionMessageResult(_) => {}
         }
         Ok(())
     }

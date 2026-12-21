@@ -162,6 +162,10 @@ impl Host {
             | HubMessage::RunLease { .. }
             | HubMessage::RunWithdrawn { .. }
             | HubMessage::ScheduleCommandResult(_)
+            // Nor does the hub's session index, or a message to a session on another machine.
+            | HubMessage::HubSessions(_)
+            | HubMessage::SessionMessage(_)
+            | HubMessage::SessionMessageResult(_)
             | HubMessage::Unknown => Vec::new(),
         }
     }
@@ -301,6 +305,9 @@ impl Hub {
             | HostMessage::RunUpdate { .. }
             | HostMessage::ReleaseRun { .. }
             | HostMessage::ScheduleCommand(_)
+            | HostMessage::ListHubSessions(_)
+            | HostMessage::SessionMessage(_)
+            | HostMessage::SessionMessageResult(_)
             | HostMessage::Unknown => Vec::new(),
         }
     }

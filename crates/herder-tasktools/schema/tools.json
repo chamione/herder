@@ -139,7 +139,7 @@
     },
     {
       "name": "send_session",
-      "description": "Send a message to another existing session on this host. Its agent receives an attributed prompt through its normal queue; no new session or automatic reply is created. Supply a stable message_id and reuse it when retrying. Cannot send to yourself, an archived/moved session, or an agent with higher permissions. Relay chains are bounded. Do not repeatedly acknowledge or bounce messages. Existing child send/status/wait_for behavior is unchanged.",
+      "description": "Send a message to another existing session, on this host or on another machine of its hub, as `overview` lists them. Its agent receives an attributed prompt through its normal queue; no new session or automatic reply is created. On another machine it goes as the person who prompted your session, with their role there, and fails `host_busy` while that machine is offline. Supply a stable message_id and reuse it when retrying. Cannot send to yourself, an archived/moved session, or an agent with higher permissions. Relay chains are bounded. Do not repeatedly acknowledge or bounce messages. Existing child send/status/wait_for behavior is unchanged.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -148,7 +148,7 @@
             "type": "string"
           },
           "session_id": {
-            "description": "Destination session ID on this host; never your own session.",
+            "description": "Destination session ID, on this host or another machine of its hub (`overview` lists\nthem); never your own session.",
             "type": "string"
           },
           "text": {
@@ -723,7 +723,7 @@
     },
     {
       "name": "overview",
-      "description": "Snapshot of the herder daemon you run in, as its apps see it: `you`, your own session's id; every session on this host with its status, title, project and queue; every project; and every account with its usage. Use it to find the ids the command tool takes. Returns at once.",
+      "description": "Snapshot of the herder daemon you run in, as its apps see it: `you`, your own session's id; every session on this host with its status, title, project and queue; every project; every account with its usage; and, when this host has a hub, `machines`: every other machine of the hub, whether it is online, and its sessions with title, project, status, branch and pull requests, as the person who prompted you may see them. Use it to find the ids the command tool takes. Returns at once.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false
@@ -858,6 +858,392 @@
                 "usage"
               ]
             }
+          },
+          "machines": {
+            "description": "Every other machine of this host's hub with its sessions, as the person who prompted\nyou may see them; reach one with `send_session`. Empty without a hub.",
+            "type": "array",
+            "items": {
+              "description": "A machine of the hub with the sessions it has now, as the hub's index holds them.",
+              "type": "object",
+              "properties": {
+                "host_id": {
+                  "description": "The machine.",
+                  "type": "string"
+                },
+                "name": {
+                  "description": "Its display name.",
+                  "type": "string"
+                },
+                "online": {
+                  "description": "Whether it is connected to the hub now; a session on a machine that is not can be\nlisted but not reached.",
+                  "type": "boolean"
+                },
+                "sessions": {
+                  "description": "Its sessions, ordered by session id, archived ones included.",
+                  "type": "array",
+                  "items": {
+                    "description": "A session as the fleet index lists it.",
+                    "type": "object",
+                    "properties": {
+                      "branch": {
+                        "description": "Branch the session's worktree has checked out, or had when it was removed; absent for\na session that works in its folder itself.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "chat": {
+                        "description": "Whether the session is a chat, about no project.",
+                        "type": "boolean"
+                      },
+                      "head_seq": {
+                        "description": "Seq of the session's latest event on the host; the hub is caught up once it holds it.",
+                        "type": "integer",
+                        "format": "uint64",
+                        "minimum": 0
+                      },
+                      "origin": {
+                        "description": "The bot that started the session; absent when the apps or an agent did.",
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "bot_id": {
+                            "description": "The bot, on the session's host.",
+                            "type": "string"
+                          },
+                          "by": {
+                            "description": "Who wrote the message that started it, by their allowlist display name.",
+                            "type": "string"
+                          },
+                          "kind": {
+                            "description": "The chat.",
+                            "oneOf": [
+                              {
+                                "description": "A Slack app, connected over Socket Mode.",
+                                "type": "string",
+                                "const": "slack"
+                              },
+                              {
+                                "description": "A Telegram bot.",
+                                "type": "string",
+                                "const": "telegram"
+                              }
+                            ]
+                          },
+                          "place": {
+                            "description": "Where they wrote it.",
+                            "oneOf": [
+                              {
+                                "description": "A direct message with the bot.",
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "const": "direct"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ]
+                              },
+                              {
+                                "description": "A channel or group, or a thread in one.",
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "description": "The channel's name, as the chat showed it when the session started, such as\n`general`; its id when the chat gave no name.",
+                                    "type": "string"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "channel"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "name"
+                                ]
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "bot_id",
+                          "kind",
+                          "by",
+                          "place"
+                        ]
+                      },
+                      "parent": {
+                        "description": "Primary session of the task this session is a child of; absent for a top-level session.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "parent_host": {
+                        "description": "Host the parent runs on when it lives on another machine; absent when the parent, if\nany, is a session of the same host.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "project_id": {
+                        "description": "Project of the session's repository, as resolved under the host's current config; for\na chat, the local project id of its folder, which no project has.",
+                        "type": "string"
+                      },
+                      "prs": {
+                        "description": "Every pull request tracked for the session.",
+                        "type": "array",
+                        "items": {
+                          "description": "A GitHub pull request tracked for a session.",
+                          "type": "object",
+                          "properties": {
+                            "ci": {
+                              "description": "Combined status of required checks.",
+                              "oneOf": [
+                                {
+                                  "description": "No checks reported.",
+                                  "type": "string",
+                                  "const": "none"
+                                },
+                                {
+                                  "description": "Checks still running.",
+                                  "type": "string",
+                                  "const": "pending"
+                                },
+                                {
+                                  "description": "Every check passed.",
+                                  "type": "string",
+                                  "const": "passing"
+                                },
+                                {
+                                  "description": "At least one check failed.",
+                                  "type": "string",
+                                  "const": "failing"
+                                }
+                              ]
+                            },
+                            "head_branch": {
+                              "description": "Branch the pull request merges from, as a short name; absent from events journaled\nbefore herder recorded it.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "head_sha": {
+                              "description": "Commit the pull request's branch points at; absent from events journaled before herder\nrecorded it.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "mergeable": {
+                              "description": "Whether it can merge cleanly.",
+                              "oneOf": [
+                                {
+                                  "description": "Merges cleanly.",
+                                  "type": "string",
+                                  "const": "clean"
+                                },
+                                {
+                                  "description": "Has conflicts with its base.",
+                                  "type": "string",
+                                  "const": "conflicting"
+                                },
+                                {
+                                  "description": "GitHub has not computed it yet.",
+                                  "type": "string",
+                                  "const": "unknown"
+                                }
+                              ]
+                            },
+                            "number": {
+                              "description": "Number in the session's repository.",
+                              "type": "integer",
+                              "format": "uint64",
+                              "minimum": 0
+                            },
+                            "review": {
+                              "description": "Review verdict.",
+                              "oneOf": [
+                                {
+                                  "description": "No review required or given.",
+                                  "type": "string",
+                                  "const": "none"
+                                },
+                                {
+                                  "description": "Waiting for a required review.",
+                                  "type": "string",
+                                  "const": "required"
+                                },
+                                {
+                                  "description": "Approved.",
+                                  "type": "string",
+                                  "const": "approved"
+                                },
+                                {
+                                  "description": "A reviewer requested changes.",
+                                  "type": "string",
+                                  "const": "changes_requested"
+                                }
+                              ]
+                            },
+                            "state": {
+                              "description": "Lifecycle state.",
+                              "oneOf": [
+                                {
+                                  "description": "Draft, not ready for review.",
+                                  "type": "string",
+                                  "const": "draft"
+                                },
+                                {
+                                  "description": "Open for review.",
+                                  "type": "string",
+                                  "const": "open"
+                                },
+                                {
+                                  "description": "Merged.",
+                                  "type": "string",
+                                  "const": "merged"
+                                },
+                                {
+                                  "description": "Closed without merging.",
+                                  "type": "string",
+                                  "const": "closed"
+                                }
+                              ]
+                            },
+                            "title": {
+                              "description": "Title.",
+                              "type": "string"
+                            },
+                            "unresolved_threads": {
+                              "description": "Review threads not yet resolved; absent from events journaled before herder recorded\nit.",
+                              "type": [
+                                "integer",
+                                "null"
+                              ],
+                              "format": "uint32",
+                              "minimum": 0
+                            },
+                            "url": {
+                              "description": "Web URL.",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "number",
+                            "url",
+                            "title",
+                            "state",
+                            "ci",
+                            "review",
+                            "mergeable"
+                          ]
+                        }
+                      },
+                      "repo": {
+                        "description": "Absolute path of the repository on the host.",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "description": "The session.",
+                        "type": "string"
+                      },
+                      "status": {
+                        "description": "Current status.",
+                        "oneOf": [
+                          {
+                            "description": "Waiting for a prompt.",
+                            "type": "string",
+                            "const": "idle"
+                          },
+                          {
+                            "description": "The agent is working, or waiting for its primary session to answer an approval or question.",
+                            "type": "string",
+                            "const": "running"
+                          },
+                          {
+                            "description": "A prompt waits for host capacity or its reported usage reset (retry_at); the turn starts, and the\nstatus becomes `running`, once it does. Survives a daemon restart, and the prompt keeps\nits place in the host's queue.",
+                            "type": "string",
+                            "const": "waiting_for_capacity"
+                          },
+                          {
+                            "description": "Blocked on a user: an approval or question routed or escalated to the user, or a failed turn to act on.",
+                            "type": "string",
+                            "const": "needs_you"
+                          },
+                          {
+                            "description": "Its account needs logging in again (`Account.needs_login`): prompts sent meanwhile are\nheld in the queue instead of starting turns that would fail, and run in order once the\naccount is logged in again or the session switches to another account.",
+                            "type": "string",
+                            "const": "needs_login"
+                          },
+                          {
+                            "description": "Cannot continue without intervention.",
+                            "type": "string",
+                            "const": "error"
+                          },
+                          {
+                            "description": "Put away by a user; read-only.",
+                            "type": "string",
+                            "const": "archived"
+                          },
+                          {
+                            "description": "Handed off to another host; read-only here.",
+                            "type": "string",
+                            "const": "moved"
+                          }
+                        ]
+                      },
+                      "task": {
+                        "description": "Short label of the session's task.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "title": {
+                        "description": "The session's current title; absent until it has one.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "updated_at": {
+                        "description": "`at` of the session's latest event.",
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    },
+                    "required": [
+                      "session_id",
+                      "project_id",
+                      "repo",
+                      "status",
+                      "prs",
+                      "head_seq",
+                      "updated_at"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "host_id",
+                "name",
+                "online",
+                "sessions"
+              ]
+            }
+          },
+          "machines_unavailable": {
+            "description": "Why `machines` is missing though this host has a hub, such as the hub being out of\nreach.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "projects": {
             "description": "Every project with a clone on this host.",

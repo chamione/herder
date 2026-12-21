@@ -440,6 +440,48 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "Ask the hub for its other machines' sessions, for one of the host's people; answered\nwith [`HubMessage::HubSessions`].",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "list_hub_sessions"
+        }
+      },
+      "$ref": "#/$defs/HubSessionsRequest",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "A `send_session` from one of the host's sessions to a session on another machine; the\nhub answers with [`HubMessage::SessionMessageResult`].",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session_message"
+        }
+      },
+      "$ref": "#/$defs/SessionMessage",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "This host's answer to a [`HubMessage::SessionMessage`].",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session_message_result"
+        }
+      },
+      "$ref": "#/$defs/SessionMessageResult",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
@@ -474,6 +516,36 @@
     "AccountId": {
       "description": "Identifies a provider account on a host; the name its owner gave it, opaque to receivers.",
       "type": "string"
+    },
+    "AgentMessage": {
+      "description": "Durable provenance for a message sent by another session on this host.",
+      "type": "object",
+      "properties": {
+        "hop_count": {
+          "description": "Trusted relay depth; a human-origin turn starts at zero.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "message_id": {
+          "description": "Caller-chosen stable delivery key, scoped to sender and destination.",
+          "type": "string"
+        },
+        "permission_ceiling": {
+          "description": "Maximum permissions this message may exercise, retained while queued.",
+          "$ref": "#/$defs/PermissionMode"
+        },
+        "sender_session_id": {
+          "description": "Session authenticated by the caller's MCP token, never supplied by its prompt.",
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "sender_session_id",
+        "message_id",
+        "hop_count",
+        "permission_ceiling"
+      ]
     },
     "Answer": {
       "description": "An answer to a question.",
@@ -1667,6 +1739,26 @@
         "secrets"
       ]
     },
+    "HubSessionsRequest": {
+      "description": "A host's request for the hub's session index, for one of its people.",
+      "type": "object",
+      "properties": {
+        "person": {
+          "description": "The person who prompted the session that asked, as the hub knows them.",
+          "$ref": "#/$defs/PersonId"
+        },
+        "request_id": {
+          "description": "Chosen by the host to match the answer.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "request_id",
+        "person"
+      ]
+    },
     "JournalRecord": {
       "description": "One event of a session's journal, exactly as the host stored it.",
       "type": "object",
@@ -2325,6 +2417,161 @@
     "SessionId": {
       "description": "Identifies a session; a ULID string, opaque to receivers.",
       "type": "string"
+    },
+    "SessionMessage": {
+      "description": "A `send_session` from one of a host's sessions to a session on another machine.",
+      "type": "object",
+      "properties": {
+        "message": {
+          "description": "Its sender, key, relay depth and the most it may do, as the sending host worked them\nout from the sender's journal.",
+          "$ref": "#/$defs/AgentMessage"
+        },
+        "person": {
+          "description": "The person who prompted the sending session: the receiving host delivers it only for\na person with a role there.",
+          "$ref": "#/$defs/PersonId"
+        },
+        "request_id": {
+          "description": "Chosen by the sender to match the result: the sending host's own when it sends it, the\nhub's when the hub forwards it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "session_id": {
+          "description": "The session it is for.",
+          "$ref": "#/$defs/SessionId"
+        },
+        "text": {
+          "description": "The message.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id",
+        "person",
+        "session_id",
+        "text",
+        "message"
+      ]
+    },
+    "SessionMessageOutcome": {
+      "description": "What became of a [`SessionMessage`].",
+      "oneOf": [
+        {
+          "description": "The session took it, as `send_session` reports it.",
+          "type": "object",
+          "properties": {
+            "duplicate": {
+              "description": "Whether this sender and key were taken before; no second prompt was made.",
+              "type": "boolean"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "delivered"
+            },
+            "queued": {
+              "description": "Whether it waits behind a running turn or a queued prompt.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "outcome"
+          ]
+        },
+        {
+          "description": "It was not delivered.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "description": "What happened, for the agent.",
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "refused"
+            },
+            "reason": {
+              "description": "Why.",
+              "$ref": "#/$defs/SessionMessageRefusal"
+            }
+          },
+          "required": [
+            "outcome",
+            "reason",
+            "message"
+          ]
+        }
+      ]
+    },
+    "SessionMessageRefusal": {
+      "description": "Why a [`SessionMessage`] was not delivered.",
+      "oneOf": [
+        {
+          "description": "No machine of the hub has the session.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "not_found"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The person may not, the session's permissions exceed the sender's, the relay limit\nis reached, or the key was used for other text.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "not_allowed"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The session's machine is not connected, or did not answer; retry later.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "host_busy"
+            },
+            "retry_after_secs": {
+              "description": "Seconds to wait before retrying.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "reason",
+            "retry_after_secs"
+          ]
+        }
+      ]
+    },
+    "SessionMessageResult": {
+      "description": "How a [`SessionMessage`] went: the receiving host's answer, or the hub's own when it could\nnot forward it.",
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "description": "What happened.",
+          "$ref": "#/$defs/SessionMessageOutcome"
+        },
+        "request_id": {
+          "description": "The message's `request_id`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "request_id",
+        "outcome"
+      ]
     },
     "SessionOrigin": {
       "description": "The bot that started a session, and who it started it for where. Set when the session is\ncreated and never changed; a thread linked to a session later does not make it one.",

@@ -249,6 +249,7 @@ mod attachments;
 mod bot_memory;
 pub mod failover;
 pub mod fork;
+mod hub_sessions;
 pub mod hub_work;
 pub(crate) mod journal;
 mod merge;

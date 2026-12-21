@@ -227,6 +227,11 @@ impl HubWork {
         Ok(settings)
     }
 
+    /// Who uses this host: its people and their roles.
+    pub(crate) fn auth(&self) -> &Arc<Auth> {
+        &self.auth
+    }
+
     /// Who the hub's work runs as here: the host's first owner.
     pub(crate) fn runs_as(&self) -> Option<UserId> {
         self.auth.owner()

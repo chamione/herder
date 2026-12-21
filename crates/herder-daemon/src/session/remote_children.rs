@@ -50,8 +50,9 @@ use std::time::Duration;
 use herder_protocol::{
     AgentMessage, ChildCommand, ChildCommandBody, ChildCommandOutcome, ChildCommandResult,
     ChildRefusal, ChildRequest, ChildRequestRef, ChildSpawn, ChildSpawnOutcome, ChildSpawnResult,
-    ChildUpdate, ChildUpdateBody, Cursor, EventBody, HostId, HostMessage, HubMessage, Need,
-    PermissionMode, Provider, Seq, SessionId, SessionStatus,
+    ChildUpdate, ChildUpdateBody, Cursor, EventBody, HostId, HostMessage, HubMessage,
+    HubSessionsOutcome, Need, PermissionMode, Provider, Seq, SessionId, SessionMessageOutcome,
+    SessionStatus,
 };
 use herder_store::Session;
 use herder_tasktools::{
@@ -114,6 +115,15 @@ struct State {
     updates: HashMap<SessionId, VecDeque<Unacked>>,
     /// The seq of the latest update told, per child this host runs.
     told: HashMap<SessionId, Seq>,
+    /// This host's agents' asks of other machines' sessions not answered yet, by request id
+    /// ([`super::hub_sessions`]).
+    asks: HashMap<u64, Asked>,
+}
+
+/// An `overview` or `send_session` waiting for the hub.
+pub(super) enum Asked {
+    Sessions(oneshot::Sender<HubSessionsOutcome>),
+    Message(oneshot::Sender<SessionMessageOutcome>),
 }
 
 /// A spawn sent to the hub and not answered yet.
@@ -166,6 +176,7 @@ impl Drop for Connected {
         }
         // Their answers may never come: each caller hears the hub is out of reach.
         state.commands.clear();
+        state.asks.clear();
     }
 }
 
@@ -219,7 +230,7 @@ impl RemoteChildren {
         messages
     }
 
-    fn send(&self, message: HostMessage) {
+    pub(super) fn send(&self, message: HostMessage) {
         self.lock().unsent.push_back(message);
         self.bump();
     }
@@ -255,8 +266,28 @@ impl RemoteChildren {
         self.bump();
     }
 
+    /// Sends the hub the message `message` makes of a new request id, whose answer goes to
+    /// `asked`; `false`, sending nothing, while the hub connection is down.
+    pub(super) fn ask(&self, message: impl FnOnce(u64) -> HostMessage, asked: Asked) -> bool {
+        let request_id = self.requests.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut state = self.lock();
+        if !state.connected {
+            return false;
+        }
+        state.asks.insert(request_id, asked);
+        state.unsent.push_back(message(request_id));
+        drop(state);
+        self.bump();
+        true
+    }
+
+    /// Hands the hub's answer to the request `request_id` to whoever still waits for it.
+    pub(super) fn answered(&self, request_id: u64) -> Option<Asked> {
+        self.lock().asks.remove(&request_id)
+    }
+
     /// Whether this host is linked to a hub, and the connection is up.
-    fn reach(&self) -> (Option<HostId>, bool) {
+    pub(super) fn reach(&self) -> (Option<HostId>, bool) {
         let state = self.lock();
         (state.host.clone(), state.connected)
     }

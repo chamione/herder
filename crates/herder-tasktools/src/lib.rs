@@ -141,9 +141,11 @@ impl Tool {
                  with `host_busy` when the machines that could are busy or unreachable."
             }
             Tool::SendSession => {
-                "Send a message to another existing session on this host. Its agent receives an \
+                "Send a message to another existing session, on this host or on another \
+                 machine of its hub, as `overview` lists them. Its agent receives an \
                  attributed prompt through its normal queue; no new session or automatic reply is \
-                 created. Supply a stable message_id and reuse it when retrying. Cannot send to \
+                 created. On another machine it goes as the person who prompted your session, \
+                 with their role there, and fails `host_busy` while that machine is offline. Supply a stable message_id and reuse it when retrying. Cannot send to \
                  yourself, an archived/moved session, or an agent with higher permissions. \
                  Relay chains are bounded. Do not repeatedly acknowledge or bounce messages. \
                  Existing child send/status/wait_for behavior is unchanged."
@@ -231,7 +233,10 @@ impl Tool {
             Tool::Overview => {
                 "Snapshot of the herder daemon you run in, as its apps see it: `you`, your own \
                  session's id; every session on this host with its status, title, project and \
-                 queue; every project; and every account with its usage. Use it to find the ids \
+                 queue; every project; every account with its usage; and, when this host has a \
+                 hub, `machines`: every other machine of the hub, whether it is online, and its \
+                 sessions with title, project, status, branch and pull requests, as the person \
+                 who prompted you may see them. Use it to find the ids \
                  the command tool takes. Returns at once."
             }
             Tool::Command => {

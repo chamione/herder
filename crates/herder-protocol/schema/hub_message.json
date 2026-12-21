@@ -295,6 +295,48 @@
       ]
     },
     {
+      "description": "The answer to a [`HostMessage::ListHubSessions`].",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "hub_sessions"
+        }
+      },
+      "$ref": "#/$defs/HubSessions",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "A `send_session` for a session of this host, from a session on another machine.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session_message"
+        }
+      },
+      "$ref": "#/$defs/SessionMessage",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "How a [`HostMessage::SessionMessage`] went.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session_message_result"
+        }
+      },
+      "$ref": "#/$defs/SessionMessageResult",
+      "required": [
+        "type"
+      ]
+    },
+    {
       "description": "Run a person's artifact edit request in a fresh editing session on this host. Sent\nonly to a host whose [`HostMessage::ArtifactEditors`] names the person, and again on\neach reconnect until the host reports it finished or failed. The host answers with\n[`HostMessage::ArtifactEditStatus`]: for an edit id it already took, its current\nstatus rather than a second session; for a started edit it no longer knows, `failed`.",
       "type": "object",
       "properties": {
@@ -466,6 +508,36 @@
     }
   ],
   "$defs": {
+    "AgentMessage": {
+      "description": "Durable provenance for a message sent by another session on this host.",
+      "type": "object",
+      "properties": {
+        "hop_count": {
+          "description": "Trusted relay depth; a human-origin turn starts at zero.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "message_id": {
+          "description": "Caller-chosen stable delivery key, scoped to sender and destination.",
+          "type": "string"
+        },
+        "permission_ceiling": {
+          "description": "Maximum permissions this message may exercise, retained while queued.",
+          "$ref": "#/$defs/PermissionMode"
+        },
+        "sender_session_id": {
+          "description": "Session authenticated by the caller's MCP token, never supplied by its prompt.",
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "sender_session_id",
+        "message_id",
+        "hop_count",
+        "permission_ceiling"
+      ]
+    },
     "Answer": {
       "description": "An answer to a question.",
       "oneOf": [
@@ -674,6 +746,61 @@
     "ArtifactVersionId": {
       "description": "Identifies an immutable version of a web artifact; opaque to receivers.",
       "type": "string"
+    },
+    "BotId": {
+      "description": "Identifies a chat bot on a host; the name its owner gave it, opaque to receivers.",
+      "type": "string"
+    },
+    "BotKind": {
+      "description": "The chat a bot is a bot of.",
+      "oneOf": [
+        {
+          "description": "A Slack app, connected over Socket Mode.",
+          "type": "string",
+          "const": "slack"
+        },
+        {
+          "description": "A Telegram bot.",
+          "type": "string",
+          "const": "telegram"
+        }
+      ]
+    },
+    "BotPlace": {
+      "description": "Where in a chat a message to a bot was written.",
+      "oneOf": [
+        {
+          "description": "A direct message with the bot.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "direct"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "A channel or group, or a thread in one.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "description": "The channel's name, as the chat showed it when the session started, such as\n`general`; its id when the chat gave no name.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "channel"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ]
+        }
+      ]
     },
     "Bytes": {
       "description": "Raw bytes, encoded as a standard padded base64 string.",
@@ -1326,6 +1453,31 @@
         }
       ]
     },
+    "CiStatus": {
+      "description": "Combined status of a pull request's checks.",
+      "oneOf": [
+        {
+          "description": "No checks reported.",
+          "type": "string",
+          "const": "none"
+        },
+        {
+          "description": "Checks still running.",
+          "type": "string",
+          "const": "pending"
+        },
+        {
+          "description": "Every check passed.",
+          "type": "string",
+          "const": "passing"
+        },
+        {
+          "description": "At least one check failed.",
+          "type": "string",
+          "const": "failing"
+        }
+      ]
+    },
     "Cursor": {
       "description": "A position in a session's journal.",
       "type": "object",
@@ -1523,6 +1675,121 @@
         "acked"
       ]
     },
+    "HubMachine": {
+      "description": "A machine of the hub with the sessions it has now, as the hub's index holds them.",
+      "type": "object",
+      "properties": {
+        "host_id": {
+          "description": "The machine.",
+          "$ref": "#/$defs/HostId"
+        },
+        "name": {
+          "description": "Its display name.",
+          "type": "string"
+        },
+        "online": {
+          "description": "Whether it is connected to the hub now; a session on a machine that is not can be\nlisted but not reached.",
+          "type": "boolean"
+        },
+        "sessions": {
+          "description": "Its sessions, ordered by session id, archived ones included.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionSummary"
+          }
+        }
+      },
+      "required": [
+        "host_id",
+        "name",
+        "online",
+        "sessions"
+      ]
+    },
+    "HubSessions": {
+      "description": "The hub's answer to a [`HubSessionsRequest`].",
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "description": "What the hub found.",
+          "$ref": "#/$defs/HubSessionsOutcome"
+        },
+        "request_id": {
+          "description": "The request's `request_id`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "request_id",
+        "outcome"
+      ]
+    },
+    "HubSessionsOutcome": {
+      "description": "What a [`HubSessionsRequest`] got.",
+      "oneOf": [
+        {
+          "description": "Every machine that replicates to the hub but the one that asked, with its sessions.",
+          "type": "object",
+          "properties": {
+            "machines": {
+              "description": "Ordered by host id.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HubMachine"
+              }
+            },
+            "outcome": {
+              "type": "string",
+              "const": "listed"
+            }
+          },
+          "required": [
+            "outcome",
+            "machines"
+          ]
+        },
+        {
+          "description": "The hub refused: `forbidden` for a host none of its owners owns or a person not on\nthe hub.",
+          "type": "object",
+          "properties": {
+            "error": {
+              "description": "Why.",
+              "$ref": "#/$defs/ErrorInfo"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "rejected"
+            }
+          },
+          "required": [
+            "outcome",
+            "error"
+          ]
+        }
+      ]
+    },
+    "Mergeable": {
+      "description": "Whether a pull request can merge cleanly.",
+      "oneOf": [
+        {
+          "description": "Merges cleanly.",
+          "type": "string",
+          "const": "clean"
+        },
+        {
+          "description": "Has conflicts with its base.",
+          "type": "string",
+          "const": "conflicting"
+        },
+        {
+          "description": "GitHub has not computed it yet.",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
     "Need": {
       "description": "A fact about a machine that work can require. The project and the provider are always\nrequired besides.",
       "oneOf": [
@@ -1571,6 +1838,31 @@
     "PersonId": {
       "description": "Identifies a person across every daemon that knows them; a UUID string, opaque to receivers.",
       "type": "string"
+    },
+    "PrState": {
+      "description": "Lifecycle state of a pull request.",
+      "oneOf": [
+        {
+          "description": "Draft, not ready for review.",
+          "type": "string",
+          "const": "draft"
+        },
+        {
+          "description": "Open for review.",
+          "type": "string",
+          "const": "open"
+        },
+        {
+          "description": "Merged.",
+          "type": "string",
+          "const": "merged"
+        },
+        {
+          "description": "Closed without merging.",
+          "type": "string",
+          "const": "closed"
+        }
+      ]
     },
     "ProjectId": {
       "description": "Identifies a project across hosts.\n\nFrom a remote, it is the host and repository path, as in `github.com/org/repo`. For a\nrepository without one, it is the host id and absolute path, as in\n`01J9HOST:/home/dev/scratch`.",
@@ -1706,6 +1998,74 @@
         }
       ]
     },
+    "PullRequest": {
+      "description": "A GitHub pull request tracked for a session.",
+      "type": "object",
+      "properties": {
+        "ci": {
+          "description": "Combined status of required checks.",
+          "$ref": "#/$defs/CiStatus"
+        },
+        "head_branch": {
+          "description": "Branch the pull request merges from, as a short name; absent from events journaled\nbefore herder recorded it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "head_sha": {
+          "description": "Commit the pull request's branch points at; absent from events journaled before herder\nrecorded it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mergeable": {
+          "description": "Whether it can merge cleanly.",
+          "$ref": "#/$defs/Mergeable"
+        },
+        "number": {
+          "description": "Number in the session's repository.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "review": {
+          "description": "Review verdict.",
+          "$ref": "#/$defs/ReviewStatus"
+        },
+        "state": {
+          "description": "Lifecycle state.",
+          "$ref": "#/$defs/PrState"
+        },
+        "title": {
+          "description": "Title.",
+          "type": "string"
+        },
+        "unresolved_threads": {
+          "description": "Review threads not yet resolved; absent from events journaled before herder recorded\nit.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "url": {
+          "description": "Web URL.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "url",
+        "title",
+        "state",
+        "ci",
+        "review",
+        "mergeable"
+      ]
+    },
     "QuestionId": {
       "description": "Identifies a question within a session; a ULID string, opaque to receivers.",
       "type": "string"
@@ -1784,6 +2144,31 @@
           "description": "The hub failed.",
           "type": "string",
           "const": "internal"
+        }
+      ]
+    },
+    "ReviewStatus": {
+      "description": "Review verdict on a pull request.",
+      "oneOf": [
+        {
+          "description": "No review required or given.",
+          "type": "string",
+          "const": "none"
+        },
+        {
+          "description": "Waiting for a required review.",
+          "type": "string",
+          "const": "required"
+        },
+        {
+          "description": "Approved.",
+          "type": "string",
+          "const": "approved"
+        },
+        {
+          "description": "A reviewer requested changes.",
+          "type": "string",
+          "const": "changes_requested"
         }
       ]
     },
@@ -2332,6 +2717,189 @@
       "description": "Identifies a session; a ULID string, opaque to receivers.",
       "type": "string"
     },
+    "SessionMessage": {
+      "description": "A `send_session` from one of a host's sessions to a session on another machine.",
+      "type": "object",
+      "properties": {
+        "message": {
+          "description": "Its sender, key, relay depth and the most it may do, as the sending host worked them\nout from the sender's journal.",
+          "$ref": "#/$defs/AgentMessage"
+        },
+        "person": {
+          "description": "The person who prompted the sending session: the receiving host delivers it only for\na person with a role there.",
+          "$ref": "#/$defs/PersonId"
+        },
+        "request_id": {
+          "description": "Chosen by the sender to match the result: the sending host's own when it sends it, the\nhub's when the hub forwards it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "session_id": {
+          "description": "The session it is for.",
+          "$ref": "#/$defs/SessionId"
+        },
+        "text": {
+          "description": "The message.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id",
+        "person",
+        "session_id",
+        "text",
+        "message"
+      ]
+    },
+    "SessionMessageOutcome": {
+      "description": "What became of a [`SessionMessage`].",
+      "oneOf": [
+        {
+          "description": "The session took it, as `send_session` reports it.",
+          "type": "object",
+          "properties": {
+            "duplicate": {
+              "description": "Whether this sender and key were taken before; no second prompt was made.",
+              "type": "boolean"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "delivered"
+            },
+            "queued": {
+              "description": "Whether it waits behind a running turn or a queued prompt.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "outcome"
+          ]
+        },
+        {
+          "description": "It was not delivered.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "description": "What happened, for the agent.",
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "refused"
+            },
+            "reason": {
+              "description": "Why.",
+              "$ref": "#/$defs/SessionMessageRefusal"
+            }
+          },
+          "required": [
+            "outcome",
+            "reason",
+            "message"
+          ]
+        }
+      ]
+    },
+    "SessionMessageRefusal": {
+      "description": "Why a [`SessionMessage`] was not delivered.",
+      "oneOf": [
+        {
+          "description": "No machine of the hub has the session.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "not_found"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The person may not, the session's permissions exceed the sender's, the relay limit\nis reached, or the key was used for other text.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "not_allowed"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The session's machine is not connected, or did not answer; retry later.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "host_busy"
+            },
+            "retry_after_secs": {
+              "description": "Seconds to wait before retrying.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "reason",
+            "retry_after_secs"
+          ]
+        }
+      ]
+    },
+    "SessionMessageResult": {
+      "description": "How a [`SessionMessage`] went: the receiving host's answer, or the hub's own when it could\nnot forward it.",
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "description": "What happened.",
+          "$ref": "#/$defs/SessionMessageOutcome"
+        },
+        "request_id": {
+          "description": "The message's `request_id`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "request_id",
+        "outcome"
+      ]
+    },
+    "SessionOrigin": {
+      "description": "The bot that started a session, and who it started it for where. Set when the session is\ncreated and never changed; a thread linked to a session later does not make it one.",
+      "type": "object",
+      "properties": {
+        "bot_id": {
+          "description": "The bot, on the session's host.",
+          "$ref": "#/$defs/BotId"
+        },
+        "by": {
+          "description": "Who wrote the message that started it, by their allowlist display name.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The chat.",
+          "$ref": "#/$defs/BotKind"
+        },
+        "place": {
+          "description": "Where they wrote it.",
+          "$ref": "#/$defs/BotPlace"
+        }
+      },
+      "required": [
+        "bot_id",
+        "kind",
+        "by",
+        "place"
+      ]
+    },
     "SessionStatus": {
       "description": "Where a session stands, as shown in lists.",
       "oneOf": [
@@ -2375,6 +2943,113 @@
           "type": "string",
           "const": "moved"
         }
+      ]
+    },
+    "SessionSummary": {
+      "description": "A session as the fleet index lists it.",
+      "type": "object",
+      "properties": {
+        "branch": {
+          "description": "Branch the session's worktree has checked out, or had when it was removed; absent for\na session that works in its folder itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "chat": {
+          "description": "Whether the session is a chat, about no project.",
+          "type": "boolean"
+        },
+        "head_seq": {
+          "description": "Seq of the session's latest event on the host; the hub is caught up once it holds it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "origin": {
+          "description": "The bot that started the session; absent when the apps or an agent did.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "parent": {
+          "description": "Primary session of the task this session is a child of; absent for a top-level session.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "parent_host": {
+          "description": "Host the parent runs on when it lives on another machine; absent when the parent, if\nany, is a session of the same host.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_id": {
+          "description": "Project of the session's repository, as resolved under the host's current config; for\na chat, the local project id of its folder, which no project has.",
+          "$ref": "#/$defs/ProjectId"
+        },
+        "prs": {
+          "description": "Every pull request tracked for the session.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullRequest"
+          }
+        },
+        "repo": {
+          "description": "Absolute path of the repository on the host.",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "The session.",
+          "$ref": "#/$defs/SessionId"
+        },
+        "status": {
+          "description": "Current status.",
+          "$ref": "#/$defs/SessionStatus"
+        },
+        "task": {
+          "description": "Short label of the session's task.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "The session's current title; absent until it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_at": {
+          "description": "`at` of the session's latest event.",
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "session_id",
+        "project_id",
+        "repo",
+        "status",
+        "prs",
+        "head_seq",
+        "updated_at"
       ]
     },
     "TurnId": {

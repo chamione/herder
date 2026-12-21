@@ -235,6 +235,15 @@ pub enum HostMessage {
     /// A schedule command for one of the host's people, from the `schedule` task tool;
     /// answered with [`HubMessage::ScheduleCommandResult`]. See [`crate::ScheduleCommand`].
     ScheduleCommand(crate::ScheduleCommand),
+    // Every session through the hub (#1222); see `crate::hub_sessions`.
+    /// Ask the hub for its other machines' sessions, for one of the host's people; answered
+    /// with [`HubMessage::HubSessions`].
+    ListHubSessions(crate::HubSessionsRequest),
+    /// A `send_session` from one of the host's sessions to a session on another machine; the
+    /// hub answers with [`HubMessage::SessionMessageResult`].
+    SessionMessage(crate::SessionMessage),
+    /// This host's answer to a [`HubMessage::SessionMessage`].
+    SessionMessageResult(crate::SessionMessageResult),
     /// A message type newer than this build; skip it.
     #[serde(other, skip_serializing)]
     #[schemars(skip)]
@@ -580,6 +589,12 @@ pub enum HubMessage {
     },
     /// The answer to a [`HostMessage::ScheduleCommand`].
     ScheduleCommandResult(crate::ScheduleCommandResult),
+    /// The answer to a [`HostMessage::ListHubSessions`].
+    HubSessions(crate::HubSessions),
+    /// A `send_session` for a session of this host, from a session on another machine.
+    SessionMessage(crate::SessionMessage),
+    /// How a [`HostMessage::SessionMessage`] went.
+    SessionMessageResult(crate::SessionMessageResult),
     /// Run a person's artifact edit request in a fresh editing session on this host. Sent
     /// only to a host whose [`HostMessage::ArtifactEditors`] names the person, and again on
     /// each reconnect until the host reports it finished or failed. The host answers with

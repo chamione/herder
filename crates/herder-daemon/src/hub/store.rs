@@ -721,6 +721,23 @@ impl HubStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Every session of the fleet index where it is now, with its host: a session another
+    /// host recovered is left out of the host it left. Ordered by host, then session id.
+    pub fn index(&self) -> Result<Vec<(HostId, SessionSummary)>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT host_id, summary FROM sessions s WHERE {CURRENT} ORDER BY host_id, session_id"
+        ))?;
+        let rows = stmt.query_map([], |row| {
+            let host = HostId::new(row.get::<_, String>(0)?);
+            let text: String = row.get(1)?;
+            let summary = serde_json::from_str(&text).map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(1, Type::Text, err.into())
+            })?;
+            Ok((host, summary))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// What the fleet index holds for `host`'s `session`, if anything.
     pub fn summary(&self, host: &HostId, session: &SessionId) -> Result<Option<SessionSummary>> {
         let text: Option<String> = self
