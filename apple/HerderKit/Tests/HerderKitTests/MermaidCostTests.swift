@@ -13,6 +13,14 @@ import WebKit
 @MainActor
 @Suite(.serialized)
 struct MermaidCostTests {
+    /// Whether each of `sources`' diagrams is kept as a picture.
+    private func pictured(_ sources: [String]) -> Bool {
+        sources.allSatisfy { source in
+            guard case .diagram(let svg, _) = MermaidRenderer.shared.cached(source) else { return false }
+            return MermaidRenderer.shared.hasPicture(of: svg)
+        }
+    }
+
     @Test func diagramsInAThread() async throws {
         let count = 6
         let sources = (0..<count).map { "flowchart LR\n  A\($0)[Build \($0)] --> B\($0){Pass?}\n  B\($0) -->|yes| C\($0)[Ship]\n  B\($0) -->|no| A\($0)" }
@@ -51,8 +59,9 @@ struct MermaidCostTests {
                 if shown == nil, webs.allSatisfy({ !$0.isLoading && $0.estimatedProgress >= 1 }) {
                     shown = ContinuousClock.now - start
                 }
-                // The first round runs on until the pictures are taken, if they are.
-                if let shown, round == "again" || ContinuousClock.now - start > shown + .seconds(2) { break }
+                // The first round runs on until every picture is taken: a loaded runner can take
+                // seconds to snapshot them all.
+                if shown != nil, round == "again" || pictured(sources) { break }
                 try await Task.sleep(for: .milliseconds(1))
                 stall = max(stall, ContinuousClock.now - tick)
                 tick = .now
@@ -62,6 +71,7 @@ struct MermaidCostTests {
                   + "main-thread-cpu ms=\(main) longest-stall ms=\(WebViewCost.ms(stall)) web-views=\(webViews) "
                   + "processes=\(processes.count)")
             #expect(shown != nil)
+            if round == "first" { #expect(pictured(sources), "not every diagram was pictured") }
             if round == "again" {
                 // Each diagram is the picture it left: no web view, no process.
                 #expect(webViews == 0)

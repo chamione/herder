@@ -45,6 +45,9 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
         return picture.image
     }
 
+    /// Whether a picture of `svg` is kept, at whatever width.
+    func hasPicture(of svg: String) -> Bool { pictures[svg] != nil }
+
     func keep(_ image: CGImage, of svg: String, width: CGFloat) {
         if pictures.count >= 64 { pictures.removeAll() }
         pictures[svg] = Picture(image: image, width: width)
