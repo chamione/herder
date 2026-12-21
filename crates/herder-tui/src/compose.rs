@@ -1185,6 +1185,24 @@ mod tests {
     }
 
     #[test]
+    fn at_completes_in_a_folder_whose_name_starts_with_at() {
+        let mut app = writing();
+        type_text(&mut app, "look @@x/");
+        let entry = |name: &str| crate::attach::Entry {
+            name: name.into(),
+            is_dir: false,
+        };
+        app.update(Msg::Listed {
+            dir: "@x/".into(),
+            entries: vec![entry("é.png"), entry("ab.png"), entry("b.png")],
+        });
+        assert_eq!(app.completions().len(), 3);
+        type_text(&mut app, "b");
+        let labels: Vec<String> = app.completions().into_iter().map(|c| c.label).collect();
+        assert_eq!(labels, ["@@x/b.png", "@@x/ab.png"]);
+    }
+
+    #[test]
     fn o_and_w_fetch_a_prompts_images_to_open_or_save() {
         let attachment = |id: &str, media_type: &str| herder_protocol::Attachment {
             attachment_id: herder_protocol::AttachmentId::new(id),
