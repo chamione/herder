@@ -138,6 +138,29 @@ The owner has not reviewed these yet. Change them here before they are built:
 - Placement needs the Scheduled jobs integration on, and uses its ticked machines. Renaming it to
   Hub work is left for later.
 
+### Decided in P39.2
+
+- `herder-client-core` keeps a hub's `placements` as a live value, `Machine.placements` (also in
+  the FFI's `Machine`): everyone's requests, replaced by each list the hub sends, empty while not
+  connected. This adds a field to its public API.
+- **Best machine** is the first choice of the machine picker of a project's new session, while a
+  hub is connected (the first, with several). A chat or a repository by path has none: placement
+  needs a project. On the Mac, iPhone and Linux it is in the draft's machine menu, and the
+  account then reads "Any Claude account": the machine picked starts it on one of its own. In the
+  TUI it is the first row of the project's machines; its form has no path, and its account cycles
+  the providers of every machine's accounts.
+- The apps send the draft's first prompt with the request, as text only: a draft with
+  attachments says to remove them or pick a machine. The TUI sends none, as its new session has
+  no prompt.
+- The draft then says where the request stands from the hub's `placements`: "Finding the best
+  machine…", "Waiting: <the hub's message>" with Cancel, or "Starting a session on <machine>…".
+  Once placed it opens the session: on its machine when the device is paired with it, else
+  through the hub. A refusal, such as Scheduled jobs being off, puts the prompt back and shows the
+  hub's message, which says where an owner turns it on.
+- Leaving a draft leaves its request to the hub: it is still placed, and the session shows in
+  the list. Opening the project's draft again shows your own request still waiting or starting,
+  with Cancel. In the TUI, Esc on a waiting request cancels it.
+
 ### Decided in P39.3
 
 - A summary is journaled as a `summary_changed` event (`summary`, no `by`), projected to the

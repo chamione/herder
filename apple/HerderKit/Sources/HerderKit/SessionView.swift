@@ -1085,7 +1085,9 @@ private struct ComposerNote: View {
 }
 
 /// A new session's empty chat: what it asks, the prompt box with the model and permissions
-/// preselected, and where it runs under it; the first message creates the session.
+/// preselected, and where it runs under it; the first message creates the session. With a
+/// connected hub, a project's draft can run on Best machine (`BestMachine`): it then says why
+/// its request waits, with Cancel, or where it starts, and opens the session once placed.
 // screen: draft-session
 struct DraftSessionView: View {
     let fleet: Fleet
@@ -1115,6 +1117,12 @@ struct DraftSessionView: View {
     /// The fleet's start of the session, followed while this view is open.
     @State private var sent: Task<Result<SessionKey, any Error>, Never>?
     @State private var picking = false
+    /// The hub picks the machine; `hostId` still sets the menus' defaults.
+    @State private var best = false
+    /// On the best machine, the request once the hub took it, as its `placements` last said.
+    @State private var placement: Placement?
+    /// A request for the best machine is on its way to the hub, or waits there.
+    @State private var placing = false
     /// The heading's sizes, which follow the reader's text size.
     @ScaledMetric(relativeTo: .title) private var headingSize: CGFloat = 24
     @ScaledMetric(relativeTo: .title) private var wideHeadingSize: CGFloat = 30
@@ -1127,6 +1135,9 @@ struct DraftSessionView: View {
     #endif
 
     private var machine: Machine? { fleet.machines.first { $0.hostId == hostId } }
+    /// The hub that would place it on the best machine: a project's draft only.
+    private var hub: Machine? { draft.projectId == nil ? nil : BestMachine.hub(in: fleet.machines) }
+    private var onBest: Bool { best && hub != nil }
     /// Machines the draft can run on: every connected one that is not a hub. One without the
     /// project clones it on start (`Fleet.start`), so a machine just added runs it right away;
     /// `blocker` says when it cannot.
@@ -1156,15 +1167,21 @@ struct DraftSessionView: View {
             Spacer()
             if let starting {
                 VStack(alignment: .trailing, spacing: 10) {
-                    Text(starting)
-                        .foregroundStyle(Theme.onBubble)
-                        .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(Theme.bubble, in: .rect(cornerRadius: 18))
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small).tint(Theme.secondary)
-                        Text("Starting a session on \(machine?.name ?? "the machine")…").foregroundStyle(Theme.secondary)
+                    if !starting.isEmpty {
+                        Text(starting)
+                            .foregroundStyle(Theme.onBubble)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .background(Theme.bubble, in: .rect(cornerRadius: 18))
                     }
-                    .font(.footnote)
+                    if placing {
+                        placementStatus
+                    } else {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small).tint(Theme.secondary)
+                            Text("Starting a session on \(machine?.name ?? "the machine")…").foregroundStyle(Theme.secondary)
+                        }
+                        .font(.footnote)
+                    }
                 }
                 .frame(maxWidth: 760, alignment: .trailing)
                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -1194,9 +1211,11 @@ struct DraftSessionView: View {
                 stop: {},
                 draftKey: draft.key
             ) {
-                FooterMenu(section: machineSection, text: machine?.name ?? "", help: "Where it runs")
-                FooterMenu(section: accountSection, text: account.map(SettingsOption.title(of:)) ?? "No account",
-                           help: "The account it signs in with")
+                FooterMenu(section: machineSection, text: onBest ? "Best machine" : machine?.name ?? "", help: "Where it runs")
+                FooterMenu(section: accountSection,
+                           text: onBest ? "Any \(ModelCatalog.providerName(choice.provider)) account"
+                               : account.map(SettingsOption.title(of:)) ?? "No account",
+                           help: onBest ? "The machine picked starts it on one of its accounts" : "The account it signs in with")
                 // A chat works in a folder of its own, with nothing to branch from.
                 if !draft.isChat {
                     Label("New worktree", systemImage: "folder.badge.plus").lineLimit(1).fixedSize()
@@ -1242,7 +1261,16 @@ struct DraftSessionView: View {
                 images = kept.herderImages
                 files = kept.promptFiles
             }
+            // A request of yours still waiting for the project is picked up again.
+            if let pending = BestMachine.pending(for: draft.projectId, in: fleet.machines) {
+                best = true
+                placement = pending
+                placing = true
+                starting = ""
+            }
         }
+        // The hub's placements carry the request on, to the session once placed.
+        .onChange(of: hub?.placements ?? []) { follow() }
         // Kept a moment after the last keystroke, and at once on leaving; not while the
         // session is starting, so a sent prompt is not kept again.
         .task(id: draftContent) {
@@ -1291,7 +1319,7 @@ struct DraftSessionView: View {
             HStack(spacing: 8) {
                 ProjectIcon(projectId: draft.projectId ?? draft.repo, name: place,
                             image: fleet.projectIcon(draft.projectId), size: compact ? headingSize : wideHeadingSize)
-                Text("\(machine?.name ?? "")/\(place)").lineLimit(1).truncationMode(.middle)
+                Text(onBest ? place : "\(machine?.name ?? "")/\(place)").lineLimit(1).truncationMode(.middle)
                 SwiftUI.Image(systemName: "chevron.down").font(.system(size: (compact ? headingSize : wideHeadingSize) / 2, weight: .bold))
                     .foregroundStyle(Theme.secondary)
             }
@@ -1346,7 +1374,7 @@ struct DraftSessionView: View {
 
     /// The machines it can start on; picking one moves the draft there.
     private var machineSection: SettingsSection {
-        let options = SettingsOption.machines(machines, current: hostId, unavailable: blocker).map { option in
+        let machineOptions = SettingsOption.machines(machines, current: onBest ? "" : hostId, unavailable: blocker).map { option in
             guard option.unavailable == nil, let projectId = draft.projectId,
                   let machine = machines.first(where: { $0.hostId == option.id }),
                   !machine.projects.contains(where: { $0.projectId == projectId }) else { return option }
@@ -1354,7 +1382,16 @@ struct DraftSessionView: View {
             option.detail = "Clones it first"
             return option
         }
+        // A project's session can leave the machine to its hub.
+        let options = (hub.map { hub in
+            [SettingsOption(id: BestMachine.optionId, title: "Best machine", detail: "\(hub.name) picks", current: onBest)]
+        } ?? []) + machineOptions
         return SettingsSection(kind: .machine, options: options) { id in
+            guard id != BestMachine.optionId else {
+                best = true
+                return
+            }
+            best = false
             hostId = id
             if draft.projectId != nil || draft.isChat { MachinePreference.remember(id, for: draft.key) }
             choice = fleet.draftChoice(choice, movedTo: id, projectId: draft.projectId)
@@ -1366,6 +1403,9 @@ struct DraftSessionView: View {
     private func start() {
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty || !images.isEmpty || !files.isEmpty else { return }
+        if onBest, let hub {
+            return place(prompt, on: hub.hostId)
+        }
         guard let account else {
             need = nil
             error = Fleet.noAccount(on: machine?.name ?? "This machine", provider: choice.provider)
@@ -1383,6 +1423,90 @@ struct DraftSessionView: View {
             text = ""
             images = []
             files = []
+        }
+    }
+
+    /// Why the request for the best machine waits, with Cancel, or where it starts.
+    private var placementStatus: some View {
+        let status = BestMachine.status(of: placement, in: fleet.machines)
+        return HStack(spacing: 8) {
+            if !status.waiting {
+                ProgressView().controlSize(.small).tint(Theme.secondary)
+            }
+            Text(status.text).foregroundStyle(Theme.secondary).multilineTextAlignment(.trailing)
+            if status.waiting {
+                Button("Cancel") { Task { await cancelPlacement() } }
+                    .buttonStyle(.secondary)
+                    .accessibilityIdentifier("cancel-placement")
+            }
+        }
+        .font(.footnote)
+    }
+
+    /// Asks the hub for the session on the best machine, with `prompt` as its first message;
+    /// a refusal, as while Scheduled jobs is off, puts the prompt back and says why, which
+    /// says how to turn it on.
+    private func place(_ prompt: String, on hub: HostId) {
+        guard images.isEmpty, files.isEmpty else {
+            error = "Best machine sends text only: remove the attachments, or pick a machine."
+            return
+        }
+        guard !prompt.isEmpty, let projectId = draft.projectId else { return }
+        ModePreference.remember(mode, for: draft)
+        let spec = PlacementSpec(projectId: projectId, provider: choice.provider,
+                                 model: choice.model.isEmpty ? nil : choice.model,
+                                 permissionMode: mode, needs: [], prompt: prompt)
+        PromptDrafts.shared.save(PromptDrafts.Content(text: "", images: []), for: draft.key)
+        withAnimation(.smooth(duration: 0.4)) {
+            placing = true
+            placement = nil
+            starting = prompt
+            error = nil
+            need = nil
+            text = ""
+        }
+        Task {
+            do {
+                placement = try await fleet.place(spec, on: hub)
+                follow()
+            } catch {
+                withAnimation(.smooth(duration: 0.4)) {
+                    placing = false
+                    starting = nil
+                    text = prompt
+                    self.error = describe(error)
+                }
+            }
+        }
+    }
+
+    /// Takes in where the request stands from the hub's `placements`; once placed, opens the
+    /// session.
+    private func follow() {
+        guard let asked = placement else { return }
+        let latest = BestMachine.latest(asked, in: fleet.machines)
+        if latest != asked { placement = latest }
+        if let key = BestMachine.session(of: latest, in: fleet.machines) {
+            placement = nil
+            placing = false
+            created(key)
+        }
+    }
+
+    /// Stops waiting for a machine: the prompt comes back to send again.
+    private func cancelPlacement() async {
+        guard let asked = placement, let hub else { return }
+        do {
+            try await fleet.cancelPlacement(asked.placementId, on: hub.hostId)
+            withAnimation(.smooth(duration: 0.4)) {
+                text = starting ?? ""
+                starting = nil
+                placement = nil
+                placing = false
+                error = nil
+            }
+        } catch {
+            self.error = describe(error)
         }
     }
 

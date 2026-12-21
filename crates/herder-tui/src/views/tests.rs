@@ -1764,6 +1764,60 @@ fn a_new_session_from_a_project_on_narrow_and_wide_screens() {
 }
 
 #[test]
+fn best_machine_in_the_new_session_dialog_on_narrow_and_wide_screens() {
+    use herder_protocol::{
+        CommandResult, FleetHost, PersonId, Placement, PlacementId, PlacementState, Provider,
+        Timestamp, WaitReason,
+    };
+    let mut app = fake::projects();
+    let mut machines = app.machines.clone();
+    let mut hub = fake::machine("hub", "hub", &[]);
+    hub.hosts = vec![FleetHost {
+        addresses: Vec::new(),
+        fingerprint: None,
+        host_id: machines[0].host_id.clone(),
+        host_name: machines[0].name.clone(),
+        online: true,
+        last_seen: Timestamp::UNIX_EPOCH,
+        usage: None,
+        relay: false,
+    }];
+    machines.push(hub);
+    machines[0].accounts = vec![fake::account("claude-main", "Main")];
+    app.update(Msg::Machines(machines));
+    press(&mut app, KeyCode::Char('g'));
+    press(&mut app, KeyCode::Char('n'));
+    narrow_and_wide("best_machine_picker", &mut app);
+    press(&mut app, KeyCode::Home);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    let project = app
+        .compose
+        .dialog
+        .as_ref()
+        .and_then(|d| d.project.clone())
+        .expect("a project");
+    app.update(Msg::Sent {
+        origin: crate::compose::Origin::Placement,
+        result: Ok(CommandResult::Placement {
+            placement: Placement {
+                placement_id: PlacementId::new("pl1"),
+                person_id: PersonId::new("p1"),
+                project_id: project.clone(),
+                provider: Provider::Claude,
+                needs: Vec::new(),
+                requested_at: Timestamp::UNIX_EPOCH,
+                state: PlacementState::Waiting {
+                    reason: WaitReason::NotCloned,
+                    message: format!("no online machine has {project} cloned"),
+                },
+            },
+        }),
+    });
+    narrow_and_wide("best_machine_waiting", &mut app);
+}
+
+#[test]
 fn host_resources_in_the_machines_panel_on_narrow_and_wide_screens() {
     let mut app = fake::tree();
     fake::with_resources(&mut app, fake::host_resources(4), false);

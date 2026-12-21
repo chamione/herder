@@ -1,6 +1,13 @@
 //! A new session's empty chat, as the Mac's `DraftSessionView`: what it asks, the prompt with
 //! the model preselected, and under it where it runs, the account it signs in with and the
 //! permission mode. The first message creates the session, which opens in its place.
+//!
+//! With a connected hub, a project's draft can run on **Best machine**: the hub picks the
+//! machine (`place_session`, `docs/specs/personal-agent.md`, It runs on the best machine), on
+//! any account of the provider there. The draft then follows the request in the hub's
+//! `placements`, saying why it waits, with Cancel, or where it starts, and opens the session
+//! once placed. A request of yours still waiting for the project shows again when its draft
+//! opens.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -9,7 +16,8 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use herder_client_core::{ConnectionState, Machine};
 use herder_protocol::{
-    Account, AccountId, CommandBody, CommandResult, HostId, PermissionMode, ProjectId, Provider,
+    Account, AccountId, CommandBody, CommandResult, HostId, PermissionMode, Placement,
+    PlacementSpec, PlacementState, ProjectId, Provider,
 };
 
 use crate::integrations::mode_label;
@@ -285,6 +293,10 @@ struct State {
     mode: Option<PermissionMode>,
     /// The first message while the session is being created.
     starting: Option<String>,
+    /// The hub picks the machine; the draft's machine still sets the menus' defaults.
+    best: bool,
+    /// On the best machine, the request once the hub took it, as its `placements` last said.
+    placement: Option<Placement>,
     sender: Option<Sender>,
     /// Opens the session once created.
     opened: Option<Rc<dyn Fn(SessionKey)>>,
@@ -301,6 +313,9 @@ pub struct DraftPage {
     starting: gtk::Box,
     starting_text: gtk::Label,
     starting_line: gtk::Label,
+    starting_spinner: gtk::Spinner,
+    /// Cancels a request for the best machine still waiting.
+    cancel: gtk::Button,
     composer: gtk::Box,
     text: gtk::TextView,
     placeholder: gtk::Label,
@@ -330,11 +345,21 @@ impl DraftPage {
             .css_classes(["user-message"])
             .halign(gtk::Align::End)
             .build();
-        let starting_line = gtk::Label::builder().css_classes(["dim-label"]).build();
+        let starting_line = gtk::Label::builder()
+            .wrap(true)
+            .css_classes(["dim-label"])
+            .build();
+        let starting_spinner = gtk::Spinner::builder().spinning(true).build();
+        let cancel = gtk::Button::builder()
+            .label("Cancel")
+            .css_classes(["pill"])
+            .visible(false)
+            .build();
         let starting_row = hbox(8);
         starting_row.set_halign(gtk::Align::End);
-        starting_row.append(&gtk::Spinner::builder().spinning(true).build());
+        starting_row.append(&starting_spinner);
         starting_row.append(&starting_line);
+        starting_row.append(&cancel);
         let starting = vbox(10);
         starting.append(&starting_text);
         starting.append(&starting_row);
@@ -492,6 +517,8 @@ impl DraftPage {
             starting,
             starting_text,
             starting_line,
+            starting_spinner,
+            cancel,
             composer,
             text,
             placeholder,
@@ -537,6 +564,9 @@ impl DraftPage {
             state.machines = machines.to_vec();
             state.starting = None;
             state.account = None;
+            // A request of yours still waiting for the project is picked up again.
+            state.placement = waiting_for(machines, draft.project_id.as_ref()).cloned();
+            state.best = state.placement.is_some();
             let machine = machines.iter().find(|m| m.host_id == draft.host_id);
             state.provider = machine.and_then(|m| default_provider(m, draft.project_id.as_ref()));
             state.model = state
@@ -558,6 +588,7 @@ impl DraftPage {
         }
         self.error.set_visible(false);
         self.redraw();
+        self.show_placement();
         let text = self.text.clone();
         glib::idle_add_local_once(move || {
             text.grab_focus();
@@ -577,11 +608,135 @@ impl DraftPage {
             settle_provider(&mut state);
         }
         self.redraw();
+        self.follow();
+    }
+
+    /// Takes in where the draft's request stands from its hub's `placements`; once placed,
+    /// opens the session.
+    fn follow(&self) {
+        let placed = {
+            let mut state = self.state.borrow_mut();
+            let Some(asked) = state.placement.clone() else {
+                return;
+            };
+            let latest = hub(&state.machines)
+                .into_iter()
+                .flat_map(|hub| &hub.placements)
+                .find(|p| p.placement_id == asked.placement_id)
+                .cloned();
+            if let Some(latest) = latest {
+                state.placement = Some(latest);
+            }
+            match state.placement.as_ref().map(|p| &p.state) {
+                Some(PlacementState::Placed {
+                    host_id,
+                    session_id,
+                }) => Some(SessionKey {
+                    host_id: through(&state.machines, host_id),
+                    session_id: session_id.clone(),
+                }),
+                _ => None,
+            }
+        };
+        let Some(key) = placed else {
+            self.show_placement();
+            return;
+        };
+        let opened = {
+            let mut state = self.state.borrow_mut();
+            state.placement = None;
+            state.starting = None;
+            state.draft = None;
+            state.opened.clone()
+        };
+        self.show_placement();
+        if let Some(opened) = opened {
+            opened(key);
+        }
+    }
+
+    /// Shows the request for the best machine where it stands: asked, waiting and why, or
+    /// starting on a machine; the heading and the prompt again once there is none.
+    fn show_placement(&self) {
+        let state = self.state.borrow();
+        let Some(placement) = &state.placement else {
+            if state.starting.is_none() {
+                self.starting.set_visible(false);
+                self.heading.set_visible(true);
+                self.composer.set_sensitive(true);
+            }
+            self.cancel.set_visible(false);
+            return;
+        };
+        let (line, waiting) = match &placement.state {
+            PlacementState::Waiting { message, .. } => (format!("Waiting: {message}"), true),
+            PlacementState::Starting { host_id } | PlacementState::Placed { host_id, .. } => (
+                format!(
+                    "Starting a session on {}…",
+                    host_name(&state.machines, host_id)
+                ),
+                false,
+            ),
+        };
+        let prompt = state.starting.clone().unwrap_or_default();
+        drop(state);
+        self.starting_text.set_label(&prompt);
+        self.starting_text.set_visible(!prompt.is_empty());
+        self.starting_line.set_label(&line);
+        self.starting_spinner.set_visible(!waiting);
+        self.cancel.set_visible(waiting);
+        self.starting.set_visible(true);
+        self.heading.set_visible(false);
+        self.composer.set_sensitive(false);
+    }
+
+    /// Stops waiting for a machine: the prompt comes back to send again.
+    fn cancel_placement(&self) {
+        let (hub, placement_id, sender) = {
+            let state = self.state.borrow();
+            let Some(placement) = &state.placement else {
+                return;
+            };
+            let (Some(hub), Some(sender)) = (hub(&state.machines), state.sender.clone()) else {
+                return;
+            };
+            (hub.host_id.clone(), placement.placement_id.clone(), sender)
+        };
+        self.cancel.set_sensitive(false);
+        let page = self.clone();
+        glib::spawn_future_local(async move {
+            let cancelled = sender(hub, CommandBody::CancelPlacement { placement_id }).await;
+            page.cancel.set_sensitive(true);
+            if let Err(message) = cancelled {
+                page.show_error(Some(&message));
+                return;
+            }
+            let prompt = {
+                let mut state = page.state.borrow_mut();
+                state.placement = None;
+                state.starting.take()
+            };
+            if let Some(prompt) = prompt {
+                page.text.buffer().set_text(&prompt);
+            }
+            page.show_error(None);
+            page.show_placement();
+        });
     }
 
     fn wire(&self, send: &gtk::Button) {
         let page = self.clone();
         send.connect_clicked(move |_| page.start());
+        let page = self.clone();
+        self.cancel
+            .connect_clicked(move |_| page.cancel_placement());
+        let best = gio::SimpleAction::new("best", None);
+        let page = self.clone();
+        best.connect_activate(move |_, _| {
+            page.state.borrow_mut().best = true;
+            page.redraw();
+        });
+        self.actions.add_action(&best);
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let page = self.clone();
@@ -631,6 +786,7 @@ impl DraftPage {
                 return;
             };
             draft.host_id = host_id;
+            state.best = false;
             settle_provider(&mut state);
         });
         picked("account", |page, id| {
@@ -674,6 +830,12 @@ impl DraftPage {
             .map(|p| p.name.clone())
             .unwrap_or_default();
         let chat = draft.project_id.is_none();
+        let best = state.best && !chat;
+        let machine_name = if best {
+            "Best machine".to_owned()
+        } else {
+            machine_name
+        };
 
         // What it asks, with where it runs as a button that picks another project.
         while let Some(child) = self.heading.first_child() {
@@ -696,7 +858,11 @@ impl DraftPage {
             let project = hbox(8);
             project.append(
                 &gtk::Label::builder()
-                    .label(format!("{machine_name}/{place}"))
+                    .label(if best {
+                        place.clone()
+                    } else {
+                        format!("{machine_name}/{place}")
+                    })
                     .ellipsize(gtk::pango::EllipsizeMode::Middle)
                     .css_classes(["title-2"])
                     .build(),
@@ -746,8 +912,9 @@ impl DraftPage {
             })
             .collect();
         let menu = gio::Menu::new();
+        let machines = gio::Menu::new();
         for m in &runs {
-            menu.append(
+            machines.append(
                 Some(&m.name),
                 Some(&gio::Action::print_detailed_name(
                     "draft.machine",
@@ -755,6 +922,18 @@ impl DraftPage {
                 )),
             );
         }
+        // A project's session can leave the machine to its hub.
+        if let Some(hub) = hub(&state.machines).filter(|_| !chat) {
+            let item = gio::MenuItem::new(Some("Best machine"), Some("draft.best"));
+            item.set_attribute_value(
+                "description",
+                Some(&format!("{} picks one with the project and room", hub.name).to_variant()),
+            );
+            let first = gio::Menu::new();
+            first.append_item(&item);
+            menu.append_section(None, &first);
+        }
+        menu.append_section(None, &machines);
         self.machine.set_menu_model(Some(&menu));
         self.machine
             .set_child(Some(&control_label("computer-symbolic", &machine_name)));
@@ -814,9 +993,14 @@ impl DraftPage {
             menu.append_section(None, &caption);
         }
         self.account.set_menu_model(Some(&menu));
+        // On the best machine, the machine picked starts it on one of its accounts.
+        let account_label = match (best, &state.provider) {
+            (true, Some(provider)) => format!("Any {} account", provider_name(provider)),
+            _ => account.map_or_else(|| "No account".to_owned(), account_title),
+        };
         self.account.set_child(Some(&control_label(
             "avatar-default-symbolic",
-            &account.map_or_else(|| "No account".to_owned(), account_title),
+            &account_label,
         )));
 
         let menu = gio::Menu::new();
@@ -883,6 +1067,9 @@ impl DraftPage {
         let prompt = self.prompt().trim().to_owned();
         if prompt.is_empty() || self.state.borrow().starting.is_some() {
             return;
+        }
+        if self.state.borrow().best {
+            return self.place(prompt);
         }
         let (draft, create, sender, machine_name) = {
             let state = self.state.borrow();
@@ -967,6 +1154,64 @@ impl DraftPage {
         });
     }
 
+    /// Asks the hub for the session on the best machine, with `prompt` as its first message,
+    /// and follows the request; a refusal, such as Scheduled jobs being off, puts the prompt
+    /// back and says why.
+    fn place(&self, prompt: String) {
+        let (hub, spec, sender) = {
+            let state = self.state.borrow();
+            let (Some(draft), Some(sender)) = (state.draft.clone(), state.sender.clone()) else {
+                return;
+            };
+            let (Some(hub), Some(project_id)) = (hub(&state.machines), draft.project_id) else {
+                return;
+            };
+            let Some(provider) = state.provider.clone() else {
+                drop(state);
+                self.show_error(Some("No machine has an account to run it on."));
+                return;
+            };
+            let spec = PlacementSpec {
+                project_id,
+                provider,
+                model: (!state.model.is_empty()).then(|| state.model.clone()),
+                permission_mode: state.mode,
+                needs: Vec::new(),
+                prompt: Some(prompt.clone()),
+            };
+            (hub.host_id.clone(), spec, sender)
+        };
+        self.state.borrow_mut().starting = Some(prompt.clone());
+        self.starting_text.set_label(&prompt);
+        self.starting_text.set_visible(true);
+        self.starting_line.set_label("Finding the best machine…");
+        self.starting_spinner.set_visible(true);
+        self.starting.set_visible(true);
+        self.heading.set_visible(false);
+        self.composer.set_sensitive(false);
+        self.show_error(None);
+        self.text.buffer().set_text("");
+        let page = self.clone();
+        glib::spawn_future_local(async move {
+            match sender(hub, CommandBody::PlaceSession { spec }).await {
+                Ok(CommandResult::Placement { placement }) => {
+                    page.state.borrow_mut().placement = Some(placement);
+                    page.follow();
+                }
+                answer => {
+                    let message = match answer {
+                        Err(message) => message,
+                        Ok(_) => "The hub did not take the request.".to_owned(),
+                    };
+                    page.state.borrow_mut().starting = None;
+                    page.show_placement();
+                    page.text.buffer().set_text(&prompt);
+                    page.show_error(Some(&message));
+                }
+            }
+        });
+    }
+
     /// Types `text` in the prompt and starts the session, as Enter does.
     #[cfg(test)]
     pub fn start_with(&self, text: &str) {
@@ -974,10 +1219,15 @@ impl DraftPage {
         self.start();
     }
 
-    /// The heading's, the menus' and the footer's texts, and the error.
+    /// The heading's, the menus' and the footer's texts, and the error; while a session
+    /// starts, what it says instead of the heading.
     #[cfg(test)]
     pub fn texts(&self) -> Vec<String> {
-        let mut texts = crate::transcript::texts(self.heading.upcast_ref());
+        let mut texts = if self.starting.get_visible() {
+            crate::transcript::texts(self.starting.upcast_ref())
+        } else {
+            crate::transcript::texts(self.heading.upcast_ref())
+        };
         for button in [&self.mode, &self.model, &self.machine, &self.account] {
             texts.extend(crate::transcript::texts(button.upcast_ref()));
         }
@@ -990,12 +1240,75 @@ impl DraftPage {
         texts
     }
 
+    /// Picks Best machine from the machine menu.
+    #[cfg(test)]
+    pub fn pick_best(&self) {
+        self.actions.activate_action("best", None);
+    }
+
+    /// Opens the machine menu, for the screenshots; its popover.
+    #[cfg(test)]
+    pub fn open_machine_menu(&self) -> Option<gtk::Popover> {
+        self.machine.popup();
+        self.machine.popover()
+    }
+
+    /// Cancels the request for the best machine, as its button does.
+    #[cfg(test)]
+    pub fn cancel(&self) {
+        self.cancel.emit_clicked();
+    }
+
     /// Picks `value` from the menu `action`: `machine`, `account` or `mode`.
     #[cfg(test)]
     pub fn pick(&self, action: &str, value: &str) {
         self.actions
             .activate_action(action, Some(&value.to_variant()));
     }
+}
+
+/// The connected hub that places sessions on the best machine; the first, with several.
+fn hub(machines: &[Machine]) -> Option<&Machine> {
+    machines
+        .iter()
+        .find(|m| !m.hosts.is_empty() && m.connection == ConnectionState::Connected)
+}
+
+/// The person's own request for a session in `project` on the best machine, still waiting or
+/// starting, as their hub lists it.
+fn waiting_for<'a>(machines: &'a [Machine], project: Option<&ProjectId>) -> Option<&'a Placement> {
+    let hub = hub(machines)?;
+    let project = project?;
+    hub.placements.iter().find(|p| {
+        p.project_id == *project
+            && Some(&p.person_id) == hub.person_id.as_ref()
+            && !matches!(p.state, PlacementState::Placed { .. })
+    })
+}
+
+/// The machine a session on `host_id` opens through: that one when paired with it, else the
+/// hub, which lists every host's sessions.
+fn through(machines: &[Machine], host_id: &HostId) -> HostId {
+    if machines.iter().any(|m| m.host_id == *host_id) {
+        return host_id.clone();
+    }
+    hub(machines).map_or_else(|| host_id.clone(), |hub| hub.host_id.clone())
+}
+
+/// A machine's name: a paired one's, else as a hub lists it, else its id.
+fn host_name(machines: &[Machine], host_id: &HostId) -> String {
+    machines
+        .iter()
+        .find(|m| m.host_id == *host_id)
+        .map(|m| m.name.clone())
+        .or_else(|| {
+            machines
+                .iter()
+                .flat_map(|m| &m.hosts)
+                .find(|h| h.host_id == *host_id)
+                .map(|h| h.host_name.clone())
+        })
+        .unwrap_or_else(|| host_id.to_string())
 }
 
 /// Keeps the draft's provider while its machine has an account of it, else takes the

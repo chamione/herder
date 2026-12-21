@@ -112,7 +112,7 @@ linux = "linux/src/new_session.rs:dialog"
 
 [[screen]]
 id = "draft-session"
-name = "A new session's empty chat"
+name = "A new session's empty chat, and its wait for the best machine"
 apple = "DraftSessionView"
 linux = "linux/src/draft.rs:DraftPage"
 

@@ -164,6 +164,8 @@ pub struct Machine {
     #[uniffi(default)]
     pub approvals: Vec<ApprovalRequest>,
     #[uniffi(default)]
+    pub placements: Vec<Placement>,
+    #[uniffi(default)]
     pub address_headers: HashMap<String, Vec<String>>,
     #[uniffi(default = None)]
     pub pinned_address: Option<String>,

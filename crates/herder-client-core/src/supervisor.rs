@@ -452,6 +452,8 @@ struct Live {
     update: Option<herder_protocol::UpdateStage>,
     /// Requests of this person's devices without a passkey, open on the machine.
     approvals: Vec<ApprovalRequest>,
+    /// A hub's sessions asked for on the best machine.
+    placements: Vec<herder_protocol::Placement>,
 }
 
 impl Live {
@@ -470,6 +472,7 @@ impl Live {
                 self.approvals.retain(|open| open.request_id != *request_id);
             }
             ServerMessage::SkillsStatus(status) => self.skills = Some(status.clone()),
+            ServerMessage::Placements { placements } => self.placements = placements.clone(),
             ServerMessage::SessionSkills { session_id, skills } => {
                 // The daemon sends a session's empty list once, then nothing until it changes.
                 if skills.is_empty() {
@@ -726,6 +729,7 @@ impl Supervisor {
                 session_skills: machine.session_skills,
                 update: machine.update,
                 approvals: machine.approvals,
+                placements: machine.placements,
             },
             logs,
             ..State::default()
@@ -993,6 +997,7 @@ impl Supervisor {
             session_skills: state.live.session_skills.clone(),
             update: state.live.update.clone(),
             approvals: state.live.approvals.clone(),
+            placements: state.live.placements.clone(),
             address_headers: state
                 .headers
                 .iter()
@@ -1711,8 +1716,7 @@ impl Supervisor {
                 return warn!(%machine, "the daemon reported an error: {}", error.message);
             }
             // Hellos, answers, syncs and terminal messages are handled by the connection, and
-            // the live values were taken in above. Scheduled jobs and placed sessions are not
-            // shown yet.
+            // the live values were taken in above. Scheduled jobs are not shown yet.
             ServerMessage::Schedules { .. }
             | ServerMessage::Placements { .. }
             | ServerMessage::HostResources(_)
@@ -3501,6 +3505,33 @@ mod tests {
         };
         let empty = message_bytes(&command(String::new()));
         command("x".repeat(bytes - empty))
+    }
+
+    #[test]
+    fn a_hubs_placements_are_live_values_each_list_replacing_the_last() {
+        let at = herder_protocol::Timestamp::now();
+        let placement = |id: &str| herder_protocol::Placement {
+            placement_id: herder_protocol::PlacementId::new(id),
+            person_id: PersonId::new("p1"),
+            project_id: herder_protocol::ProjectId::new("herder"),
+            provider: herder_protocol::Provider::Claude,
+            needs: Vec::new(),
+            requested_at: at,
+            state: herder_protocol::PlacementState::Waiting {
+                reason: herder_protocol::WaitReason::NotCloned,
+                message: "no online machine has herder cloned".into(),
+            },
+        };
+        let mut live = Live::default();
+        let sent = vec![placement("a"), placement("b")];
+        assert!(live.apply(&ServerMessage::Placements {
+            placements: sent.clone()
+        }));
+        assert_eq!(live.placements, sent);
+        assert!(live.apply(&ServerMessage::Placements {
+            placements: vec![placement("b")]
+        }));
+        assert_eq!(live.placements, vec![placement("b")]);
     }
 
     #[test]

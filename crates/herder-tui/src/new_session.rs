@@ -5,8 +5,17 @@
 //! at the end of the projects lists every machine and leaves the path to type. Opened on a
 //! project in the session list, the dialog starts at its machines, on the clone used last.
 //! Backspace on an empty search, or on a choice, goes back a step; Esc closes.
+//!
+//! With a connected hub, a project's machines start with **best machine**: the hub picks the
+//! machine with `place_session` (`docs/specs/personal-agent.md`, It runs on the best machine).
+//! Its form has no path, and its account is any of a provider's on the machine picked. Once
+//! asked, the dialog follows the hub's `placements`: why it waits, or where it starts, until
+//! the session exists and opens. Esc then cancels a request still waiting.
 
-use herder_protocol::{CommandBody, HostId, PermissionMode, ProjectId};
+use herder_protocol::{
+    CommandBody, HostId, PermissionMode, Placement, PlacementSpec, PlacementState, ProjectId,
+    Provider,
+};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui_textarea::TextArea;
 
@@ -43,9 +52,14 @@ pub enum Field {
 impl Field {
     pub const ALL: [Field; 4] = [Field::Repo, Field::Account, Field::Model, Field::Mode];
 
-    fn by(self, step: i8) -> Field {
-        let at = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
-        Self::ALL[cycle(at, Self::ALL.len(), step)]
+    /// The field `step` places on, skipping the path for a session on the best machine.
+    fn by(self, step: i8, best: bool) -> Field {
+        let fields: Vec<Field> = Self::ALL
+            .into_iter()
+            .filter(|f| !(best && *f == Field::Repo))
+            .collect();
+        let at = fields.iter().position(|f| *f == self).unwrap_or(0);
+        fields[cycle(at, fields.len(), step)]
     }
 
     /// Whether the field is typed into rather than picked.
@@ -73,6 +87,8 @@ pub enum Choice {
     ByPath,
     /// A machine, with the path of the project's clone there, if any.
     Machine(HostId, Option<String>),
+    /// The machine the hub picks, through this hub.
+    Best(HostId),
 }
 
 /// The new-session dialog.
@@ -88,8 +104,14 @@ pub struct NewSession {
     pub offset: usize,
     /// The project picked; `None` for a repository by path.
     pub project: Option<ProjectId>,
-    /// Machine to create on.
+    /// Machine to create on; for [`Self::best`], the hub that places it.
     pub host_id: HostId,
+    /// The hub picks the machine.
+    pub best: bool,
+    /// On the best machine, the provider it runs on.
+    pub provider: Option<Provider>,
+    /// On the best machine, the request once the hub took it, as its `placements` last said.
+    pub placement: Option<Placement>,
     /// Field with focus.
     pub field: Field,
     /// Repository path on the machine.
@@ -227,6 +249,9 @@ impl App {
             offset: 0,
             project: None,
             host_id: first,
+            best: false,
+            provider: None,
+            placement: None,
             field: Field::Repo,
             repo: line("", "/absolute/path/to/repo"),
             account: 0,
@@ -287,9 +312,14 @@ impl App {
                 .collect(),
             Step::Machine => match &dialog.project {
                 Some(project) => self
-                    .clones(project)
+                    .hub()
+                    .map(Choice::Best)
                     .into_iter()
-                    .map(|clone| Choice::Machine(clone.host_id, Some(clone.repo)))
+                    .chain(
+                        self.clones(project)
+                            .into_iter()
+                            .map(|clone| Choice::Machine(clone.host_id, Some(clone.repo))),
+                    )
                     .collect(),
                 None => self
                     .machines
@@ -306,6 +336,7 @@ impl App {
         match choice {
             Choice::Project(project) => format!("{} {}", self.project_name(project), project),
             Choice::ByPath => "a repository by path".to_owned(),
+            Choice::Best(_) => "best machine".to_owned(),
             Choice::Machine(host_id, repo) => {
                 let name = self
                     .machines
@@ -338,7 +369,26 @@ impl App {
         };
         let last = count.saturating_sub(1);
         match input {
-            Input::Close => self.compose.dialog = None,
+            Input::Close => {
+                // A request still waiting stops; one a machine is starting goes on and opens
+                // as any session does.
+                let cancel = match &dialog.placement {
+                    Some(placement)
+                        if matches!(placement.state, PlacementState::Waiting { .. }) =>
+                    {
+                        Some(Effect::Send {
+                            host_id: dialog.host_id.clone(),
+                            command: CommandBody::CancelPlacement {
+                                placement_id: placement.placement_id.clone(),
+                            },
+                            origin: Origin::CancelPlacement,
+                        })
+                    }
+                    _ => None,
+                };
+                self.compose.dialog = None;
+                return cancel.into_iter().collect();
+            }
             Input::Back => match dialog.step {
                 Step::Project => self.compose.dialog = None,
                 Step::Machine => {
@@ -350,19 +400,30 @@ impl App {
                         .position(|choice| match choice {
                             Choice::Project(p) => Some(p) == project.as_ref(),
                             Choice::ByPath => project.is_none(),
-                            Choice::Machine(..) => false,
+                            Choice::Machine(..) | Choice::Best(_) => false,
                         });
                     if let Some(dialog) = &mut self.compose.dialog {
                         dialog.selected = at.unwrap_or(0);
                     }
                 }
                 Step::Form => {
+                    if dialog.placement.is_some() {
+                        return Vec::new();
+                    }
                     let (host, repo) = (dialog.host_id.clone(), dialog.repo.lines().join(""));
+                    let best = dialog.best;
+                    dialog.best = false;
                     dialog.go_to(Step::Machine, 0);
-                    let at = self.new_session_choices().iter().position(|choice| {
-                        matches!(choice, Choice::Machine(h, r)
-                            if *h == host && r.as_deref().is_none_or(|r| r == repo))
-                    });
+                    let at = self
+                        .new_session_choices()
+                        .iter()
+                        .position(|choice| match choice {
+                            Choice::Best(_) => best,
+                            Choice::Machine(h, r) => {
+                                !best && *h == host && r.as_deref().is_none_or(|r| r == repo)
+                            }
+                            _ => false,
+                        });
                     if let Some(dialog) = &mut self.compose.dialog {
                         dialog.selected = at.unwrap_or(0);
                     }
@@ -391,7 +452,7 @@ impl App {
                     }
                 }
             },
-            Input::Field(step) => dialog.field = dialog.field.by(step),
+            Input::Field(step) => dialog.field = dialog.field.by(step, dialog.best),
             Input::Focus(field) => dialog.field = field,
             Input::Cycle(step) => self.cycle_choice(step),
             Input::Choose(field, step) => {
@@ -443,6 +504,29 @@ impl App {
                     dialog.go_to(Step::Machine, 0);
                 }
             }
+            Choice::Best(hub) => {
+                let mode = dialog
+                    .project
+                    .as_ref()
+                    .map_or(PermissionMode::Ask, |project| {
+                        let clone = self.clones(project).into_iter().next();
+                        clone.map_or(PermissionMode::Ask, |clone| {
+                            self.default_mode(&clone.host_id, Some(project))
+                        })
+                    });
+                let provider = self.providers().into_iter().next();
+                let Some(dialog) = &mut self.compose.dialog else {
+                    return Vec::new();
+                };
+                dialog.host_id = hub;
+                dialog.best = true;
+                dialog.provider = provider;
+                dialog.placement = None;
+                dialog.mode = mode;
+                dialog.field = Field::Account;
+                dialog.step = Step::Form;
+                dialog.error = None;
+            }
             Choice::Machine(host_id, repo) => {
                 let project = dialog.project.clone();
                 let account = self.default_account(&host_id, project.as_ref());
@@ -473,6 +557,7 @@ impl App {
     }
 
     fn cycle_choice(&mut self, step: i8) {
+        let providers = self.providers();
         let accounts = self
             .compose
             .dialog
@@ -483,6 +568,13 @@ impl App {
             return;
         };
         match dialog.field {
+            Field::Account if dialog.best => {
+                let at = providers
+                    .iter()
+                    .position(|p| Some(p) == dialog.provider.as_ref())
+                    .unwrap_or(0);
+                dialog.provider = providers.get(cycle(at, providers.len(), step)).cloned();
+            }
             Field::Account => dialog.account = cycle(dialog.account, accounts, step),
             Field::Mode => {
                 let at = MODES.iter().position(|m| *m == dialog.mode).unwrap_or(0);
@@ -496,8 +588,32 @@ impl App {
         let Some(dialog) = &mut self.compose.dialog else {
             return Vec::new();
         };
-        if dialog.sending {
+        if dialog.sending || dialog.placement.is_some() {
             return Vec::new();
+        }
+        if dialog.best {
+            let model = dialog.model.lines().join("").trim().to_owned();
+            let (Some(project_id), Some(provider)) =
+                (dialog.project.clone(), dialog.provider.clone())
+            else {
+                dialog.error = Some("no machine has an account to run it on".to_owned());
+                return Vec::new();
+            };
+            dialog.error = None;
+            dialog.sending = true;
+            let spec = PlacementSpec {
+                project_id,
+                provider,
+                model: (!model.is_empty()).then_some(model),
+                permission_mode: Some(dialog.mode),
+                needs: Vec::new(),
+                prompt: None,
+            };
+            return vec![Effect::Send {
+                host_id: dialog.host_id.clone(),
+                command: CommandBody::PlaceSession { spec },
+                origin: Origin::Placement,
+            }];
         }
         let account = self
             .machines
@@ -533,6 +649,92 @@ impl App {
             command,
             origin: Origin::NewSession(dialog.host_id.clone()),
         }]
+    }
+
+    /// The connected hub that places sessions on the best machine; the first, with several.
+    pub(crate) fn hub(&self) -> Option<HostId> {
+        self.machines
+            .iter()
+            .find(|m| {
+                !m.hosts.is_empty()
+                    && m.connection == herder_client_core::ConnectionState::Connected
+            })
+            .map(|m| m.host_id.clone())
+    }
+
+    /// The providers a session on the best machine can run on: those of every machine's
+    /// accounts, Claude first, then in the order they come.
+    pub(crate) fn providers(&self) -> Vec<Provider> {
+        let mut providers: Vec<Provider> = Vec::new();
+        for account in self.machines.iter().flat_map(|m| &m.accounts) {
+            if !providers.contains(&account.provider) {
+                providers.push(account.provider.clone());
+            }
+        }
+        providers.sort_by_key(|p| *p != Provider::Claude);
+        providers
+    }
+
+    /// The hub's answer to `place_session`: the request, followed from then on.
+    pub(crate) fn placement_sent(
+        &mut self,
+        result: Result<herder_protocol::CommandResult, String>,
+    ) {
+        let Some(dialog) = &mut self.compose.dialog else {
+            return;
+        };
+        dialog.sending = false;
+        match result {
+            Ok(herder_protocol::CommandResult::Placement { placement }) => {
+                dialog.placement = Some(placement);
+                self.follow_placement();
+            }
+            Ok(other) => dialog.error = Some(format!("unexpected answer {other:?}")),
+            Err(error) => dialog.error = Some(error),
+        }
+    }
+
+    /// Takes in where the dialog's request stands from its hub's `placements`; once placed,
+    /// closes the dialog and opens the session when its machine lists it.
+    pub(crate) fn follow_placement(&mut self) {
+        let Some(dialog) = &mut self.compose.dialog else {
+            return;
+        };
+        let Some(asked) = &dialog.placement else {
+            return;
+        };
+        let latest = self
+            .machines
+            .iter()
+            .filter(|m| m.host_id == dialog.host_id)
+            .flat_map(|m| &m.placements)
+            .find(|p| p.placement_id == asked.placement_id);
+        if let Some(latest) = latest {
+            dialog.placement = Some(latest.clone());
+        }
+        if let Some(Placement {
+            state:
+                PlacementState::Placed {
+                    host_id,
+                    session_id,
+                },
+            ..
+        }) = &dialog.placement
+        {
+            // On a machine this client is not paired with, the session opens through the hub,
+            // which lists every host's sessions.
+            let paired = self.machines.iter().any(|m| m.host_id == *host_id);
+            self.compose.pending_open = Some(crate::session::SessionKey {
+                host_id: if paired {
+                    host_id.clone()
+                } else {
+                    dialog.host_id.clone()
+                },
+                session_id: session_id.clone(),
+            });
+            self.compose.dialog = None;
+            self.open_pending();
+        }
     }
 
     /// Inserts pasted text into the dialog's search or field.
@@ -737,6 +939,153 @@ mod tests {
         );
         press(&mut app, KeyCode::Esc);
         assert!(app.compose.dialog.is_none());
+    }
+
+    /// [`app`] with a hub, `hub`, beside its machine.
+    fn app_with_hub() -> App {
+        let mut app = app();
+        let mut machines = app.machines.clone();
+        let mut hub = fake::machine("hub", "hub", &[]);
+        hub.hosts = vec![herder_protocol::FleetHost {
+            addresses: Vec::new(),
+            fingerprint: None,
+            host_id: HostId::new("h1"),
+            host_name: "box".into(),
+            online: true,
+            last_seen: herder_protocol::Timestamp::UNIX_EPOCH,
+            usage: None,
+            relay: false,
+        }];
+        machines.push(hub);
+        app.update(Msg::Machines(machines));
+        app
+    }
+
+    fn placement(state: PlacementState) -> Placement {
+        Placement {
+            placement_id: herder_protocol::PlacementId::new("pl1"),
+            person_id: herder_protocol::PersonId::new("p1"),
+            project_id: ProjectId::new("app"),
+            provider: Provider::Claude,
+            needs: Vec::new(),
+            requested_at: herder_protocol::Timestamp::UNIX_EPOCH,
+            state,
+        }
+    }
+
+    #[test]
+    fn best_machine_asks_the_hub_and_follows_the_request_to_its_session() {
+        let mut app = app_with_hub();
+        press(&mut app, KeyCode::Char('n'));
+        let Some(Choice::Project(project)) = app.new_session_choices().first().cloned() else {
+            panic!("a project first");
+        };
+        press(&mut app, KeyCode::Enter);
+        // The hub's pick comes first, then the project's clones.
+        let choices = app.new_session_choices();
+        assert_eq!(choices[0], Choice::Best(HostId::new("hub")));
+        assert!(matches!(choices[1], Choice::Machine(..)));
+        app.act(Action::NewSession(Input::Top));
+        press(&mut app, KeyCode::Enter);
+        let form = dialog(&app);
+        assert!(form.best);
+        // No path to type: the account is the first field.
+        assert_eq!(form.field, Field::Account);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(dialog(&app).field, Field::Mode);
+        press(&mut app, KeyCode::Down);
+        let place = Effect::Send {
+            host_id: HostId::new("hub"),
+            command: CommandBody::PlaceSession {
+                spec: PlacementSpec {
+                    project_id: project,
+                    provider: Provider::Claude,
+                    model: None,
+                    permission_mode: Some(PermissionMode::Ask),
+                    needs: Vec::new(),
+                    prompt: None,
+                },
+            },
+            origin: Origin::Placement,
+        };
+        assert_eq!(press(&mut app, KeyCode::Enter), [place]);
+        assert_eq!(press(&mut app, KeyCode::Enter), []);
+
+        let waiting = PlacementState::Waiting {
+            reason: herder_protocol::WaitReason::NotCloned,
+            message: "no online machine has app cloned".into(),
+        };
+        app.update(Msg::Sent {
+            origin: Origin::Placement,
+            result: Ok(CommandResult::Placement {
+                placement: placement(waiting.clone()),
+            }),
+        });
+        assert_eq!(dialog(&app).placement, Some(placement(waiting)));
+        // Enter sends no second request while this one stands.
+        assert_eq!(press(&mut app, KeyCode::Enter), []);
+
+        // The hub's placements carry it on to the session, which opens once listed.
+        let mut machines = app.machines.clone();
+        machines[1].placements = vec![placement(PlacementState::Placed {
+            host_id: HostId::new("h1"),
+            session_id: SessionId::new("s5"),
+        })];
+        let accounts = machines[0].accounts.clone();
+        machines[0] = fake::machine("h1", "box", &["s1", "s2", "s3", "s4", "s5"]);
+        machines[0].accounts = accounts;
+        app.update(Msg::Machines(machines));
+        assert!(app.compose.dialog.is_none());
+        assert_eq!(app.open, Some(key("h1", "s5")));
+    }
+
+    #[test]
+    fn esc_cancels_a_request_still_waiting() {
+        let mut app = app_with_hub();
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Enter);
+        assert!(dialog(&app).best);
+        press(&mut app, KeyCode::Enter);
+        app.update(Msg::Sent {
+            origin: Origin::Placement,
+            result: Ok(CommandResult::Placement {
+                placement: placement(PlacementState::Waiting {
+                    reason: herder_protocol::WaitReason::NoRoom,
+                    message: "every claude account is at its limit".into(),
+                }),
+            }),
+        });
+        let cancel = Effect::Send {
+            host_id: HostId::new("hub"),
+            command: CommandBody::CancelPlacement {
+                placement_id: herder_protocol::PlacementId::new("pl1"),
+            },
+            origin: Origin::CancelPlacement,
+        };
+        assert_eq!(press(&mut app, KeyCode::Esc), [cancel]);
+        assert!(app.compose.dialog.is_none());
+    }
+
+    #[test]
+    fn a_hub_that_places_nothing_says_how_to_turn_it_on() {
+        let mut app = app_with_hub();
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Enter);
+        assert!(dialog(&app).best);
+        press(&mut app, KeyCode::Enter);
+        let off = "Scheduled jobs is off on this hub: an owner turns it on in the herder app";
+        app.update(Msg::Sent {
+            origin: Origin::Placement,
+            result: Err(off.into()),
+        });
+        assert_eq!(dialog(&app).error.as_deref(), Some(off));
+        assert!(!dialog(&app).sending);
+        // Nothing waits, so Esc only closes.
+        assert_eq!(press(&mut app, KeyCode::Esc), []);
     }
 
     /// [`app`] at the form of a new session by path.

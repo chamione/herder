@@ -3754,6 +3754,150 @@ fn a_draft_opened_before_its_machines_accounts_come_starts_on_them() {
     ));
 }
 
+/// [`drafting`]'s fleet with a hub, `hub`, over `box`, that the person `p1` is on.
+fn with_hub(fleet: &mut Vec<herder_client_core::Machine>) {
+    let mut hub = crate::lists::tests::machine("hub", "hub", Vec::new());
+    hub.hosts = vec![herder_protocol::FleetHost {
+        addresses: Vec::new(),
+        fingerprint: None,
+        host_id: HostId::new("h1"),
+        host_name: "box".into(),
+        online: true,
+        last_seen: herder_protocol::Timestamp::UNIX_EPOCH,
+        usage: None,
+        relay: false,
+    }];
+    hub.person_id = Some(herder_protocol::PersonId::new("p1"));
+    fleet.push(hub);
+}
+
+fn placement(state: herder_protocol::PlacementState) -> herder_protocol::Placement {
+    herder_protocol::Placement {
+        placement_id: herder_protocol::PlacementId::new("pl1"),
+        person_id: herder_protocol::PersonId::new("p1"),
+        project_id: herder_protocol::ProjectId::new("p-api"),
+        provider: herder_protocol::Provider::Claude,
+        needs: Vec::new(),
+        requested_at: herder_protocol::Timestamp::UNIX_EPOCH,
+        state,
+    }
+}
+
+#[gtk::test]
+fn a_draft_on_the_best_machine_waits_with_why_cancels_and_opens_once_placed() {
+    use herder_protocol::{PlacementState, WaitReason};
+    adw::init().expect("libadwaita initializes");
+    let window = MainWindow::new(None);
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&sent);
+    window.set_sender(Rc::new(move |host, command| {
+        log.borrow_mut().push((host, command.clone()));
+        Box::pin(async move {
+            Ok(match command {
+                CommandBody::PlaceSession { .. } => CommandResult::Placement {
+                    placement: placement(PlacementState::Waiting {
+                        reason: WaitReason::NotCloned,
+                        message: "no online machine has api cloned".into(),
+                    }),
+                },
+                _ => CommandResult::Applied,
+            })
+        })
+    }));
+    let mut fleet = machines(SessionStatus::Idle);
+    fleet[0]
+        .projects
+        .push(crate::lists::tests::project("p-api", "api"));
+    with_hub(&mut fleet);
+    window.show_machines(&fleet);
+    window.open_draft(crate::draft::Draft {
+        host_id: HostId::new("h1"),
+        project_id: Some(herder_protocol::ProjectId::new("p-api")),
+    });
+    let page = window.draft_page();
+    page.pick_best();
+    for wanted in ["Best machine", "Any Claude account"] {
+        assert!(has(&page.texts(), wanted), "{wanted} in {:?}", page.texts());
+    }
+    page.start_with("Add a health endpoint");
+    until("the request", || !sent.borrow().is_empty());
+    assert!(
+        matches!(
+            &sent.borrow()[0],
+            (host, CommandBody::PlaceSession { spec })
+                if host.as_str() == "hub"
+                    && spec.project_id.as_str() == "p-api"
+                    && spec.provider == herder_protocol::Provider::Claude
+                    && spec.prompt.as_deref() == Some("Add a health endpoint")
+        ),
+        "{:?}",
+        sent.borrow()[0]
+    );
+    until("why it waits", || {
+        has(&page.texts(), "Waiting: no online machine has api cloned")
+    });
+
+    // Cancelled, the prompt comes back to send again.
+    page.cancel();
+    until("the cancel", || sent.borrow().len() == 2);
+    assert!(matches!(
+        &sent.borrow()[1],
+        (_, CommandBody::CancelPlacement { placement_id }) if placement_id.as_str() == "pl1"
+    ));
+    until("the prompt back", || {
+        has(&page.texts(), "What should we build in")
+    });
+
+    // Asked again, the hub's placements carry it to the session, which opens.
+    page.start_with("Add a health endpoint");
+    until("why it waits", || has(&page.texts(), "Waiting:"));
+    fleet[1].placements = vec![placement(PlacementState::Starting {
+        host_id: HostId::new("h1"),
+    })];
+    window.show_machines(&fleet);
+    assert!(
+        has(&page.texts(), "Starting a session on box…"),
+        "{:?}",
+        page.texts()
+    );
+    fleet[1].placements = vec![placement(PlacementState::Placed {
+        host_id: HostId::new("h1"),
+        session_id: SessionId::new("s-api"),
+    })];
+    window.show_machines(&fleet);
+    assert!(!window.shows_draft());
+    assert_eq!(
+        window.session_view().key().map(|k| k.session_id),
+        Some(SessionId::new("s-api"))
+    );
+}
+
+#[gtk::test]
+fn a_request_still_waiting_shows_again_when_its_draft_opens() {
+    adw::init().expect("libadwaita initializes");
+    let (window, _) = drafting();
+    let mut fleet = machines(SessionStatus::Idle);
+    fleet[0]
+        .projects
+        .push(crate::lists::tests::project("p-api", "api"));
+    with_hub(&mut fleet);
+    fleet[1].placements = vec![placement(herder_protocol::PlacementState::Waiting {
+        reason: herder_protocol::WaitReason::NoRoom,
+        message: "every Claude account is at its limit".into(),
+    })];
+    window.show_machines(&fleet);
+    window.open_draft(crate::draft::Draft {
+        host_id: HostId::new("h1"),
+        project_id: Some(herder_protocol::ProjectId::new("p-api")),
+    });
+    let texts = window.draft_page().texts();
+    assert!(
+        has(&texts, "Waiting: every Claude account is at its limit"),
+        "{texts:?}"
+    );
+    assert!(has(&texts, "Best machine"), "{texts:?}");
+}
+
 /// A folder of `/home/dev` as its machine lists it: a file, a folder and a repository.
 fn listing(path: String) -> CommandResult {
     CommandResult::Directory {

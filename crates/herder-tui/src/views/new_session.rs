@@ -1,6 +1,7 @@
 //! The new-session dialog, over everything else: the project picker, the machine picker, then
-//! the form.
+//! the form; for a session on the best machine, then where its request stands.
 
+use herder_protocol::PlacementState;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -41,7 +42,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App, hits: &mut Hits
         parts.push(project.unwrap_or_else(|| "by path".to_owned()));
     }
     if step == Step::Form {
-        parts.push(machine);
+        parts.push(if dialog.best {
+            "best machine".to_owned()
+        } else {
+            machine
+        });
     }
     let title = Line::from(ui.joined(parts.into_iter().map(Span::raw)));
     match step {
@@ -132,6 +137,14 @@ fn row<'a>(app: &App, ui: Ui, choice: &Choice) -> Row<'a> {
             Span::styled("+ ", ui.accent()),
             Span::styled("a repository by path", ui.text()),
         ])),
+        Choice::Best(hub) => Row::item(Line::from(vec![
+            Span::styled("* ", ui.accent()),
+            Span::styled("best machine", ui.text()),
+        ]))
+        .right(Span::styled(
+            format!("{} picks", app.machine_name(hub)),
+            ui.muted(),
+        )),
         Choice::Machine(host_id, repo) => {
             let machine = app.machines.iter().find(|m| m.host_id == *host_id);
             let name = machine.map_or_else(|| host_id.to_string(), |m| m.name.clone());
@@ -167,17 +180,45 @@ fn form(frame: &mut Frame, area: Rect, app: &mut App, ui: Ui, title: Line, hits:
     };
     let machine = app.machines.iter().find(|m| m.host_id == dialog.host_id);
     let account = machine.and_then(|m| m.accounts.get(dialog.account));
-    let account = match account {
-        Some(account) => Line::from(vec![
+    let account = match (dialog.best, account) {
+        // The hub picks the machine, and the machine the account.
+        (true, _) => match &dialog.provider {
+            Some(provider) => Line::from(vec![
+                Span::styled(format!("any {}", provider.as_str()), ui.text()),
+                Span::styled("  on the machine picked", ui.muted()),
+            ]),
+            None => Line::styled("no accounts", ui.muted()),
+        },
+        (false, Some(account)) => Line::from(vec![
             Span::styled(account.label.clone(), ui.text()),
             Span::styled(format!("  {}", account.provider.as_str()), ui.muted()),
         ]),
-        None => Line::styled("no accounts", ui.muted()),
+        (false, None) => Line::styled("no accounts", ui.muted()),
     };
-    let (note, note_style) = match (&dialog.error, dialog.sending) {
-        (Some(error), _) => (error.clone(), ui.failure()),
-        (None, true) => (format!("creating{}", ui.glyphs.ellipsis), ui.muted()),
-        (None, false) => (
+    let ellipsis = ui.glyphs.ellipsis;
+    let placement = dialog.placement.as_ref().map(|p| &p.state);
+    let (note, note_style) = match (&dialog.error, dialog.sending, placement) {
+        (Some(error), ..) => (error.clone(), ui.failure()),
+        (None, _, Some(PlacementState::Waiting { message, .. })) => (
+            format!("waiting: {message}"),
+            ui.tone(crate::ui::Tone::Warning),
+        ),
+        (
+            None,
+            _,
+            Some(PlacementState::Starting { host_id } | PlacementState::Placed { host_id, .. }),
+        ) => (
+            format!("starting on {}{ellipsis}", app.machine_name(host_id)),
+            ui.muted(),
+        ),
+        (None, true, None) if dialog.best => (format!("asking the hub{ellipsis}"), ui.muted()),
+        (None, true, None) => (format!("creating{ellipsis}"), ui.muted()),
+        (None, false, None) if dialog.best => (
+            "the hub picks a machine with the project and room, then its own worktree and branch"
+                .to_owned(),
+            ui.muted(),
+        ),
+        (None, false, None) => (
             "its own worktree and branch, on that clone".to_owned(),
             ui.muted(),
         ),
@@ -194,19 +235,36 @@ fn form(frame: &mut Frame, area: Rect, app: &mut App, ui: Ui, title: Line, hits:
         .into_iter()
         .map(|line| line.into_owned())
         .collect();
+    let asked = [match placement {
+        Some(PlacementState::Waiting { .. }) => Hint::new("esc", "cancel request"),
+        _ => Hint::new("esc", "close"),
+    }];
     let hints = [
         Hint::new("enter", "create"),
         Hint::new("tab", "next"),
         Hint::new("←/→", "change"),
         Hint::new("esc", "close"),
     ];
+    let hints: &[Hint] = if placement.is_some() {
+        &asked
+    } else if area.width < super::NARROW {
+        &hints[..1]
+    } else {
+        &hints
+    };
     let narrow = area.width < super::NARROW;
+    let fields: Vec<Field> = Field::ALL
+        .into_iter()
+        .filter(|f| !(dialog.best && *f == Field::Repo))
+        .collect();
+    let count = u16::try_from(fields.len()).unwrap_or(4);
     // Each field, a blank row between, then the note.
     let gap = u16::from(!narrow);
-    let body = 4 + 3 * gap + 1 + u16::try_from(note.len()).unwrap_or(1);
-    let areas = Dialog::new(ui, title, Size::Medium)
-        .hints(if narrow { &hints[..1] } else { &hints })
-        .render(area, body, frame.buffer_mut());
+    let body = count + (count - 1) * gap + 1 + u16::try_from(note.len()).unwrap_or(1);
+    let areas =
+        Dialog::new(ui, title, Size::Medium)
+            .hints(hints)
+            .render(area, body, frame.buffer_mut());
     super::palette::dialog_taps(hits, area, &areas);
     let label = label_width(LABEL);
     let mode = dialog.mode;
@@ -216,7 +274,7 @@ fn form(frame: &mut Frame, area: Rect, app: &mut App, ui: Ui, title: Line, hits:
     };
     let buf = frame.buffer_mut();
     let mut y = areas.body.y;
-    for field in Field::ALL {
+    for field in fields {
         let row = Rect::new(areas.body.x, y, areas.body.width, 1).intersection(areas.body);
         if row.is_empty() {
             break;
