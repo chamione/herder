@@ -1,0 +1,161 @@
+# P39 · Personal agent
+
+Each person gets one chat, their **personal agent**, that runs all their work in herder.
+Today a person talks to every session on its own and must remember which one does what.
+With a personal agent they say what they want in one place. The agent finds the session the
+message is about or starts a new one, follows the work to the end, and reports back. The
+person can still open any session and talk to it directly.
+
+Prior art: OpenClaw and Hermes Agent both run one long-lived front-door agent that keeps its
+memory in files, compacts its own context, and hands real work to other sessions through
+tools. Their lesson, kept here: the front door holds **pointers and summaries, not the work
+itself**.
+
+## Decisions
+
+### One per person, per hub
+
+- Every person on a hub, owner or member, has one personal agent. It acts with that
+  person's role: an owner's agent can do anything the owner can, and a member's agent never
+  gets a shell or a terminal, as the member doesn't.
+- One personal agent is reachable from every surface: pinned at the top of the session list
+  in the Mac, iPhone and Linux apps and the TUI, and in Slack and Telegram (below). Each
+  surface shows the same conversation.
+- Each person names their own agent. The hub sets the default name, and only owners change
+  it. The name is shown everywhere and given to the agent in its prompt. A future voice
+  panel will use it as the wake word, so a shared panel wakes the right person's agent by
+  name. The voice panel is not part of this phase.
+- Each hub has an **agent prompt** that every personal agent on it gets, edited by owners in
+  the hub's settings. It is the only thing personal agents share.
+
+### It runs the work end to end
+
+- It works on its own nearly all the time. When a session it runs asks a question or an
+  approval, the agent answers it. It asks its person only about **what** they get: scope,
+  product behaviour, UX trade-offs. **How** the work is done is its own decision: the
+  approach, retries, merging, deploying.
+- It has every power its person has: every session on every machine, secrets through the
+  hub's secret tools (it never sees a value), commands, merges and deploys. Provider login
+  tokens stay out of reach, as everywhere in herder.
+- It never edits code itself, so file contents and build output stay out of its context.
+- **Big work gets its own visible session**: a top-level session that can run its own
+  children, which the agent watches. Big means it touches more than one crate or app, needs
+  design choices, likely needs more than one PR, or will take more than about 30 minutes.
+  The person can always say "make this its own session".
+- **Small work runs in a hidden helper**: the agent's own child. It does not show in the
+  session list. In the agent's chat it shows as a card that opens. The person can
+  **promote** a helper into a visible session.
+- It creates scheduled jobs whenever the person asks or the work needs them, with the
+  `schedule` tool. Their runs report to the agent, not to the person.
+- It messages the person on its own only when work finishes (merged, deployed), is blocked,
+  or needs their decision. Everything else goes into the ledger quietly.
+
+### It knows every session
+
+- It sees every session on every machine of the hub, including ones it did not start. A
+  session joins its ledger when the person mentions it or the agent acts on it.
+- Every session keeps a short **summary** of what it is about, written by the same small
+  model that writes titles, refreshed when the session goes idle. The agent finds "the
+  padding thing" by summaries and titles.
+- The agent works with the top of each tree: it messages a session's parent, never a child
+  that another session runs, so no session gets orders from two bosses.
+- When the person talks to a watched session directly, the agent gets a short note and
+  updates the ledger.
+
+### Ledger and memory, not a long transcript
+
+- The **ledger** has one entry per piece of work: goal, session, status, decisions, PRs and
+  open questions. It is the agent's working state.
+- **Personal memory** holds what the agent learns about its person: preferences, how they
+  like things done. The agent writes memory on its own and says so in one line ("noted:
+  …"), so the person can catch a wrong one. The person can say "remember …" and "forget …".
+- Decisions about a product belong in the repo (specs and issues), written by the session
+  doing the work, as AGENTS.md already asks. The agent does not keep a copy.
+- The ledger, memory, name and agent prompt live **on the hub**, so the agent can move
+  between machines.
+- The agent's own conversation is an ordinary session, and its CLI compacts it as any
+  session's does. herder adds no rotation and no rebuilt context: what matters is in the
+  ledger and memory, which the agent reads through tools, so compaction loses only small
+  talk, still searchable in the journal. Revisit only if it drifts in practice.
+
+### It runs on the best machine
+
+- The hub places the agent, as it places a scheduled run: a connected machine that runs
+  hub work, has an account with room for the provider, then the fewest running sessions. If
+  that machine goes away, the hub places it again and the agent carries on from its ledger.
+- That placement becomes the hub's own, used by scheduled runs, `spawn` with `needs`, the
+  personal agent, and a new **Best machine** choice when anyone creates a session.
+- Placement needs, in order: the machine is online, runs hub work, meets `needs`, **has
+  the project cloned**, and has a usable account of the provider; then the most account
+  headroom; then the lowest load. When nothing fits, the work waits and the agent tells its
+  person why ("waiting: no online machine has herder cloned"). Cloning a project onto a
+  machine on its own is later work.
+
+### Chat surfaces
+
+- Every message to a Slack or Telegram bot goes to the sender's personal agent, which
+  answers in that thread and posts updates there for work started from it. A bot no longer
+  starts a session for each new thread. The agent decides when a new session is needed.
+- Each sender reaches their own agent with their own role. Nobody acts with someone else's
+  agent, and a sender who is not a person on the hub reaches none.
+
+### Defaults set while writing the spec
+
+The owner has not reviewed these yet. Change them here before they are built:
+
+- The concept is called **personal agent** in code and docs; people see it by its name.
+  The default name on a new hub is **Collie**. It is a weak wake word (it sounds like
+  "Kelly" and "holy"), which the voice panel will have to deal with.
+- Machines that run a personal agent or a Best-machine session are the machines ticked in
+  the hub's Scheduled jobs integration, renamed **Hub work**, which must be on. A hub
+  without it offers neither.
+- No memory shared across people at first. The agent prompt and the repo play that role.
+- A visible session the agent starts is owned by its person, as if they had started it.
+
+## Contract changes
+
+| Contract | Change |
+| --- | --- |
+| `herder-protocol` | Creating a session placed by the hub (Best machine). A session summary on session heads. Agents read the hub's session index and send to a session on another machine. Personal agent commands and events: name, agent prompt, ledger and memory. |
+| `herder-store` | A session's summary. |
+| Hub store | Ledger entries, personal memory, agent names and the hub's agent prompt. |
+| `herder-tasktools` | `overview` and `send_session` across machines. Ledger, memory and session-search tools for the personal agent. |
+
+## Layers
+
+Parent issue: [#1218](https://github.com/herder-sh/herder/issues/1218).
+
+Each layer lands on a product that already works end to end.
+
+1. **[P39.1](https://github.com/herder-sh/herder/issues/1219) [CONTRACT] The hub places any session.** One placement for scheduled runs, `needs`
+   children and new sessions, including the project-cloned and load rules.
+2. **[P39.2](https://github.com/herder-sh/herder/issues/1220) Best machine when creating a session**, on Mac, iPhone, Linux and the TUI.
+3. **[P39.3](https://github.com/herder-sh/herder/issues/1221) [CONTRACT] Every session keeps a summary**, refreshed when it goes idle, shown in the
+   session list.
+4. **[P39.4](https://github.com/herder-sh/herder/issues/1222) [CONTRACT] Agents see and message every session through the hub.** `overview` lists
+   every machine's sessions; `send_session` reaches one on another machine.
+5. **[P39.5](https://github.com/herder-sh/herder/issues/1223) [CONTRACT] The personal agent's state on the hub.** Ledger, memory, names and the agent
+   prompt.
+6. **[P39.6](https://github.com/herder-sh/herder/issues/1224) The personal agent runs.** Placed by the hub, one per person, with its tools, hidden
+   helpers and promotion, watched sessions, notes when its person talks to one directly,
+   and its own messages to its person.
+7. **[P39.7](https://github.com/herder-sh/herder/issues/1225) The personal agent in the apps.** Pinned at the top of the list, its name and the hub's
+   agent prompt in settings, helper cards, on Mac, iPhone, Linux and the TUI.
+8. **[P39.8](https://github.com/herder-sh/herder/issues/1226) Bots talk to the sender's personal agent.**
+
+## Done when
+
+- [ ] A person asks their agent for a feature from the app. The agent starts a visible
+      session, answers its questions, and reports when the PR is merged. The person can
+      open the session and talk to it, and the agent's ledger follows.
+- [ ] A small fix runs in a hidden helper, shows as a card, and can be promoted.
+- [ ] "How's the padding thing going?" reaches the right session on another machine, by
+      its summary.
+- [ ] The agent moves to another machine when its machine goes away and carries on from
+      its ledger and memory.
+- [ ] A member's agent cannot open a terminal or act beyond the member's role.
+- [ ] A Slack or Telegram message reaches the sender's agent, the same conversation as in
+      the app.
+- [ ] The agent creates a scheduled job on request, and its runs report to the agent.
+- [ ] All of this is tested with two or more daemons, a hub and the fake adapter, with no
+      real provider.

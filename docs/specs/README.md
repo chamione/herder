@@ -6,6 +6,7 @@ Use these specs to see what herder is building, which decisions are settled, and
 
 | Phase | Scope and acceptance criteria |
 | --- | --- |
+| P39 · Personal agent | [One chat that runs all your work](personal-agent.md) |
 | P36 · Scheduled jobs | [Hub-owned schedules, runs on any eligible machine](scheduled-jobs.md) |
 | P32 · Web artifacts | [Product spec and implementation issues](https://github.com/herder-sh/herder/issues/878) |
 | P31 · Apple Watch | [Session replies and the status widget](apple-watch.md) |
