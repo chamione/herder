@@ -244,7 +244,7 @@ pub use wireguard::{WireGuardKind, WireGuardTunnel};
 /// The version of this crate's public API, `API.md`. It goes up by one with every change
 /// that can break a client: anything removed, renamed or changed in what is listed there.
 /// Additions keep it.
-pub const CLIENT_API_VERSION: u32 = 35;
+pub const CLIENT_API_VERSION: u32 = 36;
 
 /// An account to add with [`Client::add_account`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -385,6 +385,11 @@ pub struct Machine {
     /// [`Client::approve_action`], or refuse it. Empty while not connected, and for a client
     /// opened without an [`Authenticator`], which the daemon sends none.
     pub approvals: Vec<ApprovalRequest>,
+    /// On a hub, everyone's sessions asked for on the best machine with `place_session`
+    /// that wait or were placed in the last ten minutes, oldest first, as last sent; empty
+    /// for a daemon, and while not connected.
+    #[serde(default)]
+    pub placements: Vec<herder_protocol::Placement>,
     /// For each tunnel address that sends headers on its upgrade, their names, lowercase:
     /// what a proxy in front of it wants, set with [`Client::set_address_headers`]. Their
     /// values stay in the profile.

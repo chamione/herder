@@ -577,6 +577,7 @@ impl App {
             Msg::Machines(machines) => {
                 let asked = newly_asked(&self.machines, &machines);
                 self.machines(machines);
+                self.follow_placement();
                 self.open_pending();
                 if asked.is_some() {
                     self.notice = asked;

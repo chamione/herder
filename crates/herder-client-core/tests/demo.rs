@@ -39,6 +39,7 @@ fn demo() -> Demo {
         session_skills: HashMap::new(),
         update: None,
         approvals: Vec::new(),
+        placements: Vec::new(),
         address_headers: Default::default(),
         pinned_address: None,
         disabled_addresses: Vec::new(),

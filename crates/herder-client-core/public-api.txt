@@ -1,4 +1,4 @@
-pub const CLIENT_API_VERSION: u32 = 35;
+pub const CLIENT_API_VERSION: u32 = 36;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewAccount {
@@ -48,6 +48,7 @@ pub struct Machine {
     pub session_skills: HashMap<SessionId, Vec<SessionSkill>>,
     pub update: Option<UpdateStage>,
     pub approvals: Vec<ApprovalRequest>,
+    pub placements: Vec<herder_protocol::Placement>,
     pub address_headers: HashMap<String, Vec<String>>,
     pub pinned_address: Option<String>,
     pub disabled_addresses: Vec<String>,

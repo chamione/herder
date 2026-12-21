@@ -2496,6 +2496,80 @@ fn start_screenshots() {
     capture(&window.root(), &dir.join("skill-picker.png"));
 }
 
+/// Best machine in a project's draft (P39.2): the machine menu offering it, then a request
+/// waiting with why: `cargo test -p herder-gtk best_machine_screenshots -- --ignored` writes
+/// them to `docs/screenshots/p39-2/`.
+#[gtk::test]
+#[ignore = "writes the PR's screenshots; needs a display"]
+fn best_machine_screenshots() {
+    use herder_protocol::{
+        CommandBody, CommandResult, FleetHost, HostId, PersonId, Placement, PlacementId,
+        PlacementState, ProjectId, WaitReason,
+    };
+    adw::init().expect("libadwaita initializes");
+    crate::theme::load();
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
+    let dir = out_dir("p39-2");
+    let sender: crate::session_view::Sender = std::rc::Rc::new(|_, command| {
+        Box::pin(async move {
+            Ok(match command {
+                CommandBody::PlaceSession { spec } => CommandResult::Placement {
+                    placement: Placement {
+                        placement_id: PlacementId::new("pl1"),
+                        person_id: PersonId::new("p1"),
+                        project_id: spec.project_id,
+                        provider: spec.provider,
+                        needs: Vec::new(),
+                        requested_at: Timestamp::now(),
+                        state: PlacementState::Waiting {
+                            reason: WaitReason::NotCloned,
+                            message: "no online machine has app cloned".into(),
+                        },
+                    },
+                },
+                _ => CommandResult::Applied,
+            })
+        })
+    });
+    let window = MainWindow::new(None);
+    window.set_sender(std::rc::Rc::clone(&sender));
+    let mut fleet = machines(SessionStatus::Idle);
+    fleet[0].projects = vec![crate::lists::tests::project("p-app", "app")];
+    let mut hub = machine("hub", "hub", Vec::new());
+    hub.hosts = vec![FleetHost {
+        addresses: Vec::new(),
+        fingerprint: None,
+        host_id: HostId::new("h1"),
+        host_name: "box".into(),
+        online: true,
+        last_seen: Timestamp::now(),
+        usage: None,
+        relay: false,
+    }];
+    fleet.push(hub);
+    window.show_machines(&fleet);
+    window.present();
+    window.set_size(1400, 720);
+    window.open_draft(crate::draft::Draft {
+        host_id: HostId::new("h1"),
+        project_id: Some(ProjectId::new("p-app")),
+    });
+    let page = window.draft_page();
+    page.pick_best();
+    settle(Duration::from_millis(1000));
+    capture(&window.root(), &dir.join("linux-best-machine-draft.png"));
+    if let Some(menu) = page.open_machine_menu() {
+        settle(Duration::from_millis(1000));
+        capture(&menu, &dir.join("linux-best-machine-menu.png"));
+        menu.popdown();
+    }
+    page.start_with("Add a health endpoint to the API");
+    settle(Duration::from_millis(1200));
+    capture(&window.root(), &dir.join("linux-best-machine-waiting.png"));
+}
+
 /// What removing asks, as `DestructiveConfirmation` does on the Mac: a machine's Claude login
 /// on box beside the hub's login with the same email, removing the machine's own, and deleting
 /// a skill, which asks for its name: `cargo test -p herder-gtk destructive_screenshots --

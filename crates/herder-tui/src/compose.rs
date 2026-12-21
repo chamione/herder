@@ -79,6 +79,10 @@ pub enum Origin {
     Prompt(SessionKey, String),
     /// The new-session dialog's create.
     NewSession(HostId),
+    /// The new-session dialog's request for a session on the best machine.
+    Placement,
+    /// Cancelling that request, the dialog closed.
+    CancelPlacement,
     /// A step of backing a machine up to a hub.
     Backup(crate::backup::Sent),
     /// A command of the secrets screen to a hub.
@@ -590,6 +594,12 @@ impl App {
                     other => Err(format!("unexpected answer {other:?}")),
                 });
                 self.forked(host_id, forked);
+            }
+            Origin::Placement => self.placement_sent(result),
+            Origin::CancelPlacement => {
+                if let Err(error) = result {
+                    self.notice = Some(error);
+                }
             }
             Origin::NewSession(host_id) => match result {
                 Ok(CommandResult::SessionCreated { session_id }) => {
