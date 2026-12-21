@@ -58,6 +58,8 @@ fn git_env(dir: &Path, env: &BTreeMap<String, String>, args: &[String]) -> Strin
         .arg(dir)
         .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
         .args(args)
+        // A herder session sets its own `core.hooksPath` this way: not the test's.
+        .env_remove("GIT_CONFIG_COUNT")
         .envs(env)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -82,6 +84,7 @@ async fn config_set(dir: &Path, key: &str) -> bool {
             .arg("-C")
             .arg(&dir)
             .args(["config", "--get", &key])
+            .env_remove("GIT_CONFIG_COUNT")
             .stdout(std::process::Stdio::null())
             .status()
             .unwrap()
