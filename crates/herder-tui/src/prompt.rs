@@ -252,8 +252,9 @@ impl App {
             })
             .collect();
         let starts = |c: &Completion| {
-            let name = c.label.trim_start_matches('@')[dir.len()..].to_lowercase();
-            name.starts_with(&stem.to_lowercase())
+            // The label is `@`, then `dir`, then the name; `dir` may itself start with `@`.
+            let name = c.label.get(1 + dir.len()..).unwrap_or_default();
+            name.to_lowercase().starts_with(&stem.to_lowercase())
         };
         found.sort_by_key(|c| !starts(c));
         found
