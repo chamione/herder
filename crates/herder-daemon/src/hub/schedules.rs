@@ -1372,6 +1372,17 @@ mod tests {
         text.parse().unwrap()
     }
 
+    /// The hub image is built `FROM scratch`, with no `/usr/share/zoneinfo`:
+    /// jiff falls back to the copy bundled into the binary, which must hold
+    /// every named zone a job can carry.
+    #[test]
+    fn named_zones_resolve_without_a_system_database() {
+        let bundled = jiff::tz::TimeZoneDatabase::bundled();
+        for zone in ["Europe/Vilnius", "America/New_York", "Asia/Tokyo"] {
+            assert!(bundled.get(zone).is_ok(), "{zone} is not bundled");
+        }
+    }
+
     fn cron(expr: &str) -> ScheduleTime {
         ScheduleTime::Cron(expr.into())
     }

@@ -51,7 +51,7 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 # Tells images, video and audio in published artifacts apart by their bytes.
 infer = { version = "0.22", default-features = false }
 insta = "1"
-jiff = { version = "1.0", features = ["serde"] }
+jiff = { version = "1.0", features = ["serde", "tzdb-bundle-always"] }
 # Rewrites published HTML pages: lucide placeholders to SVG, Tailwind CSS into the head.
 lol_html = "3"
 jsonschema = { version = "0.66", default-features = false }
