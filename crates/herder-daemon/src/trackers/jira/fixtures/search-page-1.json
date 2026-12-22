@@ -1,0 +1,55 @@
+{
+  "issues": [
+    {
+      "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+      "id": "10042",
+      "self": "https://example.atlassian.net/rest/api/3/issue/10042",
+      "key": "ENG-42",
+      "fields": {
+        "summary": "Retry uploads that time out",
+        "status": {
+          "self": "https://example.atlassian.net/rest/api/3/status/3",
+          "description": "This issue is being actively worked on at the moment by the assignee.",
+          "iconUrl": "https://example.atlassian.net/images/icons/statuses/inprogress.png",
+          "name": "In Progress",
+          "id": "3",
+          "statusCategory": {
+            "self": "https://example.atlassian.net/rest/api/3/statuscategory/4",
+            "id": 4,
+            "key": "indeterminate",
+            "colorName": "yellow",
+            "name": "In Progress"
+          }
+        },
+        "labels": ["herder", "backend"],
+        "project": {
+          "self": "https://example.atlassian.net/rest/api/3/project/10000",
+          "id": "10000",
+          "key": "ENG",
+          "name": "Engineering",
+          "projectTypeKey": "software",
+          "simplified": false
+        },
+        "reporter": {
+          "self": "https://example.atlassian.net/rest/api/3/user?accountId=5b10a2844c20165700ede21g",
+          "accountId": "5b10a2844c20165700ede21g",
+          "displayName": "Reporter One",
+          "active": true,
+          "timeZone": "Etc/UTC",
+          "accountType": "atlassian"
+        },
+        "assignee": {
+          "self": "https://example.atlassian.net/rest/api/3/user?accountId=712020:herder-bot",
+          "accountId": "712020:herder-bot",
+          "displayName": "herder",
+          "active": true,
+          "timeZone": "Etc/UTC",
+          "accountType": "atlassian"
+        },
+        "updated": "2026-12-20T09:14:03.112+0000"
+      }
+    }
+  ],
+  "nextPageToken": "CAEaAggD",
+  "isLast": false
+}

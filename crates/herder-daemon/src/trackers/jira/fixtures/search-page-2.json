@@ -1,0 +1,44 @@
+{
+  "issues": [
+    {
+      "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+      "id": "10057",
+      "self": "https://example.atlassian.net/rest/api/3/issue/10057",
+      "key": "OPS-7",
+      "fields": {
+        "summary": "Rotate the staging certificates",
+        "status": {
+          "self": "https://example.atlassian.net/rest/api/3/status/10001",
+          "name": "To Do",
+          "id": "10001",
+          "statusCategory": {
+            "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+            "id": 2,
+            "key": "new",
+            "colorName": "blue-gray",
+            "name": "To Do"
+          }
+        },
+        "labels": [],
+        "project": {
+          "self": "https://example.atlassian.net/rest/api/3/project/10001",
+          "id": "10001",
+          "key": "OPS",
+          "name": "Operations",
+          "projectTypeKey": "software",
+          "simplified": true
+        },
+        "reporter": {
+          "self": "https://example.atlassian.net/rest/api/3/user?accountId=5b10ac8d82e05b22cc7d4ef5",
+          "accountId": "5b10ac8d82e05b22cc7d4ef5",
+          "displayName": "Reporter Two",
+          "active": true,
+          "accountType": "atlassian"
+        },
+        "assignee": null,
+        "updated": "2026-12-19T16:40:51.004+0000"
+      }
+    }
+  ],
+  "isLast": true
+}
