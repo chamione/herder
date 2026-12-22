@@ -1328,7 +1328,7 @@ impl SessionView {
 
     // screen: request-card
     fn question_card(&self, question: &PendingQuestion) -> gtk::Box {
-        let (more, earlier, given) = {
+        let (more, earlier, given, step) = {
             let state = self.state.borrow();
             let held = state.held_ids();
             let open = state
@@ -1343,25 +1343,22 @@ impl SessionView {
                 .chain(&state.held)
                 .find(|(id, _)| *id == question.id)
                 .map(|(_, answer)| answer.clone());
+            let number = held
+                .iter()
+                .position(|id| *id == question.id)
+                .unwrap_or(held.len())
+                + 1;
             (
                 open.saturating_sub(1),
                 held.iter().any(|id| *id != question.id),
                 given,
+                (
+                    number,
+                    held.iter().filter(|id| **id != question.id).count() + open.max(1),
+                ),
             )
         };
-        let card = self.card("? question", "", question.since, more);
-        if earlier {
-            let back = gtk::Button::builder()
-                .icon_name("go-previous-symbolic")
-                .tooltip_text("Back to the previous question (Alt+Left)")
-                .css_classes(["flat", "question-back"])
-                .build();
-            let view = self.clone();
-            back.connect_clicked(move |_| view.take_back());
-            if let Some(header) = card.first_child().and_downcast::<gtk::Box>() {
-                header.prepend(&back);
-            }
-        }
+        let (card, back) = self.question_frame(question.since, more, step, earlier);
         card.append(&question_text(&question.text));
         why(
             &card,
@@ -1445,6 +1442,10 @@ impl SessionView {
         row.append(&entry);
         row.append(&send);
         card.append(&row);
+        if let Some(back) = &back {
+            let view = self.clone();
+            back.connect_clicked(move |_| view.take_back());
+        }
         let typed = {
             let entry = entry.clone();
             move || {
@@ -1468,6 +1469,68 @@ impl SessionView {
             focus.grab_focus();
         });
         card
+    }
+
+    /// A question card's frame and header: "Question", how far through its batch, its age,
+    /// and Back when an earlier question of the batch has its answer held.
+    fn question_frame(
+        &self,
+        since: Timestamp,
+        more: usize,
+        (number, of): (usize, usize),
+        earlier: bool,
+    ) -> (gtk::Box, Option<gtk::Button>) {
+        let card = vbox(12);
+        card.add_css_class("request");
+        card.add_css_class("question-card");
+        let header = hbox(8);
+        let icon = gtk::Image::from_icon_name("dialog-question-symbolic");
+        icon.add_css_class("request-mark");
+        header.append(&icon);
+        header.append(
+            &gtk::Label::builder()
+                .label("Question")
+                .xalign(0.0)
+                .css_classes(["heading"])
+                .build(),
+        );
+        header.append(
+            &gtk::Label::builder()
+                .label(if of > 1 {
+                    format!("{number} of {of}")
+                } else if more > 0 {
+                    format!("+{more} more")
+                } else {
+                    String::new()
+                })
+                .css_classes(["dim-label", "caption", "numeric"])
+                .build(),
+        );
+        let age = gtk::Label::builder()
+            .label(age(since))
+            .hexpand(true)
+            .xalign(1.0)
+            .css_classes(["dim-label", "caption", "request-age"])
+            .build();
+        self.state.borrow_mut().ages.push((age.clone(), since));
+        header.append(&age);
+        let back = earlier.then(|| {
+            let button = gtk::Button::builder()
+                .child(
+                    &adw::ButtonContent::builder()
+                        .icon_name("go-previous-symbolic")
+                        .label("Back")
+                        .build(),
+                )
+                .tooltip_text("Back to the previous question (Alt+Left)")
+                .css_classes(["flat", "question-back"])
+                .valign(gtk::Align::Center)
+                .build();
+            header.append(&button);
+            button
+        });
+        card.append(&header);
+        (card, back)
     }
 
     /// Answers question `id`. One of a batch the agent asked together is held while others of
@@ -3331,12 +3394,18 @@ pub const QUESTION_HEIGHT: i32 = 220;
 /// A pinned question's text: whole when short, else scrolling in at most [`QUESTION_HEIGHT`],
 /// at least about three lines, and scrolled to its end, where the question itself usually is;
 /// the transcript above has it whole too.
-fn question_text(text: &str) -> gtk::ScrolledWindow {
+fn question_text(text: &str) -> gtk::Widget {
+    let body = transcript::assistant(text, false);
+    // A short question is drawn whole: in a scroll, it was measured as if wrapped at the
+    // narrowest width and left a band of space under it.
+    if text.len() <= 280 && text.lines().count() <= 4 {
+        body.add_css_class("question-text");
+        return body.upcast();
+    }
     let scroll = gtk::ScrolledWindow::builder()
-        .child(&transcript::assistant(text, false))
+        .child(&body)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
-        .min_content_height(66)
         .max_content_height(QUESTION_HEIGHT)
         .css_classes(["question-text"])
         .build();
@@ -3344,7 +3413,7 @@ fn question_text(text: &str) -> gtk::ScrolledWindow {
     adjustment.connect_changed(|adjustment| {
         adjustment.set_value(adjustment.upper() - adjustment.page_size());
     });
-    scroll
+    scroll.upcast()
 }
 
 /// What a failure's drawing depends on beyond its entry: whether it stands, repeats or was

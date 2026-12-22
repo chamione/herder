@@ -176,7 +176,7 @@ fn a_question_is_answered_by_a_choice_or_in_words() {
     let view = window.session_view();
     let texts = view.request_texts();
     for wanted in [
-        "? question",
+        "Question",
         "Which heading level should the API page use?",
         "h2 under Reference",
         "h1, its own page",

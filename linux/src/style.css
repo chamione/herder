@@ -254,6 +254,15 @@ button.tool-header label.tool-label {
   padding: 6px 10px;
 }
 
+.question-card {
+  box-shadow: none;
+  padding: 14px 16px;
+}
+
+.question-card .question-text {
+  font-size: 1.05em;
+}
+
 /* The choice given before Back brought its question again. */
 .request .choice.chosen {
   background-color: alpha(@herder_primary, 0.12);
