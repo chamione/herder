@@ -2,7 +2,9 @@
 //! pastes the daemon's address and fingerprint on the welcome page, signs in with their
 //! passkey, and sees the machine and its session in the window; opened again, the app shows
 //! them without signing in. Then they start a session, send it a message, answer its approval
-//! and its question, and watch its reply stream in.
+//! and its question, and watch its reply stream in. On the machine's page they add a public
+//! address; under Providers they add an account through the provider's own login, which runs
+//! on the machine, and remove it again from its page.
 //!
 //! The daemon is herder-client-core's `examples/browser_daemon.rs`, which a browser cannot
 //! start: run it first and build this test with the `HERDER_BROWSER_*` lines it prints in the
@@ -259,6 +261,135 @@ async fn a_person_starts_a_session_answers_it_and_sees_its_reply_stream() {
     find(&root, ".entry.turn-end").await;
     assert!(root.query_selector(".request-card").unwrap().is_none());
     find_text(&root, ".entry.notice", "allowed Bash").await;
+    drop(handle);
+    root.remove();
+}
+
+#[wasm_bindgen_test]
+async fn an_owner_adds_a_public_address_on_the_machine_page() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let profile = format!("herder-web-machine-{}", js_sys::Date::now());
+    let (root, handle) = mount(&profile, passkeys(daemon.passkey));
+    sign_in(&root, &daemon).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+    click(&root, "nav.sidebar .machines button[data-host]").await;
+
+    // The page says how this browser reaches the machine: through its tunnel.
+    find_text(&root, ".connection-card .kv-row", "Tunnel · WebSocket").await;
+    find(&root, ".link-quality .stats").await;
+
+    // The machine has no public address yet; the owner adds one, and the machine keeps it.
+    find_text(&root, ".public-addresses", "None yet").await;
+    type_into(
+        &find(&root, ".public-addresses input[name=public-address]").await,
+        "box.example.com:7447",
+    );
+    click(&root, "button[data-action=add-public-address]:enabled").await;
+    let added = find_text(&root, ".public-addresses [data-address]", "box.example.com").await;
+    assert!(
+        root.query_selector(".public-addresses .error")
+            .unwrap()
+            .is_none()
+    );
+
+    // Removed, it is gone again.
+    added
+        .query_selector("button")
+        .unwrap()
+        .unwrap()
+        .unchecked_into::<HtmlElement>()
+        .click();
+    find_text(&root, ".public-addresses", "None yet").await;
+    drop(handle);
+    root.remove();
+}
+
+#[wasm_bindgen_test]
+async fn an_owner_adds_an_account_through_the_providers_own_login() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let profile = format!("herder-web-account-{}", js_sys::Date::now());
+    let (root, handle) = mount(&profile, passkeys(daemon.passkey));
+    sign_in(&root, &daemon).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+
+    // Providers lists the machine's accounts by provider.
+    click(&root, "button[data-action=providers]").await;
+    find_text(
+        &root,
+        ".provider[data-provider=fake] .session-title",
+        "Account 1",
+    )
+    .await;
+
+    // Add account: Codex, whose login the daemon fakes, on the machine, under a label.
+    click(&root, "button[data-action=add-account]").await;
+    let provider = find(&root, "select#account-provider").await;
+    provider
+        .unchecked_ref::<HtmlSelectElement>()
+        .set_value("codex");
+    fire(&provider, "change");
+    find(
+        &root,
+        ".add-account .check-row[data-host=\"browser-host\"] input:checked",
+    )
+    .await;
+    type_into(&find(&root, "input#account-label").await, "Web login");
+    click(&root, "button[data-action=sign-in-account]:enabled").await;
+
+    // The provider's own login runs on the machine: the page shows its link and the code it
+    // asks for, and types the code back.
+    let link = find_text(
+        &root,
+        ".login-panel a.login-link",
+        "https://example.com/device",
+    )
+    .await;
+    assert_eq!(link.get_attribute("target").as_deref(), Some("_blank"));
+    find_text(&root, ".login-panel .login-output", "Code:").await;
+    type_into(
+        &find(&root, ".login-panel input[name=login-input]").await,
+        "ABCD",
+    );
+    click(&root, "button[data-action=login-send]").await;
+    find(&root, ".login-panel [data-state=done]").await;
+
+    // The account joins the machine's list, and its page opens from it.
+    let row = find_text(
+        &root,
+        ".provider[data-provider=codex] li[data-account]",
+        "Web login",
+    )
+    .await;
+    row.query_selector("button")
+        .unwrap()
+        .unwrap()
+        .unchecked_into::<HtmlElement>()
+        .click();
+    find_text(&root, ".account-page .kv-row", "Provider login").await;
+
+    // Removed from its page, it leaves the list.
+    click(&root, "button[data-action=remove-account]").await;
+    click(&root, "button[data-action=confirm-remove]").await;
+    find(&root, ".providers").await;
+    let started = js_sys::Date::now();
+    while root
+        .text_content()
+        .unwrap_or_default()
+        .contains("Web login")
+    {
+        assert!(
+            js_sys::Date::now() - started < TIMEOUT.as_millis() as f64,
+            "the account stayed: {}",
+            root.inner_html()
+        );
+        gloo_timers::future::sleep(Duration::from_millis(50)).await;
+    }
     drop(handle);
     root.remove();
 }
