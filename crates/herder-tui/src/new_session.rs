@@ -6,8 +6,9 @@
 //! project in the session list, the dialog starts at its machines, on the clone used last.
 //! Backspace on an empty search, or on a choice, goes back a step; Esc closes.
 //!
-//! With a connected hub, a project's machines start with **best machine**: the hub picks the
-//! machine with `place_session` (`docs/specs/personal-agent.md`, It runs on the best machine).
+//! With a connected hub, a project's machines start with **best machine**, where the cursor
+//! starts: the hub picks one of the person's 24/7 machines, or any of theirs while none is
+//! marked, with `place_session` (`docs/specs/personal-agent.md`, It runs on the best machine).
 //! Its form has no path, and its account is any of a provider's on the machine picked. Once
 //! asked, the dialog follows the hub's `placements`: why it waits, or where it starts, until
 //! the session exists and opens. Esc then cancels a request still waiting.
@@ -265,12 +266,9 @@ impl App {
             dialog.project = Some(project);
             dialog.step = Step::Machine;
             self.compose.dialog = Some(dialog);
-            let selected = self.new_session_choices().iter().position(|choice| {
-                matches!((choice, &clone), (Choice::Machine(host, repo), Some(c))
-                    if *host == c.host_id && repo.as_deref() == Some(c.repo.as_str()))
-            });
+            let selected = self.default_machine(clone.as_ref());
             if let Some(dialog) = &mut self.compose.dialog {
-                dialog.go_to(Step::Machine, selected.unwrap_or(0));
+                dialog.go_to(Step::Machine, selected);
             }
             return;
         }
@@ -490,12 +488,9 @@ impl App {
                     dialog.project = Some(project);
                     dialog.go_to(Step::Machine, 0);
                 }
-                let at = self.new_session_choices().iter().position(|choice| {
-                    matches!((choice, &clone), (Choice::Machine(host, repo), Some(c))
-                        if *host == c.host_id && repo.as_deref() == Some(c.repo.as_str()))
-                });
+                let at = self.default_machine(clone.as_ref());
                 if let Some(dialog) = &mut self.compose.dialog {
-                    dialog.selected = at.unwrap_or(0);
+                    dialog.selected = at;
                 }
             }
             Choice::ByPath => {
@@ -649,6 +644,21 @@ impl App {
             command,
             origin: Origin::NewSession(dialog.host_id.clone()),
         }]
+    }
+
+    /// Where the cursor starts among a project's machines: on best machine while a hub is
+    /// connected, so only Enter is needed; else on `clone`, the clone used last.
+    fn default_machine(&self, clone: Option<&crate::projects::ProjectClone>) -> usize {
+        self.new_session_choices()
+            .iter()
+            .position(|choice| matches!(choice, Choice::Best(_)))
+            .or_else(|| {
+                self.new_session_choices().iter().position(|choice| {
+                    matches!((choice, clone), (Choice::Machine(host, repo), Some(c))
+                        if *host == c.host_id && repo.as_deref() == Some(c.repo.as_str()))
+                })
+            })
+            .unwrap_or(0)
     }
 
     /// The connected hub that places sessions on the best machine; the first, with several.
@@ -1069,7 +1079,22 @@ mod tests {
     }
 
     #[test]
-    fn a_hub_that_places_nothing_says_how_to_turn_it_on() {
+    fn a_projects_machines_start_on_best_machine_while_a_hub_is_connected() {
+        let mut app = app_with_hub();
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Enter);
+        // Enter alone picks it: the hub places the session.
+        press(&mut app, KeyCode::Enter);
+        assert!(dialog(&app).best);
+        // Picking a machine stays possible.
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(!dialog(&app).best);
+    }
+
+    #[test]
+    fn a_hubs_refusal_shows_in_the_dialog() {
         let mut app = app_with_hub();
         press(&mut app, KeyCode::Char('n'));
         press(&mut app, KeyCode::Enter);
@@ -1077,7 +1102,7 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert!(dialog(&app).best);
         press(&mut app, KeyCode::Enter);
-        let off = "Scheduled jobs is off on this hub: an owner turns it on in the herder app";
+        let off = "unsupported: this hub's herder is too old to place sessions";
         app.update(Msg::Sent {
             origin: Origin::Placement,
             result: Err(off.into()),

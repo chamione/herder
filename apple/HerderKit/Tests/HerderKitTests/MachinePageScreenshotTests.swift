@@ -63,7 +63,7 @@ import Testing
         let fleet = try await sampleFleet()
         let machine = try #require(fleet.machines.first { $0.hostId == "devbox" })
         let host = FakeHubWorkHost()
-        host.settings = HubWorkSettings(maxPermission: .autoEdit)
+        host.settings = HubWorkSettings(maxPermission: .autoEdit, alwaysOn: true)
         let work = host.model()
         await work.reload()
         for scheme in [ColorScheme.dark, .light] {
@@ -74,7 +74,7 @@ import Testing
                 .environment(\.colorScheme, scheme)
             let host = NSHostingView(rootView: section)
             host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-            host.frame = NSRect(x: 0, y: 0, width: 720, height: 220)
+            host.frame = NSRect(x: 0, y: 0, width: 720, height: 280)
             let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.contentView = host
             host.layoutSubtreeIfNeeded()

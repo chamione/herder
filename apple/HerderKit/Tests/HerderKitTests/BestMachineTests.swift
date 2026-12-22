@@ -30,6 +30,8 @@ import SwiftUI
     @Test func theConnectedHubPlacesIt() {
         #expect(BestMachine.hub(in: Self.machines())?.hostId == "h-hub")
         #expect(BestMachine.hub(in: Self.machines(hubConnected: false)) == nil)
+        // The menu says it goes to the 24/7 machines.
+        #expect(BestMachine.detail.contains("24/7"))
     }
 
     @Test func yourRequestStillWaitingForTheProjectIsPickedUpAgain() {
@@ -78,6 +80,23 @@ import SwiftUI
                                              created: { _ in }, moved: { _ in })
                 try await shoot(draft, width: width, height: height, scheme: scheme,
                                 named: "best-machine-waiting-\(device)")
+            }
+        }
+    }
+
+    /// A project's draft with a hub connected, on Best machine before anything is picked; with
+    /// `HERDER_SCREENSHOT_DIR` set, written there as `best-machine-default-<device>-<scheme>.png`.
+    @Test func drawsTheDraftOnTheBestMachineByDefault() async throws {
+        for (device, width, height) in [("mac", 900.0, 640.0), ("iphone", 393.0, 760.0)] {
+            for scheme in [ColorScheme.dark, .light] {
+                guard case .opened(let fleet) = Profile.open(at: temporaryProfile(), client: "test") else {
+                    throw CancellationError()
+                }
+                fleet.setMachinesForTesting(Self.machines())
+                let draft = DraftSessionView(fleet: fleet, draft: Draft(hostId: "box", projectId: "p-api"),
+                                             created: { _ in }, moved: { _ in })
+                try await shoot(draft, width: width, height: height, scheme: scheme,
+                                named: "best-machine-default-\(device)")
             }
         }
     }

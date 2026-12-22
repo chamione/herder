@@ -313,6 +313,9 @@ same machines, and is a separate integration.
 - The refusal while off now reads "Scheduled jobs is off on this hub: an owner turns it on
   in the herder app, under Integrations, and marks the machines that run its jobs 24/7 on
   their pages".
+- In the apps (P39.14), the integration's page lists the 24/7 machines it runs on, each opening
+  its page, in place of the checkboxes; the mark is set in Hub work on a machine's page
+  (`personal-agent.md`, Decided in P39.14).
 - Placement is one function over a set of machines (`hub::schedules::Machines`): the same
   eligibility (person, needs, project, account) and ranking (headroom, then load) for every
   kind of work. Scheduled runs, `needs` children and personal agents use the hub owners'

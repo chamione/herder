@@ -87,7 +87,7 @@ pub const COMMANDS: &[Command] = &[
     command(
         "agent",
         "[name …]",
-        "your agent's name [name]; owners: default <name>, prompt <text>",
+        "your agent's name [name]; owners: default <name>, prompt <text>, on, off",
     ),
     command("helper", "<n>", "open your agent's helper n"),
     command(

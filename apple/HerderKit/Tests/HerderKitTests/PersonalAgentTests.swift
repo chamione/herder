@@ -19,6 +19,11 @@ private func agentMachine(person: PersonId? = "p1") -> Machine {
     return box
 }
 
+/// The machines a test's `AlwaysOnMachines` asked.
+@MainActor final class AskedHosts {
+    var hosts: [HostId] = []
+}
+
 @MainActor struct PersonalAgentTests {
     @Test func theAgentIsPinnedAndItsHelpersLeaveTheLists() {
         let lists = Lists(machines: [agentMachine()], sessions: [:])
@@ -49,6 +54,44 @@ private func agentMachine(person: PersonId? = "p1") -> Machine {
         #expect(PersonalAgentText.name(" Juniper ") == "Juniper")
     }
 
+    @Test func integrationsSaysHowThePersonalAgentStands() {
+        let hub = machine("h-hub", name: "home-hub", sessions: [], personId: "p1")
+        #expect(IntegrationStatus.personalAgent(hub: nil, agent: nil).text == "Needs a hub")
+        #expect(IntegrationStatus.personalAgent(hub: hub, agent: nil).text == "")
+        let off = IntegrationStatus.personalAgent(hub: hub, agent: PersonalAgent(name: "Collie", named: false,
+                                                                                 defaultName: "Collie", prompt: ""))
+        #expect(off.text == "Off" && off.setUp)
+        let on = PersonalAgent(enabled: true, name: "Collie", named: false, defaultName: "Collie", prompt: "")
+        #expect(IntegrationStatus.personalAgent(hub: hub, agent: on) == IntegrationStatus(text: "On", tone: .success))
+        var waiting = on
+        waiting.waiting = "no machine marked 24/7 that has you on it is online"
+        #expect(IntegrationStatus.personalAgent(hub: hub, agent: waiting).text == "On · waiting")
+    }
+
+    /// Only the hub's machines this device owns and is connected to are asked, and those marked
+    /// are listed.
+    @Test func the247MachinesAreAskedOfTheirOwners() async {
+        let hub = machine("h-hub", name: "home-hub", sessions: [],
+                          hosts: [FleetHost(hostId: "box", hostName: "box", online: true, lastSeen: ""),
+                                  FleetHost(hostId: "laptop", hostName: "laptop", online: true, lastSeen: ""),
+                                  FleetHost(hostId: "theirs", hostName: "theirs", online: true, lastSeen: "")],
+                          personId: "p1")
+        let mine = [machine("box", name: "box", sessions: []), machine("laptop", name: "laptop", sessions: []),
+                    machine("theirs", name: "theirs", sessions: [], role: .member),
+                    machine("elsewhere", name: "elsewhere", sessions: [])]
+        let askable = AlwaysOnMachines.askable(hub, in: mine + [hub]).map(\.hostId)
+        #expect(askable == ["box", "laptop"])
+        let asked = AskedHosts()
+        let machines = AlwaysOnMachines { host in
+            asked.hosts.append(host)
+            return .hubWork(settings: HubWorkSettings(maxPermission: .fullAccess, alwaysOn: host == "box"))
+        }
+        await machines.reload(askable)
+        #expect(asked.hosts == ["box", "laptop"])
+        #expect(machines.asked)
+        #expect(machines.marked == ["box": true, "laptop": false])
+    }
+
     #if os(macOS)
     /// The Board with the agent pinned over a session and its summary, a helper card, and the
     /// hub's Personal agent as an owner, at the Mac's width and the iPhone's, in light and
@@ -68,7 +111,7 @@ private func agentMachine(person: PersonId? = "p1") -> Machine {
                 hub.sessions[2].projectId = "github.com/acme/app"
                 fleet.setMachinesForTesting([hub])
                 fleet.personalAgent = PersonalAgent(
-                    name: "Juniper", named: true, defaultName: "Collie",
+                    enabled: true, name: "Juniper", named: true, defaultName: "Collie",
                     prompt: "Merge once CI is green. Ask me before anything touches billing.")
                 let tag = "\(device)-\(scheme == .dark ? "dark" : "light")"
                 try await shoot(BoardView(fleet: fleet, selection: nil), width: width, height: height, scheme: scheme,
@@ -77,8 +120,23 @@ private func agentMachine(person: PersonId? = "p1") -> Machine {
                                       parent: SessionKey(hostId: "box", sessionId: "01A"), open: { _ in })
                     .padding(16)
                 try await shoot(card, width: width, height: 200, scheme: scheme, named: "personal-agent-helper-\(tag)")
-                try await shoot(PersonalAgentSection(fleet: fleet, owner: true).padding(16), width: width,
-                                height: 460, scheme: scheme, named: "personal-agent-settings-\(tag)")
+                try await shoot(PersonalAgentSection(fleet: fleet).padding(16), width: width,
+                                height: 200, scheme: scheme, named: "personal-agent-settings-\(tag)")
+                // The integration's page, as an owner of home-hub, with box marked 24/7 and the
+                // agent waiting.
+                let pageHub = machine("h-hub", name: "home-hub", sessions: [],
+                                      hosts: [FleetHost(hostId: "box", hostName: "box", online: true, lastSeen: ""),
+                                              FleetHost(hostId: "laptop", hostName: "laptop", online: false, lastSeen: "")],
+                                      personId: "p1")
+                fleet.setMachinesForTesting([pageHub, machine("box", name: "box", sessions: []),
+                                             machine("laptop", name: "laptop", sessions: [])])
+                fleet.personalAgent?.waiting = "no machine marked 24/7 that has you on it is online: an owner marks one 24/7 on its page in the herder app"
+                let alwaysOn = AlwaysOnMachines { host in
+                    .hubWork(settings: HubWorkSettings(maxPermission: .fullAccess, alwaysOn: host == "box"))
+                }
+                await alwaysOn.reload(["box", "laptop"])
+                try await shoot(PersonalAgentPage(fleet: fleet, alwaysOn: alwaysOn), width: width,
+                                height: 900, scheme: scheme, named: "personal-agent-integration-\(tag)")
             }
         }
     }

@@ -119,6 +119,8 @@ pub enum Origin {
     Public(crate::machines::PublicSent),
     /// A step of turning a machine's sharing of diagnostics on or off.
     Diagnostics(crate::machines::DiagnosticsSent),
+    /// A step of marking a machine 24/7, or not.
+    AlwaysOn(crate::machines::AlwaysOnSent),
 }
 
 /// The composer and overlays, and what the daemon last said about each session.
@@ -585,6 +587,7 @@ impl App {
             Origin::RemoveAccount(host_id) => self.account_removed(&host_id, result),
             Origin::Public(sent) => return self.public_sent(sent, result),
             Origin::Diagnostics(sent) => return self.diagnostics_sent(sent, result),
+            Origin::AlwaysOn(sent) => return self.always_on_sent(sent, result),
             Origin::Secrets(sent) => return self.secrets_sent(sent, result),
             Origin::HubUsage(sent) => self.hub_usage_sent(sent, result),
             Origin::Agent(sent) => self.agent_sent(sent, result),

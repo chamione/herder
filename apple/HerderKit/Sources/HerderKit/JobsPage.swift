@@ -5,13 +5,15 @@ import SwiftUI
 /// on (`ScheduledJobsSetup`); members are told it is off. Its runs go to the hub's owners'
 /// machines marked 24/7, on each machine's page. While it is on: the Jobs, like Claude's
 /// scheduled tasks, a row per job with its schedule in words, its next run and how its last run
-/// went, each opening its page; and for owners Turn off. Owners add jobs with New job; members
+/// went, each opening its page; then the 24/7 machines it runs on (`AlwaysOnSection`); and for
+/// owners Turn off. Owners add jobs with New job; members
 /// see the same page without it.
 // screen: jobs
 struct JobsPage: View {
     let fleet: Fleet
     let hub: HostId
     @State private var jobs: HubJobs
+    @State private var alwaysOn: AlwaysOnMachines
     @State private var editing: JobEditing?
     @State private var refusal: String?
     @Environment(\.pages) private var pages
@@ -20,11 +22,14 @@ struct JobsPage: View {
         self.init(fleet: fleet, jobs: HubJobs(fleet: fleet, hub: hub))
     }
 
-    /// The page over `jobs`, for previews and tests.
-    init(fleet: Fleet, jobs: HubJobs) {
+    static let machinesCaption = "Each run goes to one of the hub owners’ machines marked 24/7 that has the job’s project."
+
+    /// The page over `jobs`, with `alwaysOn` asking the machines, for previews and tests.
+    init(fleet: Fleet, jobs: HubJobs, alwaysOn: AlwaysOnMachines? = nil) {
         self.fleet = fleet
         self.hub = jobs.hub
         _jobs = State(initialValue: jobs)
+        _alwaysOn = State(initialValue: alwaysOn ?? AlwaysOnMachines(fleet: fleet))
     }
 
     var body: some View {
@@ -51,6 +56,9 @@ struct JobsPage: View {
                 ScheduledJobsSetup(jobs: jobs, hub: name, owned: owned)
             case .loaded:
                 list(owned: owned, name: name)
+                if let machine {
+                    AlwaysOnSection(fleet: fleet, hub: machine, caption: Self.machinesCaption, machines: alwaysOn)
+                }
                 if owned {
                     if let refusal { Callout(.danger, title: "The hub refused", message: refusal) }
                     HStack {

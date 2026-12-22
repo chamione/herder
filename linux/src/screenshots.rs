@@ -2674,6 +2674,130 @@ fn best_machine_screenshots() {
     capture(&window.root(), &dir.join("linux-best-machine-waiting.png"));
 }
 
+/// 24/7 machines and the Personal agent integration (P39.14): a project's draft on Best machine
+/// by default with its machine menu, Hub work's 24/7 switch on a machine's page, the Personal
+/// agent's row and page with its 24/7 machines, and Scheduled jobs' page listing them:
+/// `cargo test -p herder-gtk always_on_screenshots -- --ignored` writes them to
+/// `docs/screenshots/p39-14/`.
+#[gtk::test]
+#[ignore = "writes the PR's screenshots; needs a display"]
+fn always_on_screenshots() {
+    use herder_protocol::{
+        CommandBody, CommandResult, HostId, HubWorkSettings, PersonalAgent, ProjectId,
+    };
+    adw::init().expect("libadwaita initializes");
+    crate::theme::load();
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
+    let dir = out_dir("p39-14");
+    let enabled = std::rc::Rc::new(std::cell::Cell::new(false));
+    let on = std::rc::Rc::clone(&enabled);
+    let sender: crate::session_view::Sender = std::rc::Rc::new(move |host_id, command| {
+        if let CommandBody::SetPersonalAgentEnabled { enabled } = command {
+            on.set(enabled);
+        }
+        let enabled = on.get();
+        let answer = match command {
+            CommandBody::GetPersonalAgent
+            | CommandBody::SetPersonalAgentEnabled { .. }
+            | CommandBody::SetPersonalAgentDefaults { .. } => CommandResult::PersonalAgent {
+                agent: PersonalAgent {
+                    enabled,
+                    name: "Juniper".into(),
+                    named: true,
+                    default_name: "Collie".into(),
+                    prompt: "Merge once CI is green. Ask me before anything touches billing."
+                        .into(),
+                    session: None,
+                    waiting: (!enabled).then(|| {
+                        "the personal agent is off on this hub: an owner turns it on in the \
+                         herder app, under Integrations"
+                            .into()
+                    }),
+                },
+            },
+            CommandBody::GetHubWork | CommandBody::SetHubWork { .. } => CommandResult::HubWork {
+                settings: HubWorkSettings {
+                    max_permission: PermissionMode::AutoEdit,
+                    always_on: host_id.as_str() == "h1",
+                },
+            },
+            CommandBody::GetScheduledJobs => CommandResult::ScheduledJobs {
+                integration: crate::jobs::fixtures::integration(true),
+            },
+            other => match crate::jobs::fixtures::answer(&other) {
+                Some(answer) => answer,
+                None => CommandResult::Applied,
+            },
+        };
+        Box::pin(async move { Ok(answer) })
+    });
+    let window = MainWindow::new(None);
+    window.set_sender(std::rc::Rc::clone(&sender));
+    let (mut fleet, updates) = agent_fleet();
+    fleet[0].projects = vec![crate::lists::tests::project("p-app", "app")];
+    window.show_machines(&fleet);
+    for (key, update) in &updates {
+        window.apply(key, update);
+    }
+    window.present();
+    window.set_size(1400, 760);
+
+    // A project's draft is on Best machine with nothing picked.
+    window.open_draft(crate::draft::Draft {
+        host_id: HostId::new("h1"),
+        project_id: Some(ProjectId::new("p-app")),
+    });
+    settle(Duration::from_millis(1000));
+    capture(&window.root(), &dir.join("linux-best-machine-default.png"));
+    let page = window.draft_page();
+    if let Some(menu) = page.open_machine_menu() {
+        settle(Duration::from_millis(1000));
+        capture(&menu, &dir.join("linux-best-machine-menu.png"));
+        menu.popdown();
+    }
+
+    // Hub work on box's page: 24/7, next to the cap.
+    window.pick_for_test(crate::lists::Section::Hub);
+    window.open_machine(&HostId::new("h1"));
+    settle(Duration::from_millis(1500));
+    let mut rows: Vec<adw::SwitchRow> = Vec::new();
+    crate::window::find_all_for_test(window.root().upcast_ref(), &mut rows);
+    if let Some(row) = rows.iter().find(|row| row.title() == "24/7") {
+        row.grab_focus();
+        settle(Duration::from_millis(800));
+        capture(&window.root(), &dir.join("linux-machine-hub-work.png"));
+    }
+
+    // Integrations with the Personal agent's row, off; its page, then turned on.
+    window.pick_for_test(crate::lists::Section::Integrations);
+    settle(Duration::from_millis(1000));
+    capture(&window.root(), &dir.join("linux-integrations.png"));
+    window.open_personal_agent_for_test();
+    settle(Duration::from_millis(1200));
+    capture(&window.root(), &dir.join("linux-personal-agent-off.png"));
+    let mut switches: Vec<adw::SwitchRow> = Vec::new();
+    crate::window::find_all_for_test(window.root().upcast_ref(), &mut switches);
+    if let Some(switch) = switches.iter().find(|row| row.title() == "Personal agent") {
+        switch.set_active(true);
+    }
+    settle(Duration::from_millis(1200));
+    capture(&window.root(), &dir.join("linux-personal-agent-on.png"));
+
+    // Scheduled jobs lists the 24/7 machines it runs on.
+    window.open_jobs_for_test(&HostId::new("hub"));
+    settle(Duration::from_millis(1500));
+    let mut scrolled: Vec<gtk::ScrolledWindow> = Vec::new();
+    crate::window::find_all_for_test(window.root().upcast_ref(), &mut scrolled);
+    for scrolled in &scrolled {
+        let adjustment = scrolled.vadjustment();
+        adjustment.set_value(adjustment.upper());
+    }
+    settle(Duration::from_millis(800));
+    capture(&window.root(), &dir.join("linux-jobs-247-machines.png"));
+}
+
 /// What removing asks, as `DestructiveConfirmation` does on the Mac: a machine's Claude login
 /// on box beside the hub's login with the same email, removing the machine's own, and deleting
 /// a skill, which asks for its name: `cargo test -p herder-gtk destructive_screenshots --

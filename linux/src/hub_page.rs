@@ -353,7 +353,7 @@ impl HubPage {
     pub fn show(&self, machine: &Machine, card: &str) {
         // The agent is asked for once the page first has its hub.
         if self.state.borrow().machine.is_none() && machine.person_id.is_some() {
-            self.agent.load(machine.role);
+            self.agent.load();
         }
         {
             let mut state = self.state.borrow_mut();

@@ -1086,7 +1086,8 @@ private struct ComposerNote: View {
 
 /// A new session's empty chat: what it asks, the prompt box with the model and permissions
 /// preselected, and where it runs under it; the first message creates the session. With a
-/// connected hub, a project's draft can run on Best machine (`BestMachine`): it then says why
+/// connected hub, a project's draft runs on Best machine (`BestMachine`) unless another machine is
+/// picked: it then says why
 /// its request waits, with Cancel, or where it starts, and opens the session once placed.
 // screen: draft-session
 struct DraftSessionView: View {
@@ -1117,8 +1118,9 @@ struct DraftSessionView: View {
     /// The fleet's start of the session, followed while this view is open.
     @State private var sent: Task<Result<SessionKey, any Error>, Never>?
     @State private var picking = false
-    /// The hub picks the machine; `hostId` still sets the menus' defaults.
-    @State private var best = false
+    /// The hub picks the machine, the default for a project's draft while a hub is connected;
+    /// `hostId` still sets the menus' defaults.
+    @State private var best = true
     /// On the best machine, the request once the hub took it, as its `placements` last said.
     @State private var placement: Placement?
     /// A request for the best machine is on its way to the hub, or waits there.
@@ -1384,7 +1386,7 @@ struct DraftSessionView: View {
         }
         // A project's session can leave the machine to its hub.
         let options = (hub.map { hub in
-            [SettingsOption(id: BestMachine.optionId, title: "Best machine", detail: "\(hub.name) picks", current: onBest)]
+            [SettingsOption(id: BestMachine.optionId, title: "Best machine", detail: BestMachine.detail, current: onBest)]
         } ?? []) + machineOptions
         return SettingsSection(kind: .machine, options: options) { id in
             guard id != BestMachine.optionId else {
@@ -1444,8 +1446,7 @@ struct DraftSessionView: View {
     }
 
     /// Asks the hub for the session on the best machine, with `prompt` as its first message;
-    /// a refusal, as while Scheduled jobs is off, puts the prompt back and says why, which
-    /// says how to turn it on.
+    /// a refusal puts the prompt back and says why.
     private func place(_ prompt: String, on hub: HostId) {
         guard images.isEmpty, files.isEmpty else {
             error = "Best machine sends text only: remove the attachments, or pick a machine."

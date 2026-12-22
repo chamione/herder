@@ -2,13 +2,16 @@ import Foundation
 import Herder
 
 /// A new session on the best machine (`docs/specs/personal-agent.md`, It runs on the best
-/// machine): a project's draft leaves the machine to its hub, which picks one with the project
-/// cloned and an account of the provider with room, and creates the session there as you.
+/// machine): a project's draft leaves the machine to its hub, by default while one is connected.
+/// The hub picks one of your machines marked 24/7, or any of yours while none is, with the
+/// project cloned and an account of the provider with room, and creates the session there as you.
 /// The draft follows the request in the hub's `placements`, which the client keeps on the
 /// hub's `Machine`, until it is placed.
 enum BestMachine {
     /// The machine menu's option for it; no host id is ever this.
     static let optionId = "herder.best-machine"
+    /// What the machine menu says under it: where the hub puts it.
+    static let detail = "On your 24/7 machines"
 
     /// The connected hub that places sessions; the first, with several.
     static func hub(in machines: [Machine]) -> Machine? {

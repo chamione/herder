@@ -1,6 +1,8 @@
 //! The signed-in person's personal agent (`docs/specs/personal-agent.md`): pinned at the top
 //! of the session list under its name, its hidden helpers left out of the list and shown as
-//! helper cards in its transcript, and `/agent`, `/helper` and `/promote`.
+//! helper cards in its transcript, and `/agent`, `/helper` and `/promote`. Owners turn the
+//! hub's Personal agent integration on or off with `/agent on` and `/agent off`; it runs on the
+//! machines marked 24/7, which the machines panel marks (`c`).
 //!
 //! The agent's session is the newest live one a machine lists as the person's agent
 //! (`SessionHead::personal_agent` equal to the machine's `person_id`), else the one the hub
@@ -145,7 +147,8 @@ impl App {
         }
     }
 
-    /// `/agent` and its words: says the agent's name, or changes it or the hub's defaults.
+    /// `/agent` and its words: says the agent's name, or changes it, the hub's defaults, or
+    /// whether the hub's Personal agent is on.
     pub(crate) fn agent_command(&mut self, line: &str) -> Result<Vec<Effect>, String> {
         let hub = self
             .agent_hub()
@@ -170,6 +173,12 @@ impl App {
             }
             "name" => CommandBody::SetPersonalAgentName {
                 name: (!value.is_empty()).then(|| value.to_owned()),
+            },
+            "on" | "off" if !owner => {
+                return Err("only the hub's owners turn the personal agent on or off".into());
+            }
+            "on" | "off" => CommandBody::SetPersonalAgentEnabled {
+                enabled: word == "on",
             },
             "default" | "prompt" if !owner => {
                 return Err("only the hub's owners set its default name and agent prompt".into());
@@ -242,7 +251,8 @@ impl App {
     }
 }
 
-const AGENT_USAGE: &str = "usage: /agent [name [<name>] | default <name> | prompt <text>]";
+const AGENT_USAGE: &str =
+    "usage: /agent [name [<name>] | default <name> | prompt <text> | on | off]";
 
 fn agent_command(hub: HostId, command: CommandBody, sent: Sent) -> Effect {
     Effect::Send {
@@ -252,7 +262,8 @@ fn agent_command(hub: HostId, command: CommandBody, sent: Sent) -> Effect {
     }
 }
 
-/// One line on the agent: its name, the hub's default, and why none runs.
+/// One line on the agent: whether the hub's Personal agent is off, its name, the hub's
+/// default, and why none runs.
 fn describe(agent: &PersonalAgent) -> String {
     let mut line = if agent.named {
         format!(
@@ -262,7 +273,11 @@ fn describe(agent: &PersonalAgent) -> String {
     } else {
         format!("your agent is {}, the hub's default name", agent.name)
     };
-    if let Some(waiting) = &agent.waiting {
+    if !agent.enabled {
+        line.push_str(
+            "; the personal agent is off on this hub: an owner turns it on with /agent on",
+        );
+    } else if let Some(waiting) = &agent.waiting {
         line.push_str(&format!("; waiting: {waiting}"));
     }
     line
@@ -382,6 +397,47 @@ mod tests {
         app.update(Msg::Machines(machines));
         assert!(app.slash(None, "/agent default Rex").is_err());
         assert!(app.slash(None, "/agent name Rex").is_ok());
+    }
+
+    #[test]
+    fn owners_turn_the_personal_agent_on_and_off() {
+        let mut app = fake::personal_agent();
+        let effects = app.slash(None, "/agent off").unwrap();
+        assert_eq!(
+            sent(&effects),
+            [(
+                HostId::new("v"),
+                CommandBody::SetPersonalAgentEnabled { enabled: false }
+            )]
+        );
+        // The hub answers with the agent, off: `/agent` says so.
+        app.update(Msg::Sent {
+            origin: Origin::Agent(Sent::Set),
+            result: Ok(CommandResult::PersonalAgent {
+                agent: PersonalAgent {
+                    enabled: false,
+                    name: "Juniper".into(),
+                    named: true,
+                    default_name: "Collie".into(),
+                    prompt: String::new(),
+                    session: None,
+                    waiting: Some("the personal agent is off on this hub".into()),
+                },
+            }),
+        });
+        let notice = app.notice.clone().unwrap();
+        assert!(notice.contains("off on this hub: an owner turns it on with /agent on"));
+        assert_eq!(
+            sent(&app.slash(None, "/agent on").unwrap()),
+            [(
+                HostId::new("v"),
+                CommandBody::SetPersonalAgentEnabled { enabled: true }
+            )]
+        );
+        let mut machines = app.machines.clone();
+        machines[0].role = Some(Role::Member);
+        app.update(Msg::Machines(machines));
+        assert!(app.slash(None, "/agent on").is_err());
     }
 
     #[test]

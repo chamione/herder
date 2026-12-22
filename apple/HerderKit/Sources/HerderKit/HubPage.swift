@@ -89,7 +89,7 @@ struct HubPage: View {
                 HubOverview(fleet: fleet, hub: stats)
                 // The person's own agent; a device the hub knows as no person has none.
                 if let machine, machine.personId != nil, machine.connection == .connected {
-                    PersonalAgentSection(fleet: fleet, owner: owned)
+                    PersonalAgentSection(fleet: fleet)
                 }
                 // This hub's own remote access: each hub of a fleet has its own.
                 if owned {

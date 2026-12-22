@@ -1,9 +1,10 @@
 //! Integrations, for the owners of a machine, as the Mac app's: one row each for Slack,
-//! Telegram, web artifacts and Scheduled jobs, whatever number of bots and hubs they have, then
-//! the rest of the catalog, coming soon (docs/integrations.md). Slack's and Telegram's rows
-//! open their bots, each opening its page; web artifacts' opens each owned hub's settings
-//! (`web_artifacts`); Scheduled jobs' opens each hub's (`jobs`); Basecamp's and Jira's open
-//! each hub's (`trackers`).
+//! Telegram, web artifacts, Scheduled jobs, Basecamp, Jira and the personal agent, whatever
+//! number of bots and hubs they have, then the rest of the catalog, coming soon
+//! (docs/integrations.md). Slack's and Telegram's rows open their bots, each opening its page;
+//! web artifacts' opens each owned hub's settings (`web_artifacts`); Scheduled jobs' opens each
+//! hub's (`jobs`); Basecamp's and Jira's open each hub's (`trackers`); the personal agent's
+//! opens it on the hub the person's agent lives on (`personal_agent`).
 //! The logos are the Mac app's files, under their licences
 //! (`apple/HerderKit/Sources/HerderKit/Resources/IntegrationLogos/NOTICE.md`).
 
@@ -17,8 +18,8 @@ use gtk::{gdk, glib};
 use herder_client_core::{ConnectionState, Machine};
 use herder_protocol::{
     Bot, BotDefaults, BotId, BotKind, BotState, BotStatus, BotUser, CommandBody, CommandResult,
-    HostId, PermissionMode, Provider, Role, ScheduledJobs, SecretRef, SecretValue, Tracker,
-    TrackerIntegration, WebArtifacts,
+    HostId, PermissionMode, PersonalAgent, Provider, Role, ScheduledJobs, SecretRef, SecretValue,
+    Tracker, TrackerIntegration, WebArtifacts,
 };
 
 use crate::design::Tone;
@@ -478,6 +479,25 @@ impl Summary {
 }
 
 impl Summary {
+    /// The Personal agent's, on the hub the person's agent lives on: "On", "On · waiting"
+    /// while none runs, "Off", "Needs a hub" with none, or why the hub could not be asked.
+    /// Empty while it is asked.
+    pub fn personal_agent(hub: bool, agent: Option<&Result<PersonalAgent, String>>) -> Self {
+        match (hub, agent) {
+            (false, _) => Self::plain("Needs a hub"),
+            (true, None) => Self::plain(""),
+            (true, Some(Err(why))) => Self::toned(why.clone(), Tone::Warning),
+            (true, Some(Ok(agent))) if !agent.enabled => Self {
+                set_up: true,
+                ..Self::plain("Off")
+            },
+            (true, Some(Ok(agent))) if agent.waiting.is_some() => {
+                Self::toned("On · waiting", Tone::Warning)
+            }
+            (true, Some(Ok(_))) => Self::toned("On", Tone::Success),
+        }
+    }
+
     /// Scheduled jobs', from how it stands on each hub: "On", "On for 2 hubs",
     /// "Off", "Can’t reach", or "Needs a hub" with none.
     pub fn jobs(hubs: &[HubJobs]) -> Self {
@@ -768,6 +788,9 @@ struct Drawn {
     trackers: [Summary; 2],
     /// Whether an owner of a hub, to turn its Scheduled jobs on.
     owns_hub: bool,
+    agent: Summary,
+    /// Whether an owner of the hub the person's agent lives on, to turn it on.
+    owns_agent_hub: bool,
     /// Whether a machine of this device's could run a bot, for Set up.
     can_add: bool,
 }
@@ -816,6 +839,13 @@ struct State {
     open_url: Option<crate::trackers::OpenUrl>,
     /// Opens a session in the window: a job's run, from its page.
     open_session: Option<crate::jobs::OpenSession>,
+    /// The person's agent on the hub it lives on, as that hub last answered; `None` while
+    /// asking.
+    agent: Option<(HostId, Option<Result<PersonalAgent, String>>)>,
+    /// Told each answer about the person's agent, so the pinned row follows.
+    on_agent: Option<Rc<dyn Fn(PersonalAgent)>>,
+    /// Opens a machine's page, from the 24/7 machines.
+    open_machine: Option<crate::always_on::OpenMachine>,
     groups: Vec<adw::PreferencesGroup>,
     /// The listing open over Integrations, the page its groups go in, and its navigation page.
     listing: Option<(Listing, adw::PreferencesPage, adw::NavigationPage)>,
@@ -877,6 +907,17 @@ impl State {
             })
             .filter(|hub| hub.state != HubTracker::TooOld)
             .collect()
+    }
+
+    /// The Personal agent's row, on the hub the person's agent lives on.
+    fn agent_summary(&self) -> Summary {
+        let hub = crate::personal_agent::hub(&self.machines);
+        let agent = self
+            .agent
+            .as_ref()
+            .filter(|(asked, _)| hub.is_some_and(|hub| hub.host_id == *asked))
+            .and_then(|(_, agent)| agent.as_ref());
+        Summary::personal_agent(hub.is_some(), agent)
     }
 
     /// Each owned hub with how its web artifacts stand, but those whose herder is too old to
@@ -1028,6 +1069,7 @@ impl IntegrationsPage {
         };
         // Asked only while Integrations shows, as the Mac app does.
         if self.nav.is_mapped() {
+            self.ask_agent(false);
             for host_id in fresh {
                 self.ask_bots(&host_id);
             }
@@ -1076,6 +1118,90 @@ impl IntegrationsPage {
             self.ask_jobs(&hub);
             self.ask_trackers(&hub);
         }
+        self.ask_agent(true);
+    }
+
+    /// Asks the hub the person's agent lives on how the agent stands, for its row: `again`, or
+    /// when that hub was not asked yet.
+    fn ask_agent(&self, again: bool) {
+        let hub =
+            crate::personal_agent::hub(&self.state.borrow().machines).map(|h| h.host_id.clone());
+        let Some(hub) = hub else {
+            self.state.borrow_mut().agent = None;
+            return;
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            let asked = state.agent.as_ref().is_some_and(|(h, _)| *h == hub);
+            if asked && !again {
+                return;
+            }
+            if !asked {
+                state.agent = Some((hub.clone(), None));
+            }
+        }
+        let Some(reply) = self.send(&hub, CommandBody::GetPersonalAgent) else {
+            return;
+        };
+        let page = self.clone();
+        glib::spawn_future_local(async move {
+            let agent = match reply.await {
+                Ok(CommandResult::PersonalAgent { agent }) => Ok(agent),
+                Ok(other) => Err(format!("The hub answered {other:?}")),
+                Err(err) => Err(err),
+            };
+            page.took_agent(&hub, agent);
+        });
+    }
+
+    /// Takes what `hub` said of the person's agent, for the row and the pinned agent.
+    fn took_agent(&self, hub: &HostId, agent: Result<PersonalAgent, String>) {
+        let on_agent = self.state.borrow().on_agent.clone();
+        if let (Ok(agent), Some(on_agent)) = (&agent, on_agent) {
+            on_agent(agent.clone());
+        }
+        self.state.borrow_mut().agent = Some((hub.clone(), Some(agent)));
+        self.redraw();
+    }
+
+    /// What is told each answer about the person's agent: the window, for its pinned row.
+    pub fn set_on_agent(&self, on_agent: Rc<dyn Fn(PersonalAgent)>) {
+        self.state.borrow_mut().on_agent = Some(on_agent);
+    }
+
+    /// What opens a machine's page, for the 24/7 machines.
+    pub fn set_open_machine(&self, open: crate::always_on::OpenMachine) {
+        self.state.borrow_mut().open_machine = Some(open);
+    }
+
+    /// Opens the Personal agent over Integrations, as its row does: on the hub the person's
+    /// agent lives on.
+    pub fn open_personal_agent(&self) {
+        let (machines, sender, open_machine) = {
+            let state = self.state.borrow();
+            (
+                state.machines.clone(),
+                state.sender.clone(),
+                state.open_machine.clone(),
+            )
+        };
+        let (Some(hub), Some(sender)) = (crate::personal_agent::hub(&machines), sender) else {
+            return;
+        };
+        self.pop_to_root();
+        let page = self.clone();
+        let hub_id = hub.host_id.clone();
+        let on_agent: Rc<dyn Fn(PersonalAgent)> = Rc::new(move |agent: PersonalAgent| {
+            page.took_agent(&hub_id, Ok(agent));
+        });
+        crate::personal_agent::IntegrationPage::open(
+            &self.nav,
+            hub,
+            &machines,
+            sender,
+            Some(on_agent),
+            open_machine,
+        );
     }
 
     /// Asks `hub` how its Scheduled jobs stands, for its row.
@@ -1218,9 +1344,15 @@ impl IntegrationsPage {
         };
         let open_session = open_session
             .unwrap_or_else(|| Rc::new(|_: &HostId, _: &herder_protocol::SessionId| {}));
-        let Some(context) =
-            crate::jobs::Context::of(&machines, hub, sender, self.nav.clone(), open_session)
-        else {
+        let open_machine = self.state.borrow().open_machine.clone();
+        let Some(context) = crate::jobs::Context::of(
+            &machines,
+            hub,
+            sender,
+            self.nav.clone(),
+            open_session,
+            open_machine,
+        ) else {
             return;
         };
         if !listed {
@@ -1446,6 +1578,9 @@ impl IntegrationsPage {
                     )
                 }),
                 owns_hub: state.jobs_hubs().iter().any(|hub| hub.owned),
+                agent: state.agent_summary(),
+                owns_agent_hub: crate::personal_agent::hub(&state.machines)
+                    .is_some_and(|hub| hub.role == Some(Role::Owner)),
                 can_add: !bot_machines(&state.machines).is_empty(),
             }
         };
@@ -1516,6 +1651,17 @@ impl IntegrationsPage {
                 has_hubs.then(|| Box::new(move || opened.open_tracker(tracker)) as Box<dyn Fn()>),
             ));
         }
+        let page = self.clone();
+        let opened = self.clone();
+        let has_hub = drawn.agent.text != "Needs a hub";
+        group.add(&integration_row(
+            "Personal agent",
+            &tile(None, "avatar-default-symbolic", 34),
+            &drawn.agent,
+            drawn.owns_agent_hub,
+            move |_| page.open_personal_agent(),
+            has_hub.then(|| Box::new(move || opened.open_personal_agent()) as Box<dyn Fn()>),
+        ));
         // The rest of the catalog is not ready: its names, in one quiet line.
         let soon: Vec<String> = CATALOG
             .iter()

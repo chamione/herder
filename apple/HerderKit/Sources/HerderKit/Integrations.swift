@@ -2,8 +2,8 @@ import Herder
 import SwiftUI
 
 // Integrations, for the owners of a machine: one row for each of Slack, Telegram, web
-// artifacts, scheduled jobs, Basecamp and Jira, whatever number of bots or hubs they have, then
-// the rest of the catalog, named and coming soon (docs/integrations.md).
+// artifacts, scheduled jobs, Basecamp, Jira and the personal agent, whatever number of bots or
+// hubs they have, then the rest of the catalog, named and coming soon (docs/integrations.md).
 
 /// An integration of the catalog.
 struct Integration: Identifiable, Hashable {
@@ -455,10 +455,11 @@ extension View {
     }
 }
 
-/// Integrations: Slack, Telegram and web artifacts, each once, with one line on every instance
-/// of it, then the rest of the catalog, coming soon. A row with none yet offers Set up; else it
-/// opens its page: the kind's bots (`BotIntegrationPage`), or the owned hubs' web artifacts
-/// (`WebArtifactHubsPage`), or the settings of the one hub when there is one.
+/// Integrations: Slack, Telegram, web artifacts, scheduled jobs and the personal agent, each
+/// once, with one line on every instance of it, then the rest of the catalog, coming soon. A row
+/// with none yet offers Set up; else it opens its page: the kind's bots (`BotIntegrationPage`),
+/// the owned hubs' web artifacts (`WebArtifactHubsPage`) or the settings of the one hub when
+/// there is one, the hub's jobs, or the person's hub's Personal agent (`PersonalAgentPage`).
 // screen: integrations
 struct IntegrationsView: View {
     let fleet: Fleet
@@ -493,6 +494,7 @@ struct IntegrationsView: View {
         let webOpen: (() -> Void)? = hubs.isEmpty ? nil : { openWeb(hubs) }
         let jobHubs = jobs.listed(fleet.scheduledJobsHubs)
         let jobsOpen: (() -> Void)? = jobHubs.isEmpty ? nil : { openJobs(jobHubs) }
+        let agentHub = fleet.agentHubMachine
         ScrollView {
             VStack(alignment: .leading, spacing: Space.p16) {
                 SettingsGroup {
@@ -523,6 +525,12 @@ struct IntegrationsView: View {
                                        setUp: { openTracker(tracker, hubs) },
                                        open: hubs.isEmpty ? nil : { openTracker(tracker, hubs) })
                     }
+                    RowDivider()
+                    IntegrationRow(integration: nil, name: "Personal agent", id: "personal-agent", symbol: "person.crop.circle",
+                                   status: .personalAgent(hub: agentHub, agent: fleet.personalAgent),
+                                   canSetUp: agentHub?.role == .owner,
+                                   setUp: { pages.open(.personalAgent) },
+                                   open: agentHub == nil ? nil : { pages.open(.personalAgent) })
                 }
                 if !soon.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: Space.p6) {
@@ -583,7 +591,8 @@ struct IntegrationsView: View {
 /// An integration's row: its tile, name and one line on every instance of it; Set up when it
 /// has none, else a chevron, opening its page.
 private struct IntegrationRow: View {
-    /// `nil` for web artifacts and scheduled jobs, which have a glyph for a tile.
+    /// `nil` for web artifacts, scheduled jobs and the personal agent, which have a glyph for a
+    /// tile.
     let integration: Integration?
     let name: String
     /// For its accessibility identifiers: "slack", "web-artifacts".

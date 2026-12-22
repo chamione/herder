@@ -27,7 +27,12 @@ import Testing
                 let jobs = JobFixtures.Hub().model()
                 await jobs.reloadIntegration()
                 await jobs.reload()
-                try await shoot(JobsPage(fleet: try fleet(), jobs: jobs), width: device.width, height: device.width > 500 ? 820 : 1300,
+                // trash-can-01 is marked 24/7, work-mbp is not.
+                let alwaysOn = AlwaysOnMachines { host in
+                    .hubWork(settings: HubWorkSettings(maxPermission: .fullAccess, alwaysOn: host == "trash-can-01"))
+                }
+                try await shoot(JobsPage(fleet: try fleet(), jobs: jobs, alwaysOn: alwaysOn), width: device.width,
+                                height: device.width > 500 ? 1000 : 1500,
                                 scheme: scheme, named: "jobs-list-\(device.name)")
                 await jobs.reload("j-nightly")
                 try await shoot(JobPage(fleet: try fleet(), jobs: jobs, id: "j-nightly"), width: device.width,
@@ -44,7 +49,7 @@ import Testing
                         named: "jobs-member-mac")
     }
 
-    /// Scheduled jobs while off: the machines to tick, every one unticked, and Turn on.
+    /// Scheduled jobs while off: what it does, and Turn on.
     @Test func drawsTurningScheduledJobsOn() async throws {
         for device in Self.devices {
             for scheme in Self.schemes {

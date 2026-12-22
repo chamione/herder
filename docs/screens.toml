@@ -346,10 +346,24 @@ web = "crates/herder-web/src/hub_page_view.rs:HubPage"
 
 [[screen]]
 id = "personal-agent-settings"
-name = "A hub's Personal agent: your agent's name, and for owners the default name and agent prompt"
+name = "A hub's Personal agent: your agent's name"
 apple = "PersonalAgentSection"
 linux = "linux/src/personal_agent.rs:Settings"
 web = "crates/herder-web/src/hub_page_view.rs:PersonalAgentSettings"
+
+[[screen]]
+id = "personal-agent-integration"
+name = "The Personal agent integration, from Integrations: on or off, why no agent runs, for owners the default name and agent prompt, and the 24/7 machines"
+apple = "PersonalAgentPage"
+linux = "linux/src/personal_agent.rs:IntegrationPage"
+web = { todo = "P40.9" }
+
+[[screen]]
+id = "always-on-machines"
+name = "A hub's 24/7 machines, on the Personal agent and Scheduled jobs pages: each marked machine, opening its page"
+apple = "AlwaysOnSection"
+linux = "linux/src/always_on.rs:AlwaysOn"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "hub-secrets"
@@ -360,7 +374,7 @@ web = "crates/herder-web/src/hub_page_view.rs:HubSecrets"
 
 [[screen]]
 id = "jobs"
-name = "A hub's Scheduled jobs, from Integrations: its jobs with each one's schedule, next run and last outcome, its machines, and Turn off"
+name = "A hub's Scheduled jobs, from Integrations: its jobs with each one's schedule, next run and last outcome, the 24/7 machines it runs on, and Turn off"
 apple = "JobsPage"
 linux = "linux/src/jobs.rs:JobsPage"
 web = "crates/herder-web/src/jobs_view.rs:JobsPage"
@@ -430,7 +444,7 @@ web = "crates/herder-web/src/jobs_view.rs:JobEditor"
 
 [[screen]]
 id = "machine-hub-work"
-name = "A machine page's Hub work: the highest permission for hub work"
+name = "A machine page's Hub work: the 24/7 switch and the highest permission for hub work"
 apple = "HubWorkSection"
 linux = "linux/src/machine_page.rs:hub_work"
 web = "crates/herder-web/src/machine_view.rs:HubWork"
