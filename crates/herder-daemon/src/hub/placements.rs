@@ -1,9 +1,10 @@
 //! Sessions the hub places on the best machine (`docs/specs/personal-agent.md`, It runs on
 //! the best machine): a person, or their agent through its host, asks for a session with
 //! `place_session`, and the hub picks the host by the rules it picks one for a scheduled run
-//! or a child with `needs` by ([`Schedules::place_for`]), but among every connected machine the
-//! person is on, marked 24/7 or not, and whatever the hub's integrations
-//! ([`Machines::Usable`]); it sends it the session to create, and follows it.
+//! or a child with `needs` by ([`Schedules::place_for`]), but among the connected machines the
+//! person is on: those marked 24/7, or every one while none of them is marked; whatever the
+//! hub's integrations ([`Machines::Usable`]). It sends it the session to create, and follows
+//! it.
 //!
 //! Each turn of [`Placements::run`], every [`TICK`] and on every change, each waiting request
 //! goes to the host the placement picks, which creates the session as the person and answers.

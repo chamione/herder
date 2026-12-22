@@ -5,10 +5,10 @@
 //! A client asks its hub with `place_session` and a [`PlacementSpec`]; an agent asks through
 //! its host, with the `place_session` schedule command ([`crate::ScheduleCommandBody`]). The
 //! hub places it by the rules it places a scheduled run or a child with `needs` by, among other
-//! machines: on any connected machine where the person is an owner or a member, marked 24/7
-//! or not, that meets the `needs`, has the project cloned and has a usable account of the
-//! provider; among those, the one with the most account headroom, then the fewest running
-//! sessions.
+//! machines: on a connected machine where the person is an owner or a member, one marked 24/7
+//! while any of those is, that meets the `needs`, has the project cloned and has a usable
+//! account of the provider; among those, the one with the most account headroom, then the
+//! fewest running sessions.
 //!
 //! The hub sends the chosen host [`crate::HubMessage::StartPlacedSession`]. The host creates
 //! the session as the person, sends its first prompt, and answers
@@ -97,7 +97,8 @@ pub enum PlacementState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitReason {
-    /// No machine with the person as an owner or member is online.
+    /// No machine with the person as an owner or member is online (for work that runs only on
+    /// machines marked 24/7, no such machine marked so).
     NoMachine,
     /// None of those meets the `needs`.
     Needs,

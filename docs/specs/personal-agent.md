@@ -134,7 +134,8 @@ The owner has not reviewed these yet. Change them here before they are built:
 - Requests live in the hub's memory only: a hub restart drops those still waiting. Placed ones
   stay listed for ten minutes.
 - Placement needed the Scheduled jobs integration on, and used its ticked machines, with an
-  `off` wait reason. P39.13 replaced that: Best machine needs no integration and no 24/7 mark.
+  `off` wait reason. P39.13 replaced that: Best machine needs no integration, and prefers the
+  person's 24/7 machines.
 
 ### Decided in P39.2
 
@@ -463,10 +464,13 @@ personal agent is a separate feature.
   hub's owners owns and the person is on, ranked by the shared placement: account headroom,
   then load. With none marked, its `waiting` says "no machine marked 24/7 that has you on it
   is online: an owner marks one 24/7 on its page in the herder app".
-- **Best machine and `start_session`** need no integration and no 24/7 mark: every connected
-  machine the asking person is an owner or member of that has the project and a usable
-  account (and meets `needs`), ranked the same way. `WaitReason::Off` is gone; with no such
-  machine the reason is `no_machine`, "no machine that has you on it is online".
+- **Best machine and `start_session`** need no integration: they place on the connected
+  machines marked 24/7 that the asking person is an owner or member of; while none of those
+  is marked, on every connected machine the person is on. Either way the machine must have
+  the project and a usable account (and meet `needs`), ranked the same way, so a 24/7 machine
+  is taken over an unmarked one with more room, and a marked one without the project makes
+  the request wait rather than fall back. `WaitReason::Off` is gone; with no machine the
+  reason is `no_machine`, "no machine that has you on it is online".
 - **Scheduled jobs** uses the same 24/7 mark instead of machines ticked in it; its switch
   stays, and `spawn` with `needs` follows it as before.
 - The 24/7 switch on the machine page and the Personal agent integration in the apps are
@@ -514,8 +518,8 @@ Each layer lands on a product that already works end to end.
 9. **[P39.9](https://github.com/herder-sh/herder/issues/1279) The personal agent acts on sessions on other machines.**
    Answers a watched session's question there, and the parent-not-child rule there.
 10. **[P39.13](https://github.com/herder-sh/herder/issues/1311) [CONTRACT] A 24/7 mark on machines; the personal agent is its own
-    integration.** Off by default; agents run on machines marked 24/7, Best machine on any the
-    person may use.
+    integration.** Off by default; agents run on machines marked 24/7, Best machine on the
+    person's 24/7 machines, else any they may use.
 11. **[P39.14](https://github.com/herder-sh/herder/issues/1312) 24/7 machines and the Personal agent integration in the apps.**
 
 ## Done when

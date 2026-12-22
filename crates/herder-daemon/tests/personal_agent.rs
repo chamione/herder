@@ -1903,7 +1903,7 @@ async fn a_chat_answers_the_agents_question_and_stops_its_turn() {
 /// machine marked 24/7, while Best machine and the agent's `start_session` place sessions on
 /// any machine the person is on, all with Scheduled jobs off.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_agent_runs_on_a_24_7_machine_and_places_sessions_on_any() {
+async fn the_agent_runs_on_a_24_7_machine_and_its_sessions_prefer_one() {
     let tmp = tempfile::tempdir().unwrap();
     let hub = Hub::start(&tmp.path().join("hub"), &[]).await;
     let alice = hub.person("alice");
@@ -1939,7 +1939,8 @@ async fn the_agent_runs_on_a_24_7_machine_and_places_sessions_on_any() {
              under Integrations"
         )
     );
-    // Best machine takes no integration: with every one off, it places on the linux machine.
+    // Best machine takes no integration: with every one off, and none of alice's machines
+    // marked 24/7, it falls back to any of hers, the linux machine with the project.
     let spec = herder_protocol::PlacementSpec {
         project_id: project(),
         provider: scripted(),
@@ -2022,7 +2023,42 @@ async fn the_agent_runs_on_a_24_7_machine_and_places_sessions_on_any() {
             .all(|head| head.personal_agent.is_none())
     );
 
-    // Its `start_session` places the work on the linux machine, which is not marked 24/7.
+    // With one of alice's machines marked, Best machine takes only those: the mac has no
+    // project, so the request waits rather than going to the unmarked linux machine.
+    let spec = herder_protocol::PlacementSpec {
+        project_id: project(),
+        provider: scripted(),
+        model: None,
+        permission_mode: None,
+        needs: Vec::new(),
+        prompt: None,
+    };
+    let asked = hub
+        .client
+        .send(HostId::new("hub"), CommandBody::PlaceSession { spec })
+        .await
+        .unwrap();
+    let CommandResult::Placement { placement } = asked else {
+        panic!("no placement: {asked:?}");
+    };
+    assert!(
+        matches!(
+            &placement.state,
+            herder_protocol::PlacementState::Waiting {
+                reason: herder_protocol::WaitReason::NotCloned,
+                ..
+            }
+        ),
+        "{placement:?}"
+    );
+    let cancel = CommandBody::CancelPlacement {
+        placement_id: placement.placement_id,
+    };
+    hub.client.send(HostId::new("hub"), cancel).await.unwrap();
+
+    // Marked too, the linux machine takes the agent's `start_session`.
+    linux.mark(&alice, true).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let mut tools = mac.connect(&agent);
     let started = tools
         .ok(

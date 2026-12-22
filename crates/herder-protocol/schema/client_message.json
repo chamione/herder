@@ -3217,7 +3217,7 @@
           ]
         },
         {
-          "description": "On a hub, create a session on the best machine: the hub picks the host, by the\nplacement rules of scheduled runs, and that host creates the session as the person\nasking and sends it `spec`'s prompt. Answered at once with `placement`: `starting` on\nthe host picked, or `waiting` with why no machine takes it; the hub's `placements`\nthen follows it to `placed`, with the session. It goes to any connected machine the\nperson is an owner or member of, whether or not it is marked 24/7 and whatever the\nhub's integrations. A resend places a second session. Refused with `unsupported` on a\ndaemon that is not a hub.",
+          "description": "On a hub, create a session on the best machine: the hub picks the host, by the\nplacement rules of scheduled runs, and that host creates the session as the person\nasking and sends it `spec`'s prompt. Answered at once with `placement`: `starting` on\nthe host picked, or `waiting` with why no machine takes it; the hub's `placements`\nthen follows it to `placed`, with the session. It goes to a connected machine\nmarked 24/7 that the person is an owner or member of, or, while none of those is\nmarked, to any connected machine they are on; whatever the hub's integrations. A resend places a second session. Refused with `unsupported` on a\ndaemon that is not a hub.",
           "type": "object",
           "properties": {
             "spec": {

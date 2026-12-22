@@ -1199,9 +1199,9 @@ pub enum CommandBody {
     /// placement rules of scheduled runs, and that host creates the session as the person
     /// asking and sends it `spec`'s prompt. Answered at once with `placement`: `starting` on
     /// the host picked, or `waiting` with why no machine takes it; the hub's `placements`
-    /// then follows it to `placed`, with the session. It goes to any connected machine the
-    /// person is an owner or member of, whether or not it is marked 24/7 and whatever the
-    /// hub's integrations. A resend places a second session. Refused with `unsupported` on a
+    /// then follows it to `placed`, with the session. It goes to a connected machine
+    /// marked 24/7 that the person is an owner or member of, or, while none of those is
+    /// marked, to any connected machine they are on; whatever the hub's integrations. A resend places a second session. Refused with `unsupported` on a
     /// daemon that is not a hub.
     PlaceSession {
         /// What to create.

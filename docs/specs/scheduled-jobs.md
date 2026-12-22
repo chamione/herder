@@ -315,9 +315,10 @@ same machines, and is a separate integration.
   their pages".
 - Placement is one function over a set of machines (`hub::schedules::Machines`): the same
   eligibility (person, needs, project, account) and ranking (headroom, then load) for every
-  kind of work. Scheduled runs, `needs` children and personal agents use the 24/7 machines;
-  Best machine and a personal agent's `start_session` use every connected machine the
-  person is an owner or member of.
+  kind of work. Scheduled runs, `needs` children and personal agents use the hub owners'
+  24/7 machines; Best machine and a personal agent's `start_session` use the 24/7 machines the
+  person is an owner or member of, or, while none of those is marked, every connected
+  machine they are on.
 
 ### Decided in P36.14
 

@@ -4240,7 +4240,7 @@
       "description": "Why a [`Placement`] waits: the first placement rule no machine passes.",
       "oneOf": [
         {
-          "description": "No machine with the person as an owner or member is online.",
+          "description": "No machine with the person as an owner or member is online (for work that runs only on\nmachines marked 24/7, no such machine marked so).",
           "type": "string",
           "const": "no_machine"
         },

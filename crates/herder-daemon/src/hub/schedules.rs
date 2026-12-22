@@ -32,7 +32,8 @@
 //!
 //! The same placement serves the hub's other work over another set of machines
 //! ([`Machines`]): personal agents go to the same 24/7 machines, and a session a person asks
-//! for on the best machine to any connected machine they may use.
+//! for on the best machine to a 24/7 machine they are on, or any they are on while none of
+//! those is marked.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -118,9 +119,35 @@ pub(crate) enum Machines {
     /// The connected machines marked 24/7 that one of the hub's owners owns: scheduled runs,
     /// children with `needs` and personal agents.
     AlwaysOn,
-    /// Every connected machine the person the work runs as is an owner or member of, marked
-    /// 24/7 or not: sessions on the best machine, and those a personal agent starts.
+    /// The connected machines the person the work runs as is an owner or member of: those
+    /// marked 24/7 while any is connected, else every one ([`Machines::narrowed`]). Sessions
+    /// on the best machine, and those a personal agent starts.
     Usable,
+    /// The connected machines marked 24/7 that the person the work runs as is an owner or
+    /// member of: what [`Machines::Usable`] narrows to while any of them is connected.
+    UsableAlwaysOn,
+}
+
+impl Machines {
+    /// `self`, with [`Machines::Usable`] narrowed to [`Machines::UsableAlwaysOn`] when any of
+    /// `hosts`, each the latest facts of a connected host, is marked 24/7 and has the person
+    /// `work` runs as on it.
+    pub(crate) fn narrowed<'a>(
+        self,
+        hosts: impl IntoIterator<Item = &'a HostFacts>,
+        work: Work<'_>,
+    ) -> Self {
+        let marked = || {
+            hosts
+                .into_iter()
+                .any(|facts| facts.always_on && has_person(facts, work))
+        };
+        if self == Self::Usable && marked() {
+            Self::UsableAlwaysOn
+        } else {
+            self
+        }
+    }
 }
 
 /// Why [`Schedules::place_now`] placed no work.
@@ -792,7 +819,8 @@ impl Schedules {
     }
 
     /// Picks the connected host among `machines` but those in `passed` to run `work`, as
-    /// [`place`] does; when none is eligible, why, by the first placement rule no host passes
+    /// [`place`] does, [`Machines::Usable`] narrowed as [`Machines::narrowed`] says; when none
+    /// is eligible, why, by the first placement rule no host passes
     /// ([`waiting`]), or [`WaitReason::Refused`] when only hosts in `passed` are. Whether the
     /// work runs at all, as while an integration is off, is the caller's to check.
     pub(crate) fn place_for(
@@ -803,6 +831,13 @@ impl Schedules {
     ) -> Result<HostId, (WaitReason, String)> {
         let owners = self.owners();
         let state = self.lock();
+        let machines = machines.narrowed(
+            state
+                .hosts
+                .values()
+                .filter_map(|connected| connected.facts.as_ref()),
+            work,
+        );
         let connected = || {
             state
                 .hosts
@@ -1249,6 +1284,7 @@ pub(crate) fn waiting<'a>(
                 "no machine marked 24/7 is online: an owner marks one 24/7 on its page in the \
                  herder app"
             }
+            (Machines::UsableAlwaysOn, _) => "no machine marked 24/7 that has you on it is online",
             (Machines::Usable, _) => "no machine that has you on it is online",
         };
         return (WaitReason::NoMachine, message.into());
@@ -1332,6 +1368,7 @@ fn among(facts: &HostFacts, owners: &[PersonId], machines: Machines) -> bool {
     match machines {
         Machines::AlwaysOn => facts.always_on && owned(facts, owners),
         Machines::Usable => true,
+        Machines::UsableAlwaysOn => facts.always_on,
     }
 }
 
@@ -1806,6 +1843,73 @@ mod tests {
                 "no machine that has you on it is online".into()
             )
         );
+    }
+
+    #[test]
+    fn best_machine_takes_a_24_7_machine_over_a_roomier_one_and_else_any() {
+        let project = project();
+        let bob = PersonId::new("bob");
+        let as_bob = Work {
+            person: Some(&bob),
+            ..work(None, &[], &project)
+        };
+        let (marked, roomy, alices) = (
+            HostId::new("marked"),
+            HostId::new("roomy"),
+            HostId::new("alices"),
+        );
+        let hosts = [
+            (
+                marked.clone(),
+                HostFacts {
+                    members: vec![bob.clone()],
+                    ..facts(Some(10), 3)
+                },
+            ),
+            (
+                roomy.clone(),
+                HostFacts {
+                    owners: vec![bob.clone()],
+                    always_on: false,
+                    ..facts(Some(100), 0)
+                },
+            ),
+            // Marked 24/7, but bob is not on it: it narrows nothing for him.
+            (alices.clone(), facts(Some(100), 0)),
+        ];
+        let pick = |hosts: &[(HostId, HostFacts)]| {
+            let machines = Machines::Usable.narrowed(hosts.iter().map(|(_, facts)| facts), as_bob);
+            place(
+                hosts.iter().map(|(h, f)| (h, f)),
+                &[alice()],
+                machines,
+                as_bob,
+            )
+        };
+        assert_eq!(
+            pick(&hosts),
+            Some(marked.clone()),
+            "his 24/7 machine, though the other has more room"
+        );
+        assert_eq!(
+            pick(&hosts[1..]),
+            Some(roomy.clone()),
+            "with none of his marked, any he is on"
+        );
+        // A marked machine that cannot take it still narrows: the work waits for it.
+        let unfit = [
+            (
+                marked,
+                HostFacts {
+                    members: vec![bob.clone()],
+                    projects: Vec::new(),
+                    ..facts(Some(10), 0)
+                },
+            ),
+            hosts[1].clone(),
+        ];
+        assert_eq!(pick(&unfit), None);
+        assert_eq!(Machines::AlwaysOn.narrowed([&hosts[0].1], as_bob), ON);
     }
 
     #[test]

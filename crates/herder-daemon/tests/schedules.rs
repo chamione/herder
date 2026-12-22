@@ -1871,7 +1871,8 @@ async fn a_session_asked_for_on_the_best_machine_lands_where_the_rules_pick() {
     let hub = Hub::start(&tmp.path().join("hub"), 0, &clock).await;
     let spec = best_machine(project());
 
-    // Neither is marked 24/7, and Scheduled jobs stays off: Best machine needs neither.
+    // None of alice's machines is marked 24/7, and Scheduled jobs stays off: Best machine
+    // takes any machine of hers.
     let laptop = HostDaemon::start(
         &tmp.path().join("laptop"),
         "laptop",
@@ -1890,8 +1891,12 @@ async fn a_session_asked_for_on_the_best_machine_lands_where_the_rules_pick() {
     .await;
     // The most room of all, but it refuses what it is sent.
     let mut roomy = replicating(&hub, "roomy").await;
-    say(&mut roomy, &HostMessage::HostFacts(facts(&hub, 90))).await;
-    // More room still, but carol's, and alice is not on it.
+    let unmarked = HostFacts {
+        always_on: false,
+        ..facts(&hub, 90)
+    };
+    say(&mut roomy, &HostMessage::HostFacts(unmarked)).await;
+    // More room still, and marked 24/7, but carol's: alice is not on it.
     let mut spare = replicating(&hub, "spare").await;
     let carols = HostFacts {
         owners: vec![PersonId::new("carol")],
@@ -1985,5 +1990,22 @@ async fn a_session_asked_for_on_the_best_machine_lands_where_the_rules_pick() {
             .iter()
             .all(|p| p.placement_id != elsewhere.placement_id)
     );
-    drop(spare);
+
+    // Once one of alice's machines is marked 24/7, it takes her sessions, though the others
+    // have more room.
+    let mut steady = replicating(&hub, "steady").await;
+    say(&mut steady, &HostMessage::HostFacts(facts(&hub, 5))).await;
+    hub.online(&["steady"]).await;
+    let marked = place(&hub.client, best_machine(project())).await;
+    assert_eq!(
+        marked.state,
+        PlacementState::Starting {
+            host_id: HostId::new("steady")
+        }
+    );
+    let HubMessage::StartPlacedSession(start) = next_message(&mut steady).await else {
+        panic!("the 24/7 machine was sent nothing");
+    };
+    assert_eq!(start.placement_id, marked.placement_id);
+    drop((spare, steady));
 }
