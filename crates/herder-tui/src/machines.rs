@@ -1350,7 +1350,7 @@ mod tests {
             result: Ok(CommandResult::HubWork { settings: marked }),
         });
         let notice = app.notice.clone().unwrap();
-        assert!(notice.starts_with("box is marked 24/7"), "{notice}");
+        assert!(notice.starts_with("box is marked 24/7"));
         // A member can neither mark it nor see whether it is.
         press(&mut app, KeyCode::Char('j'));
         assert!(press(&mut app, KeyCode::Char('c')).is_empty());

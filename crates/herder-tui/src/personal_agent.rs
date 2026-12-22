@@ -426,10 +426,7 @@ mod tests {
             }),
         });
         let notice = app.notice.clone().unwrap();
-        assert!(
-            notice.contains("off on this hub: an owner turns it on with /agent on"),
-            "{notice}"
-        );
+        assert!(notice.contains("off on this hub: an owner turns it on with /agent on"));
         assert_eq!(
             sent(&app.slash(None, "/agent on").unwrap()),
             [(
