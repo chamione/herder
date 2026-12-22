@@ -3191,3 +3191,27 @@ fn a_terminal_eleven_columns_wide_draws_the_header_and_sessions() {
         render(&mut app, width, 12);
     }
 }
+
+#[test]
+fn tabs_in_prompts_and_answers_show_as_four_spaces() {
+    let mut app = fake::tree();
+    let events = vec![
+        added(
+            "i1",
+            ItemBody::UserMessage {
+                text: "a\tb".into(),
+                attachments: Vec::new(),
+            },
+        ),
+        added(
+            "i2",
+            assistant("Tabbed\tprose.\n```go\nfunc f() {\n\tx := 1\t// note\n}\n```"),
+        ),
+    ];
+    fake::feed(&mut app, "h1", "s2", update("s2", 3, events, Vec::new()));
+    press(&mut app, KeyCode::Enter);
+    let shown = render(&mut app, 100, 30).backend().to_string();
+    for text in ["a    b", "Tabbed    prose.", "    x := 1    // note"] {
+        assert!(shown.contains(text), "{text:?} in\n{shown}");
+    }
+}

@@ -354,7 +354,7 @@ fn diff(name: &str, input: &Value) -> Vec<Diff> {
 }
 
 /// `text` without control characters, tabs as four spaces.
-fn clean(text: &str) -> String {
+pub(super) fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
