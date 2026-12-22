@@ -27,7 +27,7 @@ send_wrapper.workspace = true
 serde.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
-web-sys = { workspace = true, features = ["Blob", "CredentialCreationOptions", "CredentialRequestOptions", "ClipboardEvent", "CompositionEvent", "CredentialsContainer", "CssStyleDeclaration", "DataTransfer", "DomRect", "Element", "File", "FileList", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "InputEvent", "KeyboardEvent", "Navigator", "ResizeObserver", "WheelEvent"] }
+web-sys = { workspace = true, features = ["Blob", "CredentialCreationOptions", "CredentialRequestOptions", "ClipboardEvent", "CompositionEvent", "CredentialsContainer", "CssStyleDeclaration", "DataTransfer", "DomRect", "Element", "File", "FileList", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "InputEvent", "KeyboardEvent", "Navigator", "ResizeObserver", "Storage", "WheelEvent"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 gloo-timers.workspace = true

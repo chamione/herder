@@ -6,9 +6,11 @@
 //! address; under Providers they add an account through the provider's own login, which runs
 //! on the machine, and remove it again from its page. An owner opens a terminal in the session,
 //! types in it, resizes it and detaches from it; a member sees none, and is refused one.
+//! With the daemon's hub added too, they add a Slack bot, whose tokens the app keeps on the
+//! hub; and they write a skill and edit it.
 //!
 //! The daemon is herder-client-core's `examples/browser_daemon.rs`, which a browser cannot
-//! start: run it first and build this test with the `HERDER_BROWSER_*` lines it prints in the
+//! start: run it first and build this test with the `HERDER_BROWSER_*` lines it writes in the
 //! environment, as `ci` does. Built without them, the test passes without connecting anywhere.
 //! The passkey is the daemon's recorded test passkey, signed here as a platform authenticator on
 //! `herder.sh` would, since WebAuthn for `herder.sh` works only on a `herder.sh` page.
@@ -44,6 +46,8 @@ struct Daemon {
     fingerprint: &'static str,
     passkey: &'static str,
     member_passkey: &'static str,
+    hub_tunnel: &'static str,
+    hub_fingerprint: &'static str,
     session: &'static str,
 }
 
@@ -53,6 +57,8 @@ fn daemon() -> Option<Daemon> {
         fingerprint: option_env!("HERDER_BROWSER_FINGERPRINT")?,
         passkey: option_env!("HERDER_BROWSER_PASSKEY")?,
         member_passkey: option_env!("HERDER_BROWSER_MEMBER_PASSKEY")?,
+        hub_tunnel: option_env!("HERDER_BROWSER_HUB_TUNNEL")?,
+        hub_fingerprint: option_env!("HERDER_BROWSER_HUB_FINGERPRINT")?,
         session: option_env!("HERDER_BROWSER_SESSION")?,
     })
 }
@@ -186,8 +192,13 @@ async fn click(root: &Element, selector: &str) {
 
 /// Signs in to the daemon on the welcome page, as a person pasting its address.
 async fn sign_in(root: &Element, daemon: &Daemon) {
-    type_into(&find(root, "textarea#paste").await, daemon.tunnel);
-    type_into(&find(root, "input#fingerprint").await, daemon.fingerprint);
+    paste(root, daemon.tunnel, daemon.fingerprint).await;
+}
+
+/// Signs in to the machine at `address` with `fingerprint`, on the welcome page or Add machine.
+async fn paste(root: &Element, address: &str, fingerprint: &str) {
+    type_into(&find(root, "textarea#paste").await, address);
+    type_into(&find(root, "input#fingerprint").await, fingerprint);
     click(root, "button[data-action=passkey]").await;
 }
 
@@ -630,4 +641,180 @@ async fn a_member_sees_no_terminal_and_is_refused_one() {
     );
     drop(handle);
     root.remove();
+}
+
+/// Picks `value` in the select `selector`, as a person does.
+async fn select(root: &Element, selector: &str, value: &str) {
+    let field = find(root, selector).await;
+    field.unchecked_ref::<HtmlSelectElement>().set_value(value);
+    fire(&field, "change");
+}
+
+#[wasm_bindgen_test]
+async fn a_person_adds_a_slack_bot_whose_tokens_go_to_the_hub() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let now = js_sys::Date::now() as u64;
+    let profile = format!("herder-web-bot-{now}");
+    let (root, handle) = mount(&profile, passkeys(daemon.passkey));
+    sign_in(&root, &daemon).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+    // The hub keeps the bot's tokens: the browser adds it too.
+    click(&root, "button[data-action=add-machine]").await;
+    paste(&root, daemon.hub_tunnel, daemon.hub_fingerprint).await;
+    find(
+        &root,
+        "nav.sidebar .machines button[data-host=\"browser-hub\"] .reach.online",
+    )
+    .await;
+
+    // Integrations: Slack has no bot yet, so its row sets one up.
+    click(&root, "button[data-action=integrations]").await;
+    find_text(&root, "button[data-integration=slack]", "Not set up").await;
+    click(&root, "button[data-integration=slack]").await;
+    let sheet = find(&root, "[data-sheet=add-bot]").await;
+    select(&sheet, "select#bot-machine", "browser-host").await;
+    let name = format!("Trash can {now}");
+    type_into(&find(&sheet, "input#bot-name").await, &name);
+    // A wrong token is refused before anything is sent.
+    type_into(&find(&sheet, "input#bot-token").await, "nope");
+    type_into(&find(&sheet, "input#bot-app-token").await, "xapp-1-test");
+    click(&sheet, "button[data-action=save-bot]").await;
+    find_text(&sheet, ".status.error", "starts with xoxb-").await;
+    type_into(&find(&sheet, "input#bot-token").await, "xoxb-1-test");
+    type_into(&find(&sheet, "input#bot-app-token").await, "xapp-1-test");
+    click(&sheet, "button[data-action=save-bot]:enabled").await;
+
+    // Saved, the sheet closes and Slack lists the bot; its page says where it runs.
+    find_text(&root, "button[data-integration=slack]", "workspace").await;
+    assert!(
+        root.query_selector("[data-sheet=add-bot]")
+            .unwrap()
+            .is_none()
+    );
+    click(&root, "button[data-integration=slack]").await;
+    let bot_id = format!("trash-can-{now}");
+    click(&root, &format!("button[data-bot=\"{bot_id}\"]")).await;
+    find_text(&root, ".bot-page", "Slack bot on browser-test").await;
+    // The bot names its tokens by the hub's secret set, never by their values.
+    find_text(
+        &root,
+        ".bot-page .facts",
+        &format!("bot-{bot_id}/BOT_TOKEN"),
+    )
+    .await;
+    assert!(!root.inner_html().contains("xoxb-1-test"));
+
+    // A person added is the bot's first, so its owner.
+    type_into(
+        &find(&root, ".add-person input[name=member]").await,
+        "u012ab3cd",
+    );
+    type_into(&find(&root, ".add-person input[name=person]").await, "Sam");
+    click(&root, ".add-person button[data-action=add-person]").await;
+    let sam = find(&root, "[data-person=U012AB3CD] select").await;
+    assert_eq!(sam.unchecked_ref::<HtmlSelectElement>().value(), "Owner");
+    drop(handle);
+    root.remove();
+}
+
+#[wasm_bindgen_test]
+async fn a_person_writes_a_skill_and_edits_it() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let now = js_sys::Date::now() as u64;
+    let profile = format!("herder-web-skill-{now}");
+    let (root, handle) = mount(&profile, passkeys(daemon.passkey));
+    sign_in(&root, &daemon).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+
+    // The library: a new skill.
+    click(&root, "button[data-action=skills]").await;
+    click(&root, "button[data-action=new-skill]").await;
+    let sheet = find(&root, "[data-sheet=skill-editor]").await;
+    let name = format!("review-{now}");
+    type_into(&find(&sheet, "input#skill-name").await, &name);
+    type_into(
+        &find(&sheet, "input#skill-description").await,
+        "Review a pull request",
+    );
+    type_into(
+        &find(&sheet, "textarea#skill-instructions").await,
+        "Read the diff, then comment.",
+    );
+    click(&sheet, "button[data-action=save-skill]:enabled").await;
+    let row = format!("[data-skill=\"{name}\"]");
+    find_text(
+        &root,
+        &format!("{row} .skill-description"),
+        "Review a pull request",
+    )
+    .await;
+
+    // Edited, it is replaced once the person confirms what goes.
+    click(&root, &format!("{row} button[data-action=edit-skill]")).await;
+    let sheet = find(&root, "[data-sheet=skill-editor]").await;
+    find_text(&sheet, ".callout.warning", "replaces the skill").await;
+    type_into(
+        &find(&sheet, "input#skill-description").await,
+        "Review a pull request carefully",
+    );
+    click(&sheet, "button[data-action=save-skill]:enabled").await;
+    let confirm = find(&root, "[data-sheet=confirm]").await;
+    find_text(&confirm, ".consequences", "Its other files are deleted.").await;
+    click(&confirm, "button[data-action=confirm]").await;
+    find_text(
+        &root,
+        &format!("{row} .skill-description"),
+        "Review a pull request carefully",
+    )
+    .await;
+    drop(handle);
+    root.remove();
+}
+
+#[wasm_bindgen_test]
+async fn a_shortcut_opens_the_cheat_sheet_and_a_page() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let profile = format!("herder-web-keys-{}", js_sys::Date::now());
+    let (root, handle) = mount(&profile, passkeys(daemon.passkey));
+    sign_in(&root, &daemon).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+    press("?");
+    find_text(
+        &root,
+        "[data-sheet=cheat-sheet] [data-shortcut=skills]",
+        "4",
+    )
+    .await;
+    click(&root, "[data-sheet=cheat-sheet] button[data-action=cancel]").await;
+    press("4");
+    find(&root, ".skills [data-tab=library]").await;
+    drop(handle);
+    root.remove();
+}
+
+/// Presses `key` with the focus on the page, not in a field.
+fn press(key: &str) {
+    let init = web_sys::KeyboardEventInit::new();
+    init.set_key(key);
+    init.set_bubbles(true);
+    init.set_cancelable(true);
+    let event =
+        web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &init).unwrap();
+    web_sys::window()
+        .unwrap()
+        .document()
+        .unwrap()
+        .body()
+        .unwrap()
+        .dispatch_event(&event)
+        .unwrap();
 }

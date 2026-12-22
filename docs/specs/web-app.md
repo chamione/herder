@@ -75,6 +75,28 @@ end to end:
    web app.
 6. Integrations and bots, projects, skills, activity and shortcuts.
 
+### No diagnostics from the browser
+
+The web app sends no diagnostics: `herder-client-core` records none on wasm32 (its Sentry and
+PostHog clients do not run in a browser), and the web app adds none. So it never asks whether
+to send them: the Diagnostics question is `na` in the `web` column. If the web app ever sends
+diagnostics, this decision changes first, and the question comes with it.
+
+### Keyboard shortcuts in the browser
+
+A browser keeps its own shortcuts (Ctrl or ⌘ with a letter, digit or Tab, and some function
+keys), and a page can't reliably take them. So the web app's shortcuts are single keys, as
+many web apps' are, which act only while no text field has the focus: `N` for a new session,
+`R` to reconnect, `?` for the cheat sheet, `,` for Shortcut settings and `1`–`4` for the Board,
+Machines, Integrations and Skills. Rebinding refuses a key the browser keeps. The keys are
+kept in the browser's `localStorage`, per browser profile, as the apps keep theirs per device.
+
+### Commands that need a passkey
+
+The web client signs a command that needs a fresh passkey assertion (keeping a secret on a
+hub, opening a terminal) with the browser's passkey, as the apps sign with Face ID: it opens
+`herder-client-core` with the browser's WebAuthn as its `Authenticator`.
+
 Native-only screens (the iPhone tab bar, the pairing QR scanner, nearby-device popups) get
 `web = { na = "<why>" }` with a browser equivalent where one exists: a pasted link in
 place of a scanned QR code, for example.

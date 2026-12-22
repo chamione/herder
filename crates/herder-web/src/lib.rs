@@ -6,14 +6,18 @@
 //! on wasm32; natively the crate is what a person pastes ([`paste`]), the fleet's rows and the
 //! Board ([`fleet`]), a machine's page ([`machine`]), providers and accounts ([`accounts`]), a
 //! session's transcript as folded from its events ([`session`]), the agent's Markdown
-//! ([`markdown`]) and the terminal emulator ([`term`]), which unit tests cover.
+//! ([`markdown`]), the terminal emulator ([`term`]), integrations and bots ([`integrations`]),
+//! skills ([`skills`]) and keyboard shortcuts ([`shortcuts`]), which unit tests cover.
 
 pub mod accounts;
 pub mod fleet;
+pub mod integrations;
 pub mod machine;
 pub mod markdown;
 pub mod paste;
 pub mod session;
+pub mod shortcuts;
+pub mod skills;
 pub mod term;
 
 #[cfg(target_arch = "wasm32")]
@@ -22,6 +26,8 @@ mod app;
 mod board;
 #[cfg(target_arch = "wasm32")]
 mod composer;
+#[cfg(target_arch = "wasm32")]
+mod integrations_view;
 #[cfg(target_arch = "wasm32")]
 mod machine_view;
 #[cfg(target_arch = "wasm32")]
@@ -33,9 +39,15 @@ mod providers_view;
 #[cfg(target_arch = "wasm32")]
 mod session_view;
 #[cfg(target_arch = "wasm32")]
+mod sheet;
+#[cfg(target_arch = "wasm32")]
 mod shell;
 #[cfg(target_arch = "wasm32")]
+mod shortcuts_view;
+#[cfg(target_arch = "wasm32")]
 mod sign_in;
+#[cfg(target_arch = "wasm32")]
+mod skills_view;
 #[cfg(target_arch = "wasm32")]
 mod terminal;
 #[cfg(target_arch = "wasm32")]
