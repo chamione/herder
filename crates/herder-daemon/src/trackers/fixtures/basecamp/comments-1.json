@@ -1,0 +1,24 @@
+[
+  {
+    "id": 1069479700,
+    "status": "active",
+    "visible_to_clients": false,
+    "created_at": "2026-12-20T11:00:00.000Z",
+    "updated_at": "2026-12-20T11:00:00.000Z",
+    "title": "Re: Fix the login redirect",
+    "inherits_status": true,
+    "type": "Comment",
+    "url": "https://3.basecampapi.com/999999999/buckets/2085958499/comments/1069479700.json",
+    "app_url": "https://3.basecamp.com/999999999/buckets/2085958499/todos/1069479520#__recording_1069479700",
+    "parent": {
+      "id": 1069479520,
+      "title": "Fix the login redirect",
+      "type": "Todo",
+      "url": "https://3.basecampapi.com/999999999/buckets/2085958499/todos/1069479520.json",
+      "app_url": "https://3.basecamp.com/999999999/buckets/2085958499/todos/1069479520"
+    },
+    "bucket": { "id": 2085958499, "name": "Example web app", "type": "Project" },
+    "creator": { "id": 1049715914, "name": "Sam Example" },
+    "content": "<div>Here is the server log.</div><div><bc-attachment sgid=\"BAh7CEkiCGdpZAY6BkVU--f2\" content-type=\"text/plain\" url=\"https://preview.3.basecamp.com/999999999/blobs/7a1d/previews/full/server.log\" href=\"https://storage.3.basecamp.com/999999999/blobs/7a1d/download/server.log\" filename=\"server.log\" filesize=\"2048\"></bc-attachment></div>"
+  }
+]

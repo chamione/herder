@@ -27,6 +27,7 @@ pub mod skills;
 pub mod stalls;
 mod telemetry;
 pub mod terminal;
+pub mod trackers;
 pub mod update;
 pub mod usage;
 pub mod worktree;

@@ -1,0 +1,24 @@
+[
+  {
+    "id": 1069479710,
+    "status": "active",
+    "visible_to_clients": false,
+    "created_at": "2026-12-21T08:30:45.000Z",
+    "updated_at": "2026-12-21T08:30:45.000Z",
+    "title": "Re: Fix the login redirect",
+    "inherits_status": true,
+    "type": "Comment",
+    "url": "https://3.basecampapi.com/999999999/buckets/2085958499/comments/1069479710.json",
+    "app_url": "https://3.basecamp.com/999999999/buckets/2085958499/todos/1069479520#__recording_1069479710",
+    "parent": {
+      "id": 1069479520,
+      "title": "Fix the login redirect",
+      "type": "Todo",
+      "url": "https://3.basecampapi.com/999999999/buckets/2085958499/todos/1069479520.json",
+      "app_url": "https://3.basecamp.com/999999999/buckets/2085958499/todos/1069479520"
+    },
+    "bucket": { "id": 2085958499, "name": "Example web app", "type": "Project" },
+    "creator": { "id": 1049715913, "name": "Alex Example" },
+    "content": "<div>Only on Safari, I think.</div>"
+  }
+]
