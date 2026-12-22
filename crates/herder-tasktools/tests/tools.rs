@@ -738,6 +738,7 @@ fn outputs_match_their_schemas() {
                         updated_at: herder_protocol::Timestamp::now(),
                         origin: None,
                         personal_agent: None,
+                        schedule_run: None,
                     }],
                 }],
                 machines_unavailable: None,

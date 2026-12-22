@@ -175,6 +175,28 @@ impl Hub {
         }
     }
 
+    /// The scheduled run whose session `session_id` is, as the hub lists it once the host
+    /// replicated it.
+    async fn schedule_run(&self, session_id: &SessionId) -> Option<herder_protocol::RunRef> {
+        let deadline = tokio::time::Instant::now() + TIMEOUT;
+        loop {
+            let listed = self
+                .client
+                .machines()
+                .into_iter()
+                .flat_map(|machine| machine.sessions)
+                .find(|head| head.session_id == *session_id);
+            if let Some(head) = listed {
+                return head.schedule_run;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the hub never listed {session_id}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     /// Where a host replicates to, pairing as the host-only device `host`.
     fn host_config(&self, host: &str) -> HubConfig {
         self.host_config_via(host, self.addr)
@@ -557,6 +579,18 @@ impl HostDaemon {
             .collect()
     }
 
+    /// The scheduled run whose session `session_id` is, as the host lists it.
+    async fn schedule_run(&self, session_id: &SessionId) -> Option<herder_protocol::RunRef> {
+        let sessions = self.sessions.clone();
+        self.runtime
+            .run(async move { sessions.sessions().await.unwrap() })
+            .await
+            .into_iter()
+            .find(|head| head.session_id == *session_id)
+            .expect("no such session")
+            .schedule_run
+    }
+
     /// Where `session_id` stands.
     async fn status(&self, session_id: &SessionId) -> SessionStatus {
         let sessions = self.sessions.clone();
@@ -741,7 +775,21 @@ async fn a_cron_job_and_a_one_shot_job_run_on_the_eligible_host() {
     assert_eq!(run.fired_at, at("2027-01-15T03:00:00Z"));
     assert_eq!(run.host_id, Some(HostId::new("devbox")));
     let session = run.session_id.clone().expect("the run names its session");
-    assert_eq!(devbox.sessions().await, [session]);
+    assert_eq!(devbox.sessions().await, std::slice::from_ref(&session));
+    let started_by = Some(herder_protocol::RunRef {
+        schedule_id: nightly.clone(),
+        run_id: run.run_id.clone(),
+    });
+    assert_eq!(
+        devbox.schedule_run(&session).await,
+        started_by,
+        "the host knows the run's session is the run's"
+    );
+    assert_eq!(
+        hub.schedule_run(&session).await,
+        started_by,
+        "so does the hub"
+    );
 
     let once = hub
         .add(job(
@@ -1291,6 +1339,14 @@ async fn a_run_is_taken_over_from_its_checkpoint_after_its_daemon_stops() {
     );
     let taken = run.session_id.clone().unwrap();
     assert_eq!(desktop.sessions().await, std::slice::from_ref(&taken));
+    assert_eq!(
+        desktop.schedule_run(&taken).await,
+        Some(herder_protocol::RunRef {
+            schedule_id: job_id.clone(),
+            run_id: run.run_id.clone(),
+        }),
+        "a takeover's session is the run's too"
+    );
     let resumed = desktop.worktree(&taken).await;
     assert_eq!(
         std::fs::read_to_string(resumed.join("findings.md")).unwrap(),

@@ -178,6 +178,7 @@ fn seed(data_dir: &Path, session: &str) {
                 chat: false,
                 origin: None,
                 personal_agent: None,
+                schedule_run: None,
             },
         })
         .unwrap();

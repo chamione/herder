@@ -214,6 +214,7 @@ impl Journal {
                 updated_at: session.updated_at,
                 origin: session.origin,
                 personal_agent: session.personal_agent,
+                schedule_run: session.schedule_run,
             })
             .collect())
     }
@@ -479,6 +480,7 @@ fn heads(store: &Store, projects: &Projects) -> herder_store::Result<Vec<Session
             account_id: session.account_id,
             origin: session.origin,
             personal_agent: session.personal_agent,
+            schedule_run: session.schedule_run,
         })
         .collect())
 }

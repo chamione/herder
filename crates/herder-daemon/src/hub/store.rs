@@ -590,6 +590,7 @@ impl HubStore {
                     threads: Vec::new(),
                     origin: summary.origin.clone(),
                     personal_agent: summary.personal_agent.clone(),
+                    schedule_run: summary.schedule_run.clone(),
                 })
             })
             .collect())
@@ -1322,6 +1323,7 @@ mod tests {
             chat: false,
             origin: None,
             personal_agent: None,
+            schedule_run: None,
         }
     }
 

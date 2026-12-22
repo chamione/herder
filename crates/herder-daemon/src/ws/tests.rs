@@ -103,6 +103,7 @@ impl Backend for TestBackend {
                 chat: false,
                 origin: None,
                 personal_agent: None,
+                schedule_run: None,
             })
             .collect())
     }
@@ -347,6 +348,7 @@ impl Daemon {
                 chat: false,
                 origin: None,
                 personal_agent: None,
+                schedule_run: None,
             },
         );
         session

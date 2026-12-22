@@ -26,7 +26,8 @@ use herder_daemon::ws::Identity;
 use herder_protocol::{
     AccountId, Attachment, AttachmentId, Bytes, CommandBody, CommandResult, ErrorCode, Event,
     EventBody, FILE_MEDIA_TYPE, HistoryPart, HostId, Image, ItemBody, PermissionMode, Project,
-    ProjectId, Provider, Relay, Role, SessionId, SessionStatus, TurnId, UserId,
+    ProjectId, Provider, Relay, Role, RunId, RunRef, ScheduleId, SessionId, SessionStatus, TurnId,
+    UserId,
 };
 use herder_store::Store;
 use tokio::net::TcpListener;
@@ -507,18 +508,26 @@ async fn a_session_forks_onto_another_host_from_the_hub_and_onto_its_own() {
         hub.host_config("host-a"),
     )
     .await;
+    // A scheduled job's run, as a host starts one for its hub.
+    let run = RunRef {
+        schedule_id: ScheduleId::new("nightly"),
+        run_id: RunId::new("run-1"),
+    };
+    let create = CommandBody::CreateSession {
+        repo: None,
+        project_id: Some(project()),
+        branch: None,
+        account_id: Some(AccountId::new("a-account")),
+        provider: None,
+        model: None,
+        permission_mode: Some(PermissionMode::Ask),
+        failover_pin: None,
+        chat: false,
+    };
+    let sessions = a.sessions.clone();
     let created = a
-        .handle(CommandBody::CreateSession {
-            repo: None,
-            project_id: Some(project()),
-            branch: None,
-            account_id: Some(AccountId::new("a-account")),
-            provider: None,
-            model: None,
-            permission_mode: Some(PermissionMode::Ask),
-            failover_pin: None,
-            chat: false,
-        })
+        .runtime
+        .run(async move { sessions.handle_from(alice(), create, None, Some(run)).await })
         .await
         .unwrap();
     let CommandResult::SessionCreated { session_id } = created else {
@@ -732,6 +741,16 @@ async fn a_session_forks_onto_another_host_from_the_hub_and_onto_its_own() {
         "half done\n"
     );
     let local_journal = a.journal(&local).await;
+    assert!(
+        matches!(
+            &local_journal[0].body,
+            EventBody::SessionCreated {
+                schedule_run: None,
+                ..
+            }
+        ),
+        "a fork of a run's session is its user's own, not the run's"
+    );
     let marks: Vec<_> = local_journal
         .iter()
         .filter_map(|event| match &event.body {

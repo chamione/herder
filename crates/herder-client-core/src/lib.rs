@@ -2671,6 +2671,7 @@ mod tests {
                 chat: false,
                 origin: None,
                 personal_agent: None,
+                schedule_run: None,
             }],
             logs: vec![vec![Event {
                 session_id,

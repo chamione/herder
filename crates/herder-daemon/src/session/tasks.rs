@@ -684,6 +684,7 @@ impl SessionManager {
             origin: None,
             remote: None,
             personal_agent: None,
+            schedule_run: None,
         };
         let (child, branch) = self
             .create_session(None, request)

@@ -351,6 +351,7 @@ async fn sessions_get_the_project_of_their_repo_once_it_is_discovered() {
                 chat: true,
                 origin: None,
                 personal_agent: None,
+                schedule_run: None,
             },
         })
         .unwrap();
@@ -374,6 +375,7 @@ async fn sessions_get_the_project_of_their_repo_once_it_is_discovered() {
                 chat: false,
                 origin: None,
                 personal_agent: None,
+                schedule_run: None,
             },
         })
         .unwrap();
@@ -489,6 +491,7 @@ async fn sessions_in_folders_that_are_not_git_repositories_make_no_project() {
                     chat: false,
                     origin: None,
                     personal_agent: None,
+                    schedule_run: None,
                 },
             })
             .unwrap();
@@ -835,6 +838,7 @@ async fn owners_remove_projects_without_live_sessions_and_keep_their_clones() {
                     chat: false,
                     origin: None,
                     personal_agent: None,
+                    schedule_run: None,
                 },
             })
             .unwrap();

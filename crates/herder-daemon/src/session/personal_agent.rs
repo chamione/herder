@@ -105,6 +105,7 @@ impl SessionManager {
             origin: None,
             remote: None,
             personal_agent: Some(person_id),
+            schedule_run: None,
         };
         let (session_id, _) = self
             .create_session(Some(by.clone()), request)

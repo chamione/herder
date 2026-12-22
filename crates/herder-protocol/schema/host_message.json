@@ -2764,6 +2764,24 @@
       "description": "Identifies one run of a scheduled job on its hub; a ULID string, opaque to receivers.",
       "type": "string"
     },
+    "RunRef": {
+      "description": "The scheduled run whose session a session is: on `session_created`, its head and the\nhub's summary of it. The apps list such a session only in its job's run history, unless it\nneeds its user.",
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "description": "The run.",
+          "$ref": "#/$defs/RunId"
+        },
+        "schedule_id": {
+          "description": "The job.",
+          "$ref": "#/$defs/ScheduleId"
+        }
+      },
+      "required": [
+        "schedule_id",
+        "run_id"
+      ]
+    },
     "RunUpdate": {
       "description": "How a run a host took ended, or that it started, as [`crate::HostMessage::RunUpdate`]\nreports it.",
       "oneOf": [
@@ -3615,6 +3633,17 @@
         "repo": {
           "description": "Absolute path of the repository on the host.",
           "type": "string"
+        },
+        "schedule_run": {
+          "description": "The scheduled run whose session this is; absent for any other session.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "session_id": {
           "description": "The session.",

@@ -101,6 +101,10 @@ pub enum EventBody {
         /// absent for any other session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         personal_agent: Option<crate::PersonId>,
+        /// The scheduled run whose session this is; absent for any other session. A child of
+        /// a run's session carries none: it follows its primary.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schedule_run: Option<crate::RunRef>,
     },
     /// The session's worktree had a branch checked out that the session had not had before.
     /// The session owns it from then on, including after its worktree is removed. The branch

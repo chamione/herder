@@ -29,7 +29,7 @@ use herder_protocol::{
     Provider, ProviderBinary, ProviderLogin, ProviderLoginState, ProviderReload, ProviderStatus,
     PublishedArtifact, PullRequest, PushEnvironment, PushRegistration, QuestionId, QueuedPrompt,
     RefusedPasskey, RegistrationResponse, Relay, RelayGrant, RemoteAccess, RemoteAccessSettings,
-    ResourceSettings, ReviewStatus, Role, Route, RouteState, RouteStatus, RunId, RunState,
+    ResourceSettings, ReviewStatus, Role, Route, RouteState, RouteStatus, RunId, RunRef, RunState,
     Schedule, ScheduleId, ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, ScheduledJobs,
     SecretAccess, SecretInfo, SecretRef, SecretRequest, SecretSet, SecretStoreRequest, SecretValue,
     SessionHead, SessionId, SessionOrigin, SessionSkill, SessionStatus, SessionUsage, SignIn,
@@ -347,6 +347,7 @@ pub enum EventBody {
         chat: bool,
         origin: Option<SessionOrigin>,
         personal_agent: Option<PersonId>,
+        schedule_run: Option<RunRef>,
     },
     BranchCheckedOut {
         branch: String,
@@ -2161,6 +2162,10 @@ pub struct SessionHead {
     // name it.
     #[uniffi(default = None)]
     pub personal_agent: Option<PersonId>,
+    // Defaulted, so Swift and Kotlin code that builds a session head, as tests do, need not
+    // name it.
+    #[uniffi(default = None)]
+    pub schedule_run: Option<RunRef>,
 }
 
 #[uniffi::remote(Record)]
@@ -2317,6 +2322,12 @@ pub struct ScheduleRun {
     pub lease_until: Option<Timestamp>,
     pub ended_at: Option<Timestamp>,
     pub message: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RunRef {
+    pub schedule_id: ScheduleId,
+    pub run_id: RunId,
 }
 
 #[uniffi::remote(Record)]

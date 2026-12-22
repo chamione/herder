@@ -765,8 +765,12 @@ impl SessionManager {
             .auth
             .owner()
             .ok_or("this host has no owner to run it as")?;
+        let run = herder_protocol::RunRef {
+            schedule_id: offer.schedule_id.clone(),
+            run_id: offer.run_id.clone(),
+        };
         let created = self
-            .handle(
+            .handle_from(
                 by.clone(),
                 CommandBody::CreateSession {
                     repo: None,
@@ -779,6 +783,8 @@ impl SessionManager {
                     permission_mode: Some(cap_permission(offer.permission, work.max_permission())),
                     failover_pin: None,
                 },
+                None,
+                Some(run),
             )
             .await
             .map_err(|err| err.message)?;

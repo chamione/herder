@@ -972,6 +972,7 @@ mod tests {
                     updated_at: herder_protocol::Timestamp::now(),
                     origin: None,
                     personal_agent: None,
+                    schedule_run: None,
                 },
             ))
             .await;
@@ -1881,6 +1882,7 @@ mod tests {
                     chat: false,
                     origin: None,
                     personal_agent: None,
+                    schedule_run: None,
                 },
             })
             .unwrap();

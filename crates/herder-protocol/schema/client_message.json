@@ -4491,6 +4491,17 @@
               "description": "Absolute path of the repository, or folder, on the host.",
               "type": "string"
             },
+            "schedule_run": {
+              "description": "The scheduled run whose session this is; absent for any other session. A child of\na run's session carries none: it follows its primary.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RunRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "task": {
               "description": "Short label of the session's task, shown in the task tree.",
               "type": [
@@ -6645,6 +6656,28 @@
           "type": "string",
           "const": "user"
         }
+      ]
+    },
+    "RunId": {
+      "description": "Identifies one run of a scheduled job on its hub; a ULID string, opaque to receivers.",
+      "type": "string"
+    },
+    "RunRef": {
+      "description": "The scheduled run whose session a session is: on `session_created`, its head and the\nhub's summary of it. The apps list such a session only in its job's run history, unless it\nneeds its user.",
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "description": "The run.",
+          "$ref": "#/$defs/RunId"
+        },
+        "schedule_id": {
+          "description": "The job.",
+          "$ref": "#/$defs/ScheduleId"
+        }
+      },
+      "required": [
+        "schedule_id",
+        "run_id"
       ]
     },
     "ScheduleId": {

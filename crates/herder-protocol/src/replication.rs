@@ -371,6 +371,9 @@ pub struct SessionSummary {
     /// The person whose personal agent the session is; absent for any other session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personal_agent: Option<crate::PersonId>,
+    /// The scheduled run whose session this is; absent for any other session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_run: Option<crate::RunRef>,
 }
 
 /// Events of one session with consecutive seqs, oldest first.

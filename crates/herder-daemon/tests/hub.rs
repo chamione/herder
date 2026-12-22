@@ -348,6 +348,7 @@ fn seed(dir: &Path, sessions: usize, events: usize) {
                 chat: false,
                 origin: None,
                 personal_agent: None,
+                schedule_run: None,
             };
             append(&mut store, &session_id, body);
         }
@@ -3500,6 +3501,7 @@ async fn an_owner_asks_the_hub_what_each_login_used_as_the_host_counts_it() {
                     chat: false,
                     origin: None,
                     personal_agent: None,
+                    schedule_run: None,
                 },
             );
             let usage = herder_protocol::TurnUsage {

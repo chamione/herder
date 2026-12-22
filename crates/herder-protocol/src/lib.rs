@@ -109,7 +109,7 @@ pub use replication::{
 pub use resources::{Constraint, Container, ContainerState, HostResources, Pressure, SessionUsage};
 pub use schedules::{
     AccountHeadroom, DEFAULT_SCHEDULE_DEADLINE_SECS, HostFacts, JobsMachine, ReleaseReason,
-    RunOffer, RunState, RunUpdate, Schedule, ScheduleCommand, ScheduleCommandBody,
+    RunOffer, RunRef, RunState, RunUpdate, Schedule, ScheduleCommand, ScheduleCommandBody,
     ScheduleCommandOutcome, ScheduleCommandResult, ScheduleRun, ScheduleSpec, ScheduleSummary,
     ScheduleTime, ScheduledJobs,
 };

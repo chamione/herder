@@ -292,6 +292,22 @@ P36.2, P36.9 and P36.10).
   unticked, and Turn on, which sends the ticked ones. While on, ticking or unticking a
   machine on the page goes to the hub at once; Turn off keeps the ticked machines.
 
+### Decided in P36.14
+
+The owner decided that a scheduled job's runs stay out of the Sessions list: every run
+showed as its own row titled after the job, which cluttered it.
+
+- The apps (Mac, iPhone, Linux) and the TUI do not list a run's session in Sessions. It is
+  reached from Integrations › Scheduled jobs › the job › its run history, which opens it.
+- While a run's session needs its user (an open question or approval, `needs_you`), it is
+  listed in Sessions until that is resolved.
+- Children a run's session spawns follow it: listed under it while it is, hidden with it.
+- A session knows its run: `session_created`, its `SessionHead` and the hub's
+  `SessionSummary` carry `schedule_run` (`RunRef { schedule_id, run_id }`), set by the host
+  that runs it, a takeover's session included. The host's `sessions` table keeps it in a
+  column of its own; the hub keeps it in the summary it stores. A child of a run's session
+  carries none, and neither does a fork of one: a fork is its user's own session.
+
 ## Contract changes
 
 | Contract | Change |
@@ -301,6 +317,7 @@ P36.2, P36.9 and P36.10).
 | `herder-protocol` (P36.8) | `schedule_command` from a host to its hub, for a person: one of the seven schedule commands, answered with `schedule_command_result`. The hub takes it only from a host whose facts name one of its owners, and authorizes it by the person's role on the hub. |
 | `herder-protocol` (P36.9) | `get_hub_work` and `set_hub_work`, owners only, answered with `hub_work`: a host's Run work from hub and permission cap, written to its `daemon.toml` and sent to its hub at once. |
 | `herder-protocol`, hub store (P36.11) | `get_scheduled_jobs` and `set_scheduled_jobs`, answered with `scheduled_jobs`: the hub's Scheduled jobs integration, kept in its store. `run_hub_work` and `HubWorkSettings.run` removed. |
+| `herder-protocol`, `herder-store` (P36.14) | `schedule_run` on `session_created`, `SessionHead` and `SessionSummary`, and a `schedule_run` column on the host's `sessions`: the scheduled run whose session it is. |
 | `herder-tasktools` | The `schedule` tool. `needs` on `spawn`. |
 
 ## Layers
@@ -335,6 +352,10 @@ Each layer lands on a product that already works end to end.
 12. **[P36.12](https://github.com/herder-sh/herder/issues/1201) Scheduled jobs in Integrations.** The Integrations row, turning it on (pick
     the hub, tick machines) and its page with the jobs and the machines, on Mac, iPhone and
     Linux. The Jobs row on the hub's page goes.
+
+13. **[P36.14](https://github.com/herder-sh/herder/issues/1277) [CONTRACT] A session knows the scheduled run that started it.**
+14. **[P36.15](https://github.com/herder-sh/herder/issues/1278) Scheduled runs only in their job.** Sessions in the apps and the TUI
+    leave out a run's session unless it needs you.
 
 A machine's permission cap is set on its page in the apps, or in its `daemon.toml`.
 

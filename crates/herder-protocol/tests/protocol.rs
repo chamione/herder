@@ -1160,6 +1160,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
                         },
                     }),
                     personal_agent: None,
+                    schedule_run: None,
                 },
                 SessionHead {
                     session_id: SessionId::new("01J9CHILD"),
@@ -1179,6 +1180,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
                     chat: false,
                     origin: None,
                     personal_agent: None,
+                    schedule_run: None,
                 },
                 SessionHead {
                     session_id: SessionId::new("01J9CHAT"),
@@ -1203,6 +1205,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
                         place: BotPlace::Direct,
                     }),
                     personal_agent: None,
+                    schedule_run: None,
                 },
                 SessionHead {
                     session_id: SessionId::new("01J9AGENT"),
@@ -1222,6 +1225,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
                     chat: true,
                     origin: None,
                     personal_agent: Some(PersonId::new("01J9OWNER")),
+                    schedule_run: None,
                 },
             ],
         },
@@ -1980,6 +1984,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
                     },
                 }),
                 personal_agent: None,
+                schedule_run: None,
             },
         ),
         event(2, owner, EventBody::TurnStarted { turn_id: turn_id() }),
@@ -2852,6 +2857,7 @@ fn task_fixtures() -> Vec<ServerMessage> {
                 chat: false,
                 origin: None,
                 personal_agent: None,
+                schedule_run: None,
             },
         ),
         in_primary(
@@ -2890,6 +2896,7 @@ fn task_fixtures() -> Vec<ServerMessage> {
                 chat: false,
                 origin: None,
                 personal_agent: None,
+                schedule_run: None,
             },
         }),
         ServerMessage::Event(Event {
@@ -2917,6 +2924,7 @@ fn task_fixtures() -> Vec<ServerMessage> {
                     place: BotPlace::Direct,
                 }),
                 personal_agent: None,
+                schedule_run: None,
             },
         }),
         in_primary(
@@ -3309,6 +3317,7 @@ fn remote_parent_and_child_host_are_on_the_wire_only_when_set() {
         chat: false,
         origin: None,
         personal_agent: None,
+        schedule_run: None,
     };
     let spawned = |host_id: Option<HostId>| EventBody::ChildSpawned {
         child_session_id: SessionId::new("c"),
@@ -4343,6 +4352,7 @@ fn summary(status: SessionStatus, prs: Vec<PullRequest>) -> SessionSummary {
         chat: false,
         origin: None,
         personal_agent: None,
+        schedule_run: None,
     }
 }
 
