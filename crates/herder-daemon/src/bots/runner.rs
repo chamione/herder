@@ -1,5 +1,21 @@
 //! One connected bot: what reaches its sessions from its chat, and what it posts back.
 //!
+//! # With a hub
+//!
+//! On a host linked to a hub, the bot is each person's door to their personal agent
+//! (`docs/specs/personal-agent.md`, Decided in P39.8). Every direct message, and every mention
+//! in a channel, from a person its allowlist lets drive there goes to the sender's own agent,
+//! wherever it runs, through the hub, as a message from them: the allowlist entry's linked
+//! herder user is the person. Its text carries what the thread said before it, as below, and
+//! its files. A sender linked to no person on the hub reaches no agent and is told so; one
+//! whose agent does not run (hub work off, or no machine for it) is told why. The bot shows
+//! the thread working until the agent answers, and posts its answer there; what the agent says
+//! on its own about work comes to the thread the hub picks for it. In a channel, each post
+//! says whose agent it is for. Nothing else is posted: no session's events, no notifications,
+//! and no commands, which the agent answers as it sees fit.
+//!
+//! # Without one
+//!
 //! A thread is one session. A direct message, or a mention in a channel, outside a linked
 //! thread starts a session and links the thread to it; in a linked thread every direct message
 //! is a prompt, and in a channel only those that mention the bot. Only people the bot's
@@ -35,9 +51,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use herder_protocol::{
-    Answer, Bot, BotPlace, BotUser, Bytes, CommandBody, CommandResult, ErrorClass, ErrorCode,
-    ErrorInfo, Event, EventBody, HostId, IMAGE_MEDIA_TYPES, Image, ItemBody, ItemId,
-    MAX_IMAGE_BYTES, MAX_PROMPT_ATTACHMENT_BYTES, ProjectId, PromptFile, QuestionId, Route,
+    AgentPost, AgentPrompt, Answer, Bot, BotPlace, BotUser, Bytes, CommandBody, CommandResult,
+    ErrorClass, ErrorCode, ErrorInfo, Event, EventBody, HostId, IMAGE_MEDIA_TYPES, Image, ItemBody,
+    ItemId, MAX_IMAGE_BYTES, MAX_PROMPT_ATTACHMENT_BYTES, ProjectId, PromptFile, QuestionId, Route,
     SessionHead, SessionId, SessionOrigin, SessionStatus, ThreadLink, TurnError, UserId,
 };
 use tokio::sync::{broadcast, mpsc};
@@ -135,6 +151,9 @@ pub struct Runner {
     prompters: HashMap<Place, String>,
     /// The titles of each session's tool calls the chat shows running, by item.
     calls: HashMap<SessionId, HashMap<ItemId, String>>,
+    /// With a hub: the prompts each thread sent personal agents that they have not answered,
+    /// and its "working…" message, when the chat does not show the work itself.
+    asking: HashMap<Place, (usize, Option<String>)>,
 }
 
 impl Runner {
@@ -163,6 +182,7 @@ impl Runner {
             agent: HashMap::new(),
             prompters: HashMap::new(),
             calls: HashMap::new(),
+            asking: HashMap::new(),
         }
     }
 
@@ -174,6 +194,7 @@ impl Runner {
         mut events: broadcast::Receiver<Event>,
         stop: CancellationToken,
     ) {
+        let mut posts = self.host.sessions.agent_posts();
         match self.host.sessions.sessions().await {
             Ok(heads) => {
                 for head in heads {
@@ -204,6 +225,13 @@ impl Runner {
                     }
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
+                post = posts.recv() => match post {
+                    Ok(post) => self.agent_post(post).await,
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        warn!(bot_id = %self.bot.bot_id, missed, "the bot missed personal agents' posts");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return,
+                },
             }
         }
     }
@@ -224,6 +252,10 @@ impl Runner {
         }
         self.prompters
             .insert(message.place.clone(), message.user_id.clone());
+        if self.host.sessions.has_hub() {
+            self.ask_agent(&user, &message).await;
+            return;
+        }
         self.adopt(&message.place).await;
         let by = self.by(&user);
         if let Some(session_id) = self.links.get(&message.place).cloned() {
@@ -1052,9 +1084,129 @@ impl Runner {
         }
     }
 
+    // Personal agents.
+
+    /// Sends `message`, from `user`, to their personal agent through the hub; says in its
+    /// thread why when none takes it.
+    async fn ask_agent(&mut self, user: &BotUser, message: &Message) {
+        let place = &message.place;
+        let person = user
+            .user_id
+            .as_ref()
+            .and_then(|user_id| self.host.sessions.person_on_hub(user_id));
+        let Some(person) = person else {
+            let text = format!(
+                "You reach no personal agent through {}: your {} account is linked to no person \
+                 on its hub. An owner links it to yours in the herder app, under Bots.",
+                self.bot.name,
+                kind_name(self.bot.kind),
+            );
+            self.note(place, &message.user_id, &text).await;
+            return;
+        };
+        let context = self.context(message).await;
+        let Some((mut images, mut files)) = self.download(place, &message.files).await else {
+            return;
+        };
+        let text = self
+            .with_context(&message.text, context, &mut images, &mut files)
+            .await;
+        let thread = ThreadLink {
+            kind: self.bot.kind,
+            bot_id: self.bot.bot_id.clone(),
+            channel_id: place.channel_id.clone(),
+            thread_id: place.thread_id.clone(),
+            url: self.bridge.link(place).await,
+        };
+        let prompt = AgentPrompt {
+            request_id: 0,
+            person,
+            session_id: None,
+            thread,
+            text,
+            images,
+            files,
+        };
+        match self.host.sessions.prompt_agent(prompt).await {
+            Ok(_) => {
+                let (asked, _) = self.asking.entry(place.clone()).or_default();
+                *asked += 1;
+                if *asked > 1 || self.show(place, Activity::Working).await {
+                    return;
+                }
+                let working = self.post(place, &Post::Text("working…".into())).await;
+                if let Some((_, at)) = self.asking.get_mut(place) {
+                    *at = working;
+                }
+            }
+            Err(refused) => {
+                self.post(place, &Post::Text(refused)).await;
+            }
+        }
+    }
+
+    /// Posts what a personal agent says in one of this bot's threads.
+    async fn agent_post(&mut self, post: AgentPost) {
+        if post.thread.bot_id != self.bot.bot_id {
+            return;
+        }
+        let place = place_of(&post.thread);
+        if post.reply
+            && let Some((asked, working)) = self.asking.get_mut(&place)
+        {
+            *asked = asked.saturating_sub(1);
+            if *asked == 0 {
+                let working = working.take();
+                self.asking.remove(&place);
+                if let Some(message_id) = working
+                    && let Err(err) = self.bridge.delete(&place, &message_id).await
+                {
+                    warn!(bot_id = %self.bot.bot_id, "cannot delete a message: {err}");
+                }
+                if self.agent.contains_key(&place) {
+                    self.show(&place, Activity::Ready).await;
+                }
+            }
+        }
+        let direct = self
+            .directs
+            .values()
+            .any(|channel_id| *channel_id == place.channel_id);
+        let mut text = post.text;
+        if !direct && let Some(name) = self.person_name(&post.person) {
+            text = format!("For {name}: {text}");
+        }
+        match trim(&text) {
+            Some((start, rest)) => {
+                self.post(&place, &Post::Text(start)).await;
+                if let Err(err) = self.bridge.snippet(&place, "Full answer", &rest).await {
+                    warn!(bot_id = %self.bot.bot_id, "cannot post a snippet: {err}");
+                }
+            }
+            None => {
+                self.post(&place, &Post::Text(text)).await;
+            }
+        }
+    }
+
+    /// The name of the bot's person who is `person` on the hub.
+    fn person_name(&self, person: &herder_protocol::PersonId) -> Option<String> {
+        self.bot.allow.iter().find_map(|user| {
+            let on_hub = user
+                .user_id
+                .as_ref()
+                .and_then(|user_id| self.host.sessions.person_on_hub(user_id));
+            (on_hub.as_ref() == Some(person)).then(|| user.display_name.clone())
+        })
+    }
+
     // Session events.
 
     async fn event(&mut self, event: Event) {
+        // With a hub, the bot posts only what personal agents say.
+        if self.host.sessions.has_hub() {
+            return;
+        }
         if let EventBody::ThreadLinked { thread } = &event.body {
             if thread.bot_id == self.bot.bot_id {
                 self.add_link(&event.session_id, place_of(thread));
@@ -1752,6 +1904,15 @@ fn attach(file: &ChatFile, data: Vec<u8>, images: &mut Vec<Image>, files: &mut V
             name: file.name.clone(),
             data: Bytes(data),
         });
+    }
+}
+
+/// The chat a bot of `kind` is in, as people call it.
+fn kind_name(kind: herder_protocol::BotKind) -> &'static str {
+    match kind {
+        herder_protocol::BotKind::Slack => "Slack",
+        herder_protocol::BotKind::Telegram => "Telegram",
+        _ => "chat",
     }
 }
 

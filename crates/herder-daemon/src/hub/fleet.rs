@@ -161,7 +161,17 @@ impl Fleet {
         user_id: &UserId,
         command: CommandBody,
     ) -> Result<CommandResult, ErrorInfo> {
+        let put = match &command {
+            CommandBody::PutLedgerEntry { entry, .. } => entry
+                .session
+                .as_ref()
+                .map(|session| session.session_id.clone()),
+            _ => None,
+        };
         let mut result = super::personal_agent::command(&self.store, user_id, command).await;
+        if let (Ok(_), Some(session), Some(person)) = (&result, put, self.auth.person_of(user_id)) {
+            self.agents.ledger_put(&person, &session);
+        }
         if let Ok(CommandResult::PersonalAgent { agent }) = &mut result
             && let Some(person) = self.auth.person_of(user_id)
         {

@@ -404,6 +404,11 @@ impl Replicator {
                                 | HubMessage::SessionMessageResult(_)) => {
                                     self.sessions.hub_session_message(message).await;
                                 }
+                                message @ (HubMessage::AgentPrompt(_)
+                                | HubMessage::AgentPromptResult(_)
+                                | HubMessage::AgentPost(_)) => {
+                                    self.sessions.bot_agent_message(message).await;
+                                }
                                 message => link.receive(message)?,
                             },
                             Message::Close(_) => bail!("the hub closed the connection"),
@@ -1082,10 +1087,6 @@ impl Link {
             | HubMessage::RunWithdrawn { .. }
             | HubMessage::StartPlacedSession(_)
             | HubMessage::StartPersonalAgent(_)
-            // Bots' prompts to personal agents are taken from P39.8 on (#1226).
-            | HubMessage::AgentPrompt(_)
-            | HubMessage::AgentPromptResult(_)
-            | HubMessage::AgentPost(_)
             | HubMessage::Unknown => {}
             // Children on other machines are taken before.
             HubMessage::SpawnChild(_)
@@ -1097,7 +1098,11 @@ impl Link {
             // So are sessions on other machines.
             | HubMessage::HubSessions(_)
             | HubMessage::SessionMessage(_)
-            | HubMessage::SessionMessageResult(_) => {}
+            | HubMessage::SessionMessageResult(_)
+            // And bots' prompts to personal agents.
+            | HubMessage::AgentPrompt(_)
+            | HubMessage::AgentPromptResult(_)
+            | HubMessage::AgentPost(_) => {}
         }
         Ok(())
     }
