@@ -979,6 +979,7 @@ impl SessionManager {
                     images,
                     files,
                     queued: None,
+                    prompt_id: None,
                 },
             ),
             CommandBody::GetAttachment {

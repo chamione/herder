@@ -28,7 +28,10 @@
 //! person writes to it directly. Each note is an agent message from that session, delivered
 //! to the agent's machine as a `session_message` from another machine is, keyed by the
 //! session and the event's seq, so a batch sent again delivers nothing twice. The runs of
-//! scheduled jobs its person created report to it the same way when they end.
+//! scheduled jobs its person created report to it the same way when they end. The hub keeps
+//! each note in its database until the agent's machine says it took it: a note raised while
+//! the machine is away, or while the agent is being placed again, goes to the agent once its
+//! machine is back or it runs on another one.
 //!
 //! # Chats
 //!
@@ -36,16 +39,17 @@
 //! ([`PersonalAgents::prompt`]): the bot's host sends it for the person, and the hub forwards it
 //! to the agent's machine, which sends it to the agent as a prompt from the person. The hub
 //! refuses it itself, with why, while hub work is off, while the agent waits for a machine, or
-//! while its machine is away. The hub then follows the agent's journal as it replicates: the
-//! turn a forwarded prompt starts (found by its text, as the person wrote nothing else the same
-//! meanwhile) answers in its thread, and a turn a note starts says what the agent tells its
+//! while its machine is away. The hub forwards each prompt under a prompt id of its own, which
+//! the agent's machine queues it under and its `user_message` item carries. The hub then
+//! follows the agent's journal as it replicates: the turn a forwarded prompt starts, found by
+//! that id, answers in its thread, and a turn a note starts says what the agent tells its
 //! person on its own, in the thread the work was started from: the thread whose prompt was
 //! running when the agent put the work's session in its ledger or spawned it as a helper; else
 //! the thread its person wrote in last. A note the agent answers with only [`QUIET`] posts
-//! nothing. All of this is kept in the hub's memory: after a restart, work posts to the thread
-//! its person writes in next.
+//! nothing. The hub keeps each work's thread and each person's last thread in its database, so
+//! they hold across its restarts; prompts not answered yet are kept in its memory only.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -53,7 +57,8 @@ use herder_protocol::{
     AgentMessage, AgentPost, AgentPrompt, AgentPromptOutcome, AgentPromptResult, EventBody, HostId,
     HubMessage, ItemBody, JournalRecord, LedgerEntry, LedgerSession, LedgerStatus, PermissionMode,
     PersonId, PersonalAgentStart, PersonalFact, PlacedSessionOutcome, PlacedSessionResult,
-    PlacementId, Route, RunState, Schedule, ScheduleRun, SessionId, SessionMessage, SessionStatus,
+    PlacementId, PromptId, Route, RunState, Schedule, ScheduleRun, SessionId, SessionMessage,
+    SessionMessageOutcome, SessionMessageRefusal, SessionMessageResult, SessionStatus,
     SessionSummary, ThreadLink, UserId,
 };
 use tokio::sync::{Notify, mpsc};
@@ -62,6 +67,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use super::schedules::{OFF, OFFER_TIMEOUT, Schedules, Work};
+use super::store::agent_chats::AgentNote;
 use super::{HubStore, blocking};
 use crate::auth::Auth;
 
@@ -111,8 +117,11 @@ struct State {
     agents: HashMap<PersonId, Agent>,
     /// What the hub follows of each session it sends notes about.
     turns: HashMap<SessionId, Turn>,
-    /// The id of the last note.
+    /// The id of the last note sent.
     last_note: u64,
+    /// Notes sent to an agent's machine and not answered yet, by the hub's id: kept in the
+    /// database until it took them.
+    notes: HashMap<u64, SentNote>,
     /// What the hub follows of the agents' chats.
     chats: Chats,
     /// Prompts from chats forwarded to an agent's machine and not answered yet, by the hub's
@@ -120,6 +129,13 @@ struct State {
     forwarded: HashMap<u64, Forwarded>,
     /// The hub's id of the last prompt forwarded.
     last_prompt: u64,
+}
+
+/// A note sent to an agent's machine.
+struct SentNote {
+    host: HostId,
+    person: PersonId,
+    message_id: String,
 }
 
 /// A chat's thread, and the machine whose bot holds it.
@@ -143,9 +159,9 @@ struct Chats {
 /// What the hub follows of an agent's conversation, for its chats.
 #[derive(Default)]
 struct Chat {
-    /// Prompts forwarded from chats that have not started a turn yet, oldest first, with their
-    /// threads.
-    sent: VecDeque<(String, Thread)>,
+    /// Prompts forwarded from chats that have not started a turn yet, with their threads, by
+    /// the prompt id their `user_message` item will carry.
+    sent: HashMap<String, Thread>,
     /// What started the current turn.
     source: Source,
     /// The current turn's latest message.
@@ -171,13 +187,12 @@ struct Forwarded {
     /// The bot's machine, and its own id of the prompt.
     from: HostId,
     request_id: u64,
-    /// The agent's session, and the prompt as it waits there to start a turn.
+    /// The agent's session, and the id the prompt waits there under to start a turn.
     session: SessionId,
-    text: String,
+    prompt_id: PromptId,
     sent: Instant,
 }
 
-#[derive(Default)]
 struct Agent {
     /// Where it runs.
     current: Option<LedgerSession>,
@@ -191,6 +206,23 @@ struct Agent {
     passed: HashMap<HostId, Instant>,
     /// Why none runs.
     waiting: Option<String>,
+    /// Whether the notes kept for it are to be sent once it runs on a connected machine: when
+    /// the hub starts, when its machine comes back, and when it starts on another.
+    resend: bool,
+}
+
+impl Default for Agent {
+    fn default() -> Self {
+        Self {
+            current: None,
+            previous: None,
+            gone_since: None,
+            starting: None,
+            passed: HashMap::new(),
+            waiting: None,
+            resend: true,
+        }
+    }
 }
 
 struct Starting {
@@ -252,7 +284,11 @@ impl PersonalAgents {
                 () = shutdown.cancelled() => return,
                 () = self.wake.notified() => {}
                 () = tokio::time::sleep(TICK) => {}
-                Some((job, run)) = runs.recv() => self.run_ended(&job, &run),
+                Some((job, run)) = runs.recv() => {
+                    if let Err(err) = self.run_ended(&job, &run).await {
+                        warn!(schedule_id = %job.schedule_id, "cannot tell a personal agent about a run: {err:#}");
+                    }
+                }
             }
         }
     }
@@ -261,8 +297,26 @@ impl PersonalAgents {
     /// is gone, and give up on starts no host answered.
     async fn turn(&self) -> anyhow::Result<()> {
         if !self.lock().loaded {
-            let found = blocking(&self.store, |store| store.index()).await?;
+            let (found, threads) = blocking(&self.store, |store| {
+                Ok((store.index()?, store.agent_threads()?))
+            })
+            .await?;
             let mut state = self.lock();
+            // What the hub learned since it started is newer than what it kept.
+            for (_, work, host, link) in threads.work {
+                state
+                    .chats
+                    .work
+                    .entry(work)
+                    .or_insert(Thread { host, link });
+            }
+            for (person, host, link) in threads.last {
+                state
+                    .chats
+                    .last_thread
+                    .entry(person)
+                    .or_insert(Thread { host, link });
+            }
             for (host, summary) in found {
                 if let Some(person) = live_agent(&summary) {
                     let agent = state.agents.entry(person).or_default();
@@ -321,24 +375,37 @@ impl PersonalAgents {
                     )
                 });
                 let connected = self.schedules.connected(&current.host_id);
-                let mut state = self.lock();
-                let agent = state.agents.entry(person.clone()).or_default();
-                if archived {
-                    info!(%person, session_id = %current.session_id, "a personal agent was archived; starting another");
-                    agent.current = None;
-                    agent.previous = None;
-                } else if connected {
-                    agent.gone_since = None;
-                    agent.waiting = None;
-                    continue;
-                } else {
-                    let since = *agent.gone_since.get_or_insert(now);
-                    if now.duration_since(since) < grace {
+                // Whether the agent runs on, and is to be sent the notes kept for it.
+                let runs = {
+                    let mut state = self.lock();
+                    let agent = state.agents.entry(person.clone()).or_default();
+                    if archived {
+                        info!(%person, session_id = %current.session_id, "a personal agent was archived; starting another");
+                        agent.current = None;
+                        agent.previous = None;
+                        None
+                    } else if connected {
+                        let back = agent.gone_since.take().is_some();
+                        agent.waiting = None;
+                        Some(std::mem::take(&mut agent.resend) || back)
+                    } else {
+                        let since = *agent.gone_since.get_or_insert(now);
+                        if now.duration_since(since) < grace {
+                            continue;
+                        }
+                        info!(%person, host_id = %current.host_id, "a personal agent's machine is gone; moving the agent");
+                        agent.previous = agent.current.take();
+                        agent.gone_since = None;
+                        None
+                    }
+                };
+                match runs {
+                    Some(true) => {
+                        self.resend(&person, &current).await?;
                         continue;
                     }
-                    info!(%person, host_id = %current.host_id, "a personal agent's machine is gone; moving the agent");
-                    agent.previous = agent.current.take();
-                    agent.gone_since = None;
+                    Some(false) => continue,
+                    None => {}
                 }
             }
             self.place(&person, now).await?;
@@ -417,6 +484,7 @@ impl PersonalAgents {
                 });
                 agent.previous = None;
                 agent.waiting = None;
+                agent.resend = true;
             }
             PlacedSessionOutcome::Refused { message } => {
                 info!(%person, host_id = %host, %message, "a host refused a personal agent");
@@ -494,21 +562,18 @@ impl PersonalAgents {
         let Some(summary) = summary else {
             return Ok(());
         };
-        // Its person's ledger names it, or it is the agent's helper.
-        let mut watching: Vec<(PersonId, LedgerSession, bool)> = watchers
+        // Its person's ledger names it, or it is the agent's helper. An agent that is not
+        // running now gets its notes once it does.
+        let mut watching: Vec<(PersonId, bool)> = watchers
             .into_iter()
-            .filter_map(|person| {
-                let person = PersonId::new(person.as_str());
-                let agent = self.agent_of(&person).0?;
-                Some((person, agent, false))
-            })
+            .map(|person| (PersonId::new(person.as_str()), false))
             .collect();
         if let Some(parent) = &summary.parent
             && let Some((person, agent)) = self.person_of_agent(parent)
-            && !watching.iter().any(|(watcher, ..)| *watcher == person)
+            && !watching.iter().any(|(watcher, _)| *watcher == person)
         {
-            self.started_work(&agent.session_id, session);
-            watching.push((person, agent, true));
+            self.started_work(&person, &agent.session_id, session).await;
+            watching.push((person, true));
         }
         if watching.is_empty() {
             return Ok(());
@@ -532,7 +597,7 @@ impl PersonalAgents {
                 follow(turn, &body);
                 watching
                     .iter()
-                    .map(|(person, _, helper)| {
+                    .map(|(person, helper)| {
                         let wrote = !opening
                             && record
                                 .by
@@ -542,7 +607,7 @@ impl PersonalAgents {
                     })
                     .collect::<Vec<_>>()
             };
-            for ((person, agent, _), text) in watching.iter().zip(text) {
+            for ((person, _), text) in watching.iter().zip(text) {
                 let Some(text) = text else { continue };
                 let hops = self.lock().turns.get(session).map_or(0, |turn| turn.hops);
                 let message = AgentMessage {
@@ -551,23 +616,20 @@ impl PersonalAgents {
                     hop_count: hops + 1,
                     permission_ceiling: PermissionMode::FullAccess,
                 };
-                self.send(person, agent, text, message);
+                self.send(person, AgentNote { text, message }).await?;
             }
         }
         Ok(())
     }
 
     /// Tells the agent of the person who created `job` that `run` ended.
-    fn run_ended(&self, job: &Schedule, run: &ScheduleRun) {
+    async fn run_ended(&self, job: &Schedule, run: &ScheduleRun) -> anyhow::Result<()> {
         let person = PersonId::new(job.created_by.as_str());
-        let Some(agent) = self.agent_of(&person).0 else {
-            return;
-        };
         let state = match run.state {
             RunState::Done => "finished",
             RunState::Failed => "failed",
             RunState::Missed => "was missed",
-            _ => return,
+            _ => return Ok(()),
         };
         let mut text = format!(
             "[herder] A run of the scheduled job \"{}\" ({}) {state}",
@@ -583,25 +645,71 @@ impl PersonalAgents {
             ". Look at its session if the person should hear about it; otherwise note it in \
              the ledger quietly.",
         );
+        // A run without a session is from the agent itself, as the note needs a sender.
+        let Some(sender) = run
+            .session_id
+            .clone()
+            .or_else(|| self.agent_of(&person).0.map(|agent| agent.session_id))
+        else {
+            return Ok(());
+        };
         let message = AgentMessage {
-            sender_session_id: run
-                .session_id
-                .clone()
-                .unwrap_or_else(|| agent.session_id.clone()),
+            sender_session_id: sender,
             message_id: format!("herder-run:{}", run.run_id),
             hop_count: 1,
             permission_ceiling: PermissionMode::FullAccess,
         };
-        self.send(&person, &agent, text, message);
+        self.send(&person, AgentNote { text, message }).await
     }
 
-    /// Sends `text` to `person`'s agent at `agent`, as `message`; nothing when its machine is
-    /// not connected, which hears of the work's state when it next looks.
-    fn send(&self, person: &PersonId, agent: &LedgerSession, text: String, message: AgentMessage) {
+    /// Keeps `note` for `person`'s agent and sends it there when its machine is connected;
+    /// otherwise it goes once the agent runs on a connected machine.
+    async fn send(&self, person: &PersonId, note: AgentNote) -> anyhow::Result<()> {
+        let (owner, kept) = (person.clone(), note.clone());
+        blocking(&self.store, move |store| {
+            store.put_agent_note(&owner, &kept)
+        })
+        .await?;
+        match self.agent_of(person).0 {
+            Some(agent) if self.schedules.connected(&agent.host_id) => {
+                self.deliver(person, &agent, note);
+            }
+            _ => info!(%person, "a personal agent is away; a note waits for it"),
+        }
+        Ok(())
+    }
+
+    /// Sends every note kept for `person`'s agent to it at `agent`.
+    async fn resend(&self, person: &PersonId, agent: &LedgerSession) -> anyhow::Result<()> {
+        let owner = person.clone();
+        let notes = blocking(&self.store, move |store| store.agent_notes(&owner)).await?;
+        // Those sent before and not answered are sent again; the agent's machine takes each
+        // message id once.
+        self.lock().notes.retain(|_, sent| sent.person != *person);
+        if !notes.is_empty() {
+            info!(%person, notes = notes.len(), "sending a personal agent the notes kept for it");
+        }
+        for note in notes {
+            self.deliver(person, agent, note);
+        }
+        Ok(())
+    }
+
+    /// Sends `note` to `person`'s agent at `agent`, and follows it until its machine answers.
+    fn deliver(&self, person: &PersonId, agent: &LedgerSession, note: AgentNote) {
         let request_id = {
             let mut state = self.lock();
             state.last_note = state.last_note.max(FIRST_NOTE) + 1;
-            state.last_note
+            let request_id = state.last_note;
+            state.notes.insert(
+                request_id,
+                SentNote {
+                    host: agent.host_id.clone(),
+                    person: person.clone(),
+                    message_id: note.message.message_id.clone(),
+                },
+            );
+            request_id
         };
         let sent = self.schedules.send_to(
             &agent.host_id,
@@ -609,13 +717,53 @@ impl PersonalAgents {
                 request_id,
                 person: person.clone(),
                 session_id: agent.session_id.clone(),
-                text,
-                message,
+                text: note.text,
+                message: note.message,
             }),
         );
         if !sent {
-            info!(%person, host_id = %agent.host_id, "a personal agent's machine is away; a note was dropped");
+            // Kept: it goes when the machine is back or the agent moves.
+            self.lock().notes.remove(&request_id);
         }
+    }
+
+    /// Takes `host`'s answer to a note; false when `result` is not about one. A note taken,
+    /// or one its machine never will take, is no longer kept; any other waits for the next
+    /// time the notes are sent.
+    pub(crate) fn note_result(&self, host: &HostId, result: &SessionMessageResult) -> bool {
+        let sent = {
+            let mut state = self.lock();
+            let ours = state
+                .notes
+                .get(&result.request_id)
+                .is_some_and(|sent| sent.host == *host);
+            if !ours {
+                return false;
+            }
+            state.notes.remove(&result.request_id)
+        };
+        let Some(sent) = sent else { return true };
+        let done = match &result.outcome {
+            SessionMessageOutcome::Delivered { .. } => true,
+            SessionMessageOutcome::Refused { reason, message } => {
+                info!(person = %sent.person, %message, "an agent's machine did not take a note");
+                *reason == SessionMessageRefusal::NotAllowed
+            }
+        };
+        if done {
+            let store = Arc::clone(&self.store);
+            tokio::spawn(async move {
+                let (person, message_id) = (sent.person, sent.message_id);
+                if let Err(err) = blocking(&store, move |store| {
+                    store.delete_agent_note(&person, &message_id)
+                })
+                .await
+                {
+                    warn!("cannot forget a note an agent took: {err:#}");
+                }
+            });
+        }
+        true
     }
 }
 
@@ -668,6 +816,7 @@ impl PersonalAgents {
             host: host.clone(),
             link: prompt.thread.clone(),
         };
+        let prompt_id = PromptId::new(ulid::Ulid::generate().to_string());
         let id = {
             let mut state = self.lock();
             state
@@ -682,7 +831,7 @@ impl PersonalAgents {
                     from: host.clone(),
                     request_id,
                     session: agent.session_id.clone(),
-                    text: prompt.text.clone(),
+                    prompt_id: prompt_id.clone(),
                     sent: Instant::now(),
                 },
             );
@@ -691,12 +840,13 @@ impl PersonalAgents {
                 .agents
                 .entry(agent.session_id.clone())
                 .or_default();
-            chat.sent.push_back((prompt.text.clone(), thread));
+            chat.sent.insert(prompt_id.as_str().to_owned(), thread);
             id
         };
         let forwarded = AgentPrompt {
             request_id: id,
             session_id: Some(agent.session_id.clone()),
+            prompt_id: Some(prompt_id),
             ..prompt
         };
         if self
@@ -737,41 +887,61 @@ impl PersonalAgents {
     fn unsent(&self, id: u64) -> Option<Forwarded> {
         let mut state = self.lock();
         let forwarded = state.forwarded.remove(&id)?;
-        if let Some(chat) = state.chats.agents.get_mut(&forwarded.session)
-            && let Some(at) = chat
-                .sent
-                .iter()
-                .position(|(text, thread)| *text == forwarded.text && thread.host == forwarded.from)
-        {
-            chat.sent.remove(at);
+        if let Some(chat) = state.chats.agents.get_mut(&forwarded.session) {
+            chat.sent.remove(forwarded.prompt_id.as_str());
         }
         Some(forwarded)
     }
 
     /// Notes that `person`'s agent put `session` in its ledger: work started from the thread
     /// whose prompt runs now, unless it was started from one before.
-    pub(crate) fn ledger_put(&self, person: &PersonId, session: &SessionId) {
+    pub(crate) async fn ledger_put(&self, person: &PersonId, session: &SessionId) {
         if let Some(agent) = self.agent_of(person).0 {
-            self.started_work(&agent.session_id, session);
+            self.started_work(person, &agent.session_id, session).await;
         }
     }
 
-    /// Notes that the agent `agent` started `work` now: from the thread whose prompt runs, if
-    /// one does and the work has no thread yet.
-    fn started_work(&self, agent: &SessionId, work: &SessionId) {
-        self.lock().chats.started_work(agent, work);
+    /// Notes that `person`'s agent `agent` started `work` now: from the thread whose prompt
+    /// runs, if one does and the work has no thread yet. Kept in the database too.
+    async fn started_work(&self, person: &PersonId, agent: &SessionId, work: &SessionId) {
+        let Some(thread) = self.lock().chats.started_work(agent, work) else {
+            return;
+        };
+        let (person, work) = (person.clone(), work.clone());
+        let kept = blocking(&self.store, move |store| {
+            store.put_work_thread(&person, &work, &thread.host, &thread.link)
+        })
+        .await;
+        if let Err(err) = kept {
+            warn!("cannot keep the thread work was started from: {err:#}");
+        }
     }
 
     /// Follows `events` of `person`'s agent `session`, and posts what its turns end with to
     /// the chats they concern.
     fn agent_said(&self, person: &PersonId, session: &SessionId, events: &[JournalRecord]) {
-        let posts: Vec<_> = {
+        let (posts, last): (Vec<_>, _) = {
             let mut state = self.lock();
-            events
+            let before = state.chats.last_thread.get(person).cloned();
+            let posts = events
                 .iter()
                 .filter_map(|record| state.chats.follow(person, session, record.body.decode()))
-                .collect()
+                .collect();
+            let last = state.chats.last_thread.get(person).cloned();
+            (posts, last.filter(|last| before.as_ref() != Some(last)))
         };
+        if let Some(thread) = last {
+            let (store, person) = (Arc::clone(&self.store), person.clone());
+            tokio::spawn(async move {
+                let kept = blocking(&store, move |store| {
+                    store.set_last_thread(&person, &thread.host, &thread.link)
+                })
+                .await;
+                if let Err(err) = kept {
+                    warn!("cannot keep the thread a person wrote in last: {err:#}");
+                }
+            });
+        }
         for (thread, text, reply) in posts {
             let post = AgentPost {
                 person: person.clone(),
@@ -791,18 +961,20 @@ impl PersonalAgents {
 
 impl Chats {
     /// Notes that the agent `agent` started `work` now: from the thread whose prompt runs, if
-    /// one does and the work has no thread yet.
-    fn started_work(&mut self, agent: &SessionId, work: &SessionId) {
+    /// one does and the work has no thread yet. The thread it notes, if any.
+    fn started_work(&mut self, agent: &SessionId, work: &SessionId) -> Option<Thread> {
         if self.work.contains_key(work) {
-            return;
+            return None;
         }
-        if let Some(Chat {
+        let Some(Chat {
             source: Source::Thread(thread),
             ..
         }) = self.agents.get(agent)
-        {
-            self.work.insert(work.clone(), thread.clone());
-        }
+        else {
+            return None;
+        };
+        self.work.insert(work.clone(), thread.clone());
+        Some(thread.clone())
     }
 
     /// Follows `body`, of `person`'s agent `session`: what it posts in a chat, if anything,
@@ -816,17 +988,12 @@ impl Chats {
         let chat = self.agents.entry(session.clone()).or_default();
         match body {
             EventBody::ItemAdded { item } if item.parent_call_id.is_none() => match item.body {
-                ItemBody::UserMessage { text, .. } => {
+                ItemBody::UserMessage { .. } => {
                     chat.message = None;
                     chat.source = match item.agent_message {
                         Some(message) => Source::Note(message.sender_session_id),
-                        None => match chat
-                            .sent
-                            .iter()
-                            .position(|(sent, _)| *sent == text)
-                            .and_then(|at| chat.sent.remove(at))
-                        {
-                            Some((_, thread)) => {
+                        None => match chat.sent.remove(item.id.as_str()) {
+                            Some(thread) => {
                                 self.last_thread.insert(person.clone(), thread.clone());
                                 Source::Thread(thread)
                             }
@@ -1254,22 +1421,24 @@ mod tests {
         }
     }
 
-    fn item(body: ItemBody, agent_message: Option<AgentMessage>) -> EventBody {
+    fn item(id: &str, body: ItemBody, agent_message: Option<AgentMessage>) -> EventBody {
         EventBody::ItemAdded {
             item: herder_protocol::Item {
                 agent_message,
                 follow_up: None,
                 parent_call_id: None,
-                id: herder_protocol::ItemId::new("i"),
+                id: herder_protocol::ItemId::new(id),
                 turn_id: herder_protocol::TurnId::new("t"),
                 body,
             },
         }
     }
 
-    fn prompt(text: &str) -> EventBody {
+    /// A prompt queued as `id`, saying `text`.
+    fn prompt(id: &str, text: &str) -> EventBody {
         let text = text.into();
         item(
+            id,
             ItemBody::UserMessage {
                 text,
                 attachments: Vec::new(),
@@ -1289,11 +1458,11 @@ mod tests {
             text: "[herder] a note".into(),
             attachments: Vec::new(),
         };
-        item(body, Some(message))
+        item("n", body, Some(message))
     }
 
     fn says(text: &str) -> EventBody {
-        item(ItemBody::AssistantMessage { text: text.into() }, None)
+        item("a", ItemBody::AssistantMessage { text: text.into() }, None)
     }
 
     fn done() -> EventBody {
@@ -1309,33 +1478,33 @@ mod tests {
         let mut chats = Chats::default();
         let follow = |chats: &mut Chats, body| chats.follow(&alice, &agent, body);
         let entry = chats.agents.entry(agent.clone()).or_default();
-        entry
-            .sent
-            .push_back(("Fix the padding".into(), thread("t1")));
-        entry
-            .sent
-            .push_back(("And the colours".into(), thread("t2")));
+        entry.sent.insert("p1".into(), thread("t1"));
+        entry.sent.insert("p2".into(), thread("t2"));
 
-        // The person writes in the app meanwhile: nothing goes to a chat.
-        assert_eq!(follow(&mut chats, prompt("Hi")), None);
+        // The person writes the same text in the app meanwhile: its turn is not the chat's,
+        // so nothing goes to a chat.
+        assert_eq!(follow(&mut chats, prompt("app", "Fix the padding")), None);
         assert_eq!(follow(&mut chats, says("Hello")), None);
         assert_eq!(follow(&mut chats, done()), None);
 
         // The first prompt from a chat starts a turn, which starts work, and answers there.
-        assert_eq!(follow(&mut chats, prompt("Fix the padding")), None);
-        chats.started_work(&agent, &SessionId::new("padding"));
+        assert_eq!(follow(&mut chats, prompt("p1", "Fix the padding")), None);
+        assert_eq!(
+            chats.started_work(&agent, &SessionId::new("padding")),
+            Some(thread("t1"))
+        );
         assert_eq!(follow(&mut chats, says("On it.")), None);
         assert_eq!(
             follow(&mut chats, done()),
             Some((thread("t1"), "On it.".into(), true))
         );
         // The second; work it starts later is not counted as its.
-        follow(&mut chats, prompt("And the colours"));
+        follow(&mut chats, prompt("p2", "And the colours"));
         assert_eq!(
             follow(&mut chats, done()),
             Some((thread("t2"), "Done.".into(), true))
         );
-        chats.started_work(&agent, &SessionId::new("later"));
+        assert_eq!(chats.started_work(&agent, &SessionId::new("later")), None);
         assert!(!chats.work.contains_key(&SessionId::new("later")));
 
         // A note about the padding work answers in its thread, one about other work in the
