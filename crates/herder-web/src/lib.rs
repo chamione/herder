@@ -3,16 +3,27 @@
 //! keys in IndexedDB and reaches machines at their `wss://` addresses, or through their hub.
 //!
 //! [`start`] mounts the app on the page `trunk` builds from `index.html`. The UI exists only
-//! on wasm32; natively the crate is what a person pastes ([`paste`]) and the fleet's rows
-//! ([`fleet`]), which unit tests cover.
+//! on wasm32; natively the crate is what a person pastes ([`paste`]), the fleet's rows and the
+//! Board ([`fleet`]), a session's transcript as folded from its events ([`session`]) and the
+//! agent's Markdown ([`markdown`]), which unit tests cover.
 
 pub mod fleet;
+pub mod markdown;
 pub mod paste;
+pub mod session;
 
 #[cfg(target_arch = "wasm32")]
 mod app;
 #[cfg(target_arch = "wasm32")]
+mod board;
+#[cfg(target_arch = "wasm32")]
+mod composer;
+#[cfg(target_arch = "wasm32")]
+mod new_session;
+#[cfg(target_arch = "wasm32")]
 mod passkey;
+#[cfg(target_arch = "wasm32")]
+mod session_view;
 #[cfg(target_arch = "wasm32")]
 mod shell;
 #[cfg(target_arch = "wasm32")]

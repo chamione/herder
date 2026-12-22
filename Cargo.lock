@@ -3080,6 +3080,7 @@ dependencies = [
  "herder-protocol",
  "js-sys",
  "leptos",
+ "pulldown-cmark",
  "ring",
  "serde",
  "serde_json",
