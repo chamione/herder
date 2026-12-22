@@ -22,9 +22,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # Every screen of the apps is on Linux too, or names the todo that brings it there
+      # Every screen of the apps is on Linux and the web too, or names the todo that brings it there
       # (AGENTS.md, "Apps").
       - run: python3 scripts/screens.py
+      - run: python3 scripts/screens.py --self-test
       # Screens take colours only from the design tokens, so a theme can restyle them all
       # (apple/HerderKit/DESIGN.md, "Colour roles"); the baseline only goes down.
       - run: python3 scripts/colours.py --self-test

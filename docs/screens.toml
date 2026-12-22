@@ -1,20 +1,28 @@
 # Every screen, page, sheet and card of the apps, and where each one lives on the Mac and iPhone
-# (`apple/HerderKit`) and in the Linux app (`linux/`). AGENTS.md ("Apps") says why: a change
-# to a screen covers both, or says here which todo brings Linux level.
+# (`apple/HerderKit`), in the Linux app (`linux/`) and in the web app (`crates/herder-web`).
+# AGENTS.md ("Apps") says why: a change to a screen covers all three, or says here which todo
+# brings Linux or the web app level.
 #
 # Each entry:
-#   id     the tag both apps carry: a `// screen: <id>` comment right above the Swift view type
-#          and above the Linux item that builds it (its doc comment and attributes may sit
-#          between).
+#   id     the tag the apps carry: a `// screen: <id>` comment right above the Swift view type,
+#          and above the Linux and web items that build it (their doc comments and attributes
+#          may sit between).
 #   name   what people call it.
 #   apple  the Swift view type that carries the tag.
 #   linux  one of
 #            "linux/src/<file>.rs:<item>"  the fn, struct or impl that carries the tag;
 #            { todo = "P<n>.<m>" }        not level yet: the Basecamp todo that makes it so;
 #            { na = "<why>" }             Apple-only for a reason that holds on Linux too.
+#   web    one of
+#            "crates/herder-web/src/<file>.rs:<item>"  the fn, struct or impl that carries the tag;
+#            { todo = "P40.<n>" }                     not level yet: the GitHub issue under
+#                                                     P40 (#1296) that makes it so;
+#            { na = "<why>" }                         device-only for a reason that holds in a
+#                                                     browser, with its browser stand-in if any.
 #
 # `scripts/screens.py` checks this file against the tags (the `ci` workflow runs it);
-# `scripts/screens.py --todos` also asks Basecamp whether a todo here is already done.
+# `scripts/screens.py --todos` also asks Basecamp, and GitHub for P40, whether a todo here is
+# already done.
 
 # The window and its lists
 
@@ -23,90 +31,105 @@ id = "shell"
 name = "Window: sidebar, list and session side by side"
 apple = "DesktopShell"
 linux = "linux/src/window.rs:MainWindow"
+web = { todo = "P40.3" }
 
 [[screen]]
 id = "phone-tabs"
 name = "iPhone tabs"
 apple = "FleetView"
 linux = { na = "the iPhone's tab bar; a narrow Linux window folds its panes as the Mac's does (shell)" }
+web = { na = "the iPhone's tab bar; a narrow browser window folds its panes as the Mac's does (shell)" }
 
 [[screen]]
 id = "sidebar"
 name = "Sidebar"
 apple = "Sidebar"
 linux = "linux/src/window.rs:show_sidebar"
+web = { todo = "P40.3" }
 
 [[screen]]
 id = "board"
 name = "Board"
 apple = "BoardView"
 linux = "linux/src/window.rs:show_lists"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "project-sessions"
 name = "A project's tasks, and Chats"
 apple = "ProjectSessions"
 linux = "linux/src/window.rs:show_lists"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "task-row"
 name = "Task row"
 apple = "TaskListRow"
 linux = "linux/src/window.rs:task_row"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "personal-agent-row"
 name = "The personal agent's row, pinned at the top of the Board and the chats"
 apple = "PersonalAgentRow"
 linux = "linux/src/personal_agent.rs:row"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "request-card"
 name = "Approval and question card"
 apple = "RequestCard"
 linux = "linux/src/window.rs:request_card"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "board-sort"
 name = "Sort menu"
 apple = "BoardSortMenu"
 linux = "linux/src/window.rs:show_sort"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "stalled-work"
 name = "Stalled work line"
 apple = "StalledWork"
 linux = "linux/src/window.rs:show_stalled_work"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "acts-for"
 name = "Acts-for banner"
 apple = "ActsForBanner"
 linux = "linux/src/session_view.rs:redraw_acts_for"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "demo-banner"
 name = "Demo banner"
 apple = "DemoBanner"
 linux = "linux/src/window.rs:set_demo"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "splash"
 name = "Launch splash"
 apple = "Splash"
 linux = "linux/src/splash.rs:Splash"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "welcome"
 name = "Welcome and sign-in"
 apple = "WelcomeView"
 linux = "linux/src/window.rs:welcome_page"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "pair-scanner"
 name = "QR scanner"
 apple = "PairScanner"
 linux = { na = "scans a code with the iPhone's camera; Linux signs in from the link the code holds (join-fleet)" }
+web = { na = "scans a code with the iPhone's camera; a browser signs in from the link the code holds, pasted (join-fleet)" }
 
 # Starting a session
 
@@ -115,24 +138,28 @@ id = "new-session"
 name = "New session"
 apple = "ProjectPicker"
 linux = "linux/src/new_session.rs:dialog"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "draft-session"
 name = "A new session's empty chat, and its wait for the best machine"
 apple = "DraftSessionView"
 linux = "linux/src/draft.rs:DraftPage"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "folder-browser"
 name = "Folder browser"
 apple = "FolderBrowser"
 linux = "linux/src/folders.rs:FolderBrowser"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "skill-picker"
 name = "Skill mentions in the prompt"
 apple = "SkillPicker"
 linux = "linux/src/skill_picker.rs:SkillPicker"
+web = { todo = "P40.5" }
 
 # A session
 
@@ -141,6 +168,7 @@ id = "session"
 name = "Session view"
 apple = "SessionView"
 linux = "linux/src/session_view.rs:SessionView"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "composer"
@@ -149,114 +177,133 @@ id = "composer"
 name = "Composer"
 apple = "ComposerBox"
 linux = "linux/src/session_view.rs:Composer"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "model-picker"
 name = "Account, model and permission pickers"
 apple = "ModelPicker"
 linux = "linux/src/session_view.rs:fill_pickers"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "dictation"
 name = "Dictation"
 apple = "DictationButton"
 linux = { na = "Multilingual dictation uses WhisperKit and Core ML on Apple. GTK has no built-in microphone or local transcription engine." }
+web = { na = "dictation transcribes on the device with WhisperKit and Core ML; a browser has no local transcription engine, and its speech API sends the audio to a vendor. The OS keyboard's own dictation still types into the composer." }
 
 [[screen]]
 id = "message-images"
 name = "A message's images, and the image viewer"
 apple = "MessageImages"
 linux = "linux/src/images.rs:Gallery"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "pull-requests"
 name = "Pull requests"
 apple = "PRList"
 linux = "linux/src/prs.rs:row"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "queue-tray"
 name = "Queued messages"
 apple = "QueueTray"
 linux = "linux/src/queue.rs:QueueTray"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "checkpoints"
 name = "Checkpoint rail"
 apple = "CheckpointRail"
 linux = "linux/src/checkpoints.rs:CheckpointRail"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "find"
 name = "Find in the transcript"
 apple = "FindBar"
 linux = "linux/src/find.rs:FindBar"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "inspector"
 name = "Session inspector"
 apple = "SessionInspector"
 linux = "linux/src/inspector.rs:Inspector"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "children-card"
 name = "Child sessions card"
 apple = "ChildrenCard"
 linux = "linux/src/children.rs:card"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "helper-card"
 name = "A personal agent's helper card: Open, or Promote to a session of its own"
 apple = "HelperCard"
 linux = "linux/src/personal_agent.rs:helper_card"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "agents-reported"
 name = "Agents reported line"
 apple = "AgentsReported"
 linux = "linux/src/children.rs:reported"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "agent-reports"
 name = "Inspector's agents and their reports"
 apple = "AgentReports"
 linux = "linux/src/children.rs:agents"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "failure-card"
 name = "Failure card"
 apple = "FailureCardView"
 linux = "linux/src/failures.rs:card"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "artifacts"
 name = "Artifact viewer"
 apple = "ArtifactViewer"
 linux = "linux/src/artifacts.rs:Viewer"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "native-agent"
 name = "Sub-agent page"
 apple = "NativeAgentPage"
 linux = "linux/src/agents.rs:AgentPage"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "terminal"
 name = "Terminal"
 apple = "TerminalPane"
 linux = { todo = "P26.44" }
+web = { todo = "P40.6" }
 
 [[screen]]
 id = "secret-request"
 name = "Secret request card"
 apple = "SecretRequestAsk"
 linux = "linux/src/secrets.rs:request_card"
+web = { todo = "P40.5" }
 
 [[screen]]
 id = "secret-store"
 name = "Store-secret card"
 apple = "SecretStoreAsk"
 linux = "linux/src/secrets.rs:store_ask"
+web = { todo = "P40.5" }
 
 # Hub and machines
 
@@ -265,6 +312,7 @@ id = "hub"
 name = "Hub"
 apple = "HubView"
 linux = "linux/src/hub.rs:HubPage"
+web = { todo = "P40.7" }
 
 # Its "machines aren't on your hub" card (Link) is Mac and iPhone only: Linking trusts your
 # devices on each machine with your passkey, which the Linux app cannot sign with.
@@ -273,168 +321,196 @@ id = "needs-you"
 name = "Hub: what needs you"
 apple = "NeedsYouSection"
 linux = "linux/src/needs_you.rs:section"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "updates"
 name = "Hub: updates"
 apple = "UpdatesSection"
 linux = "linux/src/needs_you.rs:updates"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "devices"
 name = "Hub: your devices"
 apple = "DevicesSection"
 linux = "linux/src/needs_you.rs:devices"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "hub-page"
 name = "A hub's page: overview, secrets, logins, usage"
 apple = "HubPage"
 linux = "linux/src/hub_page.rs:HubPage"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "personal-agent-settings"
 name = "A hub's Personal agent: your agent's name, and for owners the default name and agent prompt"
 apple = "PersonalAgentSection"
 linux = "linux/src/personal_agent.rs:Settings"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "hub-secrets"
 name = "A hub's Secrets tab, its New set and secret sheets"
 apple = "HubSecretsTab"
 linux = { todo = "P26.46" }
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "jobs"
 name = "A hub's Scheduled jobs, from Integrations: its jobs with each one's schedule, next run and last outcome, its machines, and Turn off"
 apple = "JobsPage"
 linux = "linux/src/jobs.rs:JobsPage"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "scheduled-jobs-setup"
 name = "Scheduled jobs while off: the hub's owners' machines to tick, and Turn on"
 apple = "ScheduledJobsSetup"
 linux = "linux/src/jobs.rs:setup"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "jobs-machines"
 name = "Scheduled jobs' machines: each with its checkbox, whether it runs the hub's jobs"
 apple = "JobsMachinesSection"
 linux = "linux/src/jobs.rs:machines"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "scheduled-jobs-hubs"
 name = "Scheduled jobs' hubs, from Integrations with several: how it stands on each"
 apple = "ScheduledJobsHubsPage"
 linux = "linux/src/integrations.rs:open_scheduled_jobs"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "job-page"
 name = "A job's page: Run now, Pause, Edit, Delete, its runs and its schedule"
 apple = "JobPage"
 linux = "linux/src/jobs.rs:JobPage"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "job-editor"
 name = "New job and Edit job"
 apple = "JobSheet"
 linux = "linux/src/jobs.rs:editor"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "machine-hub-work"
 name = "A machine page's Hub work: the highest permission for hub work"
 apple = "HubWorkSection"
 linux = "linux/src/machine_page.rs:hub_work"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "machines-unsigned"
 name = "Hub: a machine of yours this device is not signed in to, with Sign in"
 apple = "UnsignedLine"
 linux = "linux/src/hub.rs:unsigned_row"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "machine-page"
 name = "Machine page"
 apple = "MachinePage"
 linux = "linux/src/machines.rs:card"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "connection-card"
 name = "Connection card"
 apple = "ConnectionCard"
 linux = "linux/src/machine_page.rs:card"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "link-quality"
 name = "Round trips"
 apple = "LinkQualityView"
 linux = "linux/src/machine_page.rs:link_quality"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "machine-secrets"
 name = "Machine page: Secrets"
 apple = "SecretsSection"
 linux = "linux/src/machine_page.rs:secrets"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "mcp-servers"
 name = "MCP servers and their sheets"
 apple = "McpServersSection"
 linux = "linux/src/mcp.rs:section"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "backup"
 name = "Machine page: Backup"
 apple = "BackupSection"
 linux = "linux/src/machine_page.rs:backup"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "turn-limit"
 name = "Machine page: Turns at once"
 apple = "TurnLimitRow"
 linux = "linux/src/machine_page.rs:capacity"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "public-addresses"
 name = "Machine page: Public addresses"
 apple = "PublicAddressesSection"
 linux = "linux/src/machine_page.rs:public"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "herder-update"
 name = "herder versions and Update"
 apple = "HerderVersionsSection"
 linux = "linux/src/machine_page.rs:update_button"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "remote-access"
 name = "Remote access"
 apple = "RemoteAccessPage"
 linux = "linux/src/remote_page.rs:RemotePage"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "remote-access-setup"
 name = "Remote access: the router's VPN, or herder's VPN, from Needs you"
 apple = "RemoteAccessSetupSheet"
 linux = "linux/src/remote_page.rs:setup"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "address-headers"
 name = "Tunnel address headers"
 apple = "AddressHeadersSheet"
 linux = "linux/src/remote_page.rs:address_headers"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "add-machine"
 name = "Add machine"
 apple = "AddMachineSheet"
 linux = "linux/src/machines.rs:add_machine"
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "join-fleet"
 name = "Sign in to a fleet link"
 apple = "JoinFleetSheet"
 linux = "linux/src/machines.rs:add_machine"
+web = { todo = "P40.7" }
 
 # Providers
 
@@ -443,36 +519,42 @@ id = "providers"
 name = "Providers"
 apple = "ProvidersView"
 linux = { todo = "P26.49" }
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "account-page"
 name = "Account page"
 apple = "AccountPage"
 linux = { todo = "P26.49" }
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "add-account"
 name = "Add account"
 apple = "AddAccountSheet"
 linux = { todo = "P26.49" }
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "provider-setup"
 name = "Set up missing logins"
 apple = "SetUpSheet"
 linux = { todo = "P26.49" }
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "hub-logins"
 name = "A hub's provider logins"
 apple = "ProviderLoginsSection"
 linux = { todo = "P26.49" }
+web = { todo = "P40.7" }
 
 [[screen]]
 id = "add-provider-login"
 name = "Add a hub login"
 apple = "AddProviderLoginSheet"
 linux = { todo = "P26.49" }
+web = { todo = "P40.7" }
 
 # People, devices and passkeys
 
@@ -481,102 +563,119 @@ id = "people"
 name = "People"
 apple = "PeopleView"
 linux = { todo = "P26.50" }
+web = { todo = "P40.8" }
 
 [[screen]]
 id = "person"
 name = "A person's sheet"
 apple = "PersonSheet"
 linux = { todo = "P26.50" }
+web = { todo = "P40.8" }
 
 [[screen]]
 id = "people-page"
 name = "A machine's people"
 apple = "PeoplePage"
 linux = { todo = "P26.50" }
+web = { todo = "P40.8" }
 
 [[screen]]
 id = "invite"
 name = "Invite"
 apple = "InviteSheet"
 linux = { todo = "P26.50" }
+web = { todo = "P40.8" }
 
 [[screen]]
 id = "join-invite"
 name = "Accept an invite"
 apple = "JoinInviteSheet"
 linux = { todo = "P26.50" }
+web = { todo = "P40.8" }
 
 [[screen]]
 id = "you"
 name = "You"
 apple = "YouPage"
 linux = { todo = "P26.51" }
+web = { todo = "P40.8" }
 
 [[screen]]
 id = "passkey"
 name = "A passkey's sheet"
 apple = "PasskeySheet"
 linux = { todo = "P26.51" }
+web = { todo = "P40.8" }
 
 [[screen]]
 id = "add-passkey"
 name = "Add a passkey"
 apple = "AddPasskeySheet"
 linux = { todo = "P26.51" }
+web = { todo = "P40.8" }
 
 [[screen]]
 id = "recovery"
 name = "Recovery"
 apple = "RecoveryPage"
 linux = { todo = "P26.51" }
+web = { todo = "P40.8" }
 
 [[screen]]
 id = "add-device"
 name = "Add › A device of yours (waiting for your new device)"
 apple = "AddDeviceSheet"
 linux = "linux/src/add_device.rs:add_device"
+web = { todo = "P40.8" }
 
 [[screen]]
 id = "nearby-request"
 name = "A new device nearby asks to sign in as you (on Add › A device of yours)"
 apple = "NearbyRequestCard"
 linux = { na = "Apple's Multipeer Connectivity carries it; Linux keeps the QR link, as Bluetooth is not worth its attack surface there" }
+web = { na = "Apple's Multipeer Connectivity carries it; a browser has no nearby discovery, so it approves by link (approve-link)" }
 
 [[screen]]
 id = "nearby-popup"
 name = "A new device nearby asks to join, popped up while herder is open"
 apple = "NearbyPopup"
 linux = { na = "Apple's Multipeer Connectivity carries it; Linux keeps the QR link, as Bluetooth is not worth its attack surface there" }
+web = { na = "Apple's Multipeer Connectivity carries it; a browser has no nearby discovery, so it approves by link (approve-link)" }
 
 [[screen]]
 id = "approve"
 name = "Approve a machine, or a terminal or browser sign-in"
 apple = "ApprovalSheet"
 linux = { todo = "P26.51" }
+web = { todo = "P40.8" }
 
 [[screen]]
 id = "approve-link"
 name = "Approve from a link"
 apple = "ApproveSheet"
 linux = { todo = "P26.51" }
+web = { todo = "P40.8" }
 
 [[screen]]
 id = "approve-browser"
 name = "Approve a browser"
 apple = "BrowserApproveSheet"
 linux = { todo = "P26.51" }
+web = { todo = "P40.8" }
 
 [[screen]]
 id = "action-request"
 name = "A passkey-less device's request"
 apple = "ActionRequestSheet"
 linux = { todo = "P26.51" }
+web = { todo = "P40.8" }
 
 [[screen]]
 id = "claim"
 name = "Claim your machines"
 apple = "ClaimSheet"
 linux = { todo = "P26.51" }
+web = { todo = "P40.8" }
 
 # Integrations and bots
 
@@ -585,54 +684,63 @@ id = "integrations"
 name = "Integrations"
 apple = "IntegrationsView"
 linux = "linux/src/integrations.rs:IntegrationsPage"
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "integration-bots"
 name = "Slack's or Telegram's bots, from Integrations, with Add"
 apple = "BotIntegrationPage"
 linux = "linux/src/integrations.rs:open_bots"
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "web-artifact-hubs"
 name = "Web artifacts with several hubs, from Integrations: one row per owned hub"
 apple = "WebArtifactHubsPage"
 linux = "linux/src/integrations.rs:open_web"
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "web-artifacts"
 name = "A hub's web artifacts, from Integrations or Web artifacts: links, storage, check and what it publishes"
 apple = "WebArtifactsPage"
 linux = "linux/src/web_artifacts.rs:WebArtifactsPage"
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "bot-page"
 name = "Bot page"
 apple = "BotPage"
 linux = "linux/src/integrations.rs:BotPage"
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "add-bot"
 name = "Add bot"
 apple = "AddBotSheet"
 linux = "linux/src/integrations.rs:add_bot"
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "bot-person"
 name = "A bot person's details"
 apple = "BotPersonSheet"
 linux = "linux/src/bots.rs:person_sheet"
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "bot-knowledge"
 name = "Bot knowledge"
 apple = "BotKnowledgeSheet"
 linux = "linux/src/bots.rs:KnowledgeSheet"
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "bot-sessions"
 name = "Bots' conversations"
 apple = "BotSessions"
 linux = "linux/src/lists.rs:bot_view"
+web = { todo = "P40.9" }
 
 # Projects, skills, activity and shortcuts
 
@@ -641,57 +749,67 @@ id = "project-settings"
 name = "Project settings"
 apple = "ProjectSettingsPage"
 linux = "linux/src/project_settings.rs:ProjectSettings"
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "skills"
 name = "Skills"
 apple = "SkillsView"
 linux = "linux/src/skills.rs:SkillsPage"
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "skill-editor"
 name = "Edit a skill"
 apple = "SkillEditorSheet"
 linux = "linux/src/skills.rs:skill_editor"
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "skill-import"
 name = "Import skills"
 apple = "SkillImportSheet"
 linux = "linux/src/skills.rs:skill_import"
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "activity"
 name = "Activity (jobs)"
 apple = "ActivityPanel"
 linux = { todo = "P26.54" }
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "cheat-sheet"
 name = "Shortcuts cheat sheet"
 apple = "CheatSheet"
 linux = "linux/src/shortcuts.rs:cheat_sheet"
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "shortcut-settings"
 name = "Settings: Shortcuts"
 apple = "ShortcutsSettings"
 linux = "linux/src/shortcuts.rs:ShortcutsSettings"
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "dictation-settings"
 name = "Settings: Dictation"
 apple = "DictationSettings"
 linux = { na = "The GTK app has no built-in microphone or local dictation model." }
+web = { na = "settings for on-device dictation, which the web app does not have (dictation)" }
 
 [[screen]]
 id = "diagnostics-ask"
 name = "Diagnostics question"
 apple = "DiagnosticsAsk"
 linux = { na = "the Linux app sends no diagnostics, so there is nothing to ask" }
+web = { todo = "P40.9" }
 
 [[screen]]
 id = "passage-comment"
 name = "Comment on a selected assistant passage"
 apple = "PassageCommentField"
 linux = "linux/src/passage_comment.rs:show_editor"
+web = { todo = "P40.9" }
