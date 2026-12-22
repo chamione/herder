@@ -2,7 +2,8 @@
 //! headless browser and so cannot start one itself.
 //!
 //! It puts the person `alice` on the daemon with the recorded test passkey, as their owner,
-//! and a session, both through a native client. Its second account, `account-2`, runs
+//! and a session, both through a native client. A `codex` account logs in with a stand-in
+//! for a vendor's device login, which prints a URL and asks for the code `ABCD`. Its second account, `account-2`, runs
 //! `fixtures/web_turn.jsonl` for the session the web app starts. It then prints what the browser needs as
 //! `NAME=value` lines and serves until killed:
 //!
@@ -20,7 +21,7 @@ use herder_adapters::fake::FakeAdapter;
 use herder_client_core::Client;
 use herder_daemon::auth::Auth;
 use herder_daemon::auth::authenticator::{self, Authenticator};
-use herder_daemon::login::Logins;
+use herder_daemon::login::{LoginProgram, LoginStatus, Logins};
 use herder_daemon::session::{AccountConfig, Accounts, Adapters, SessionManager, Setup};
 use herder_daemon::settings::Settings;
 use herder_daemon::terminal::Terminals;
@@ -140,7 +141,12 @@ async fn start(dir: &Path) -> anyhow::Result<(SocketAddr, SocketAddr, String, Ar
         id: HostId::new("browser-host"),
     };
     let terminals = Terminals::new(Arc::clone(&fanout), PathBuf::from("/bin/sh"));
-    let logins = Logins::new(HashMap::new(), dir.join("daemon.toml"), sessions.clone());
+    let logins = Logins::new(
+        // The login is fake; the account it adds is a real provider's, as the config holds.
+        HashMap::from([(Provider::Codex, fake_login())]),
+        dir.join("daemon.toml"),
+        sessions.clone(),
+    );
     let server = Server::new(
         tls,
         Arc::clone(&auth),
@@ -155,6 +161,27 @@ async fn start(dir: &Path) -> anyhow::Result<(SocketAddr, SocketAddr, String, Ar
     server.manage_settings(Arc::new(settings))?;
     tokio::spawn(server.run_tunneled(vec![listener], Some(tunnel), shutdown));
     Ok((addr, tunnel_addr, fingerprint, auth))
+}
+
+/// A stand-in for a provider's device login: prints a URL, reads the code typed in the
+/// terminal, and succeeds only for `ABCD`.
+fn fake_login() -> LoginProgram {
+    let script = r#"echo "Open https://example.com/device to log in"
+printf 'Code: '
+read code
+[ "$code" = "ABCD" ] || exit 1
+touch "$FAKE_CONFIG_DIR/logged-in"
+echo "Logged in"
+"#;
+    LoginProgram {
+        program: PathBuf::from("/bin/sh"),
+        args: vec!["-c".into(), script.into()],
+        config_env: vec!["FAKE_CONFIG_DIR".into()],
+        status: LoginStatus {
+            args: vec!["-c".into(), r#"[ -e "$FAKE_CONFIG_DIR/logged-in" ]"#.into()],
+            logged_in_field: None,
+        },
+    }
 }
 
 /// A git repository with one commit, for the session to work on.

@@ -1,13 +1,15 @@
 //! The window once signed in: the sidebar beside the content, as the Mac's. A narrow window,
 //! a phone's, folds the panes: the content alone, with Back to the sidebar.
 
-use herder_protocol::HostId;
+use herder_protocol::{AccountId, HostId};
 use leptos::prelude::*;
 
 use crate::app::Ctx;
 use crate::board::{Board, TaskRow};
 use crate::fleet::{self, Kind, Place, Reach, Target};
+use crate::machine_view::MachinePage;
 use crate::new_session::{DraftSession, NewSession};
+use crate::providers_view::{AccountPage, Providers};
 use crate::session_view::{Opened, SessionView};
 use crate::welcome::AddMachine;
 
@@ -28,6 +30,10 @@ enum Page {
     Draft(Target),
     /// A session.
     Session(Opened),
+    /// Every provider's accounts.
+    Providers,
+    /// An account of a machine.
+    Account(HostId, AccountId),
 }
 
 /// The window: sidebar and content.
@@ -51,6 +57,8 @@ pub fn Shell(ctx: Ctx) -> impl IntoView {
         Page::New | Page::Draft(_) => "New session".to_owned(),
         Page::Session(_) => String::new(),
         Page::Add => "Add a machine".to_owned(),
+        Page::Providers => "Providers".to_owned(),
+        Page::Account(..) => "Account".to_owned(),
         Page::Machine(host) => places.with(|places| {
             places
                 .iter()
@@ -68,9 +76,27 @@ pub fn Shell(ctx: Ctx) -> impl IntoView {
         .into_any(),
         Page::Board => view! { <Board places=places open=open_session /> }.into_any(),
         Page::Fleet => view! { <FleetPage places=places only=None open=open_session /> }.into_any(),
-        Page::Machine(host) => {
-            view! { <FleetPage places=places only=Some(host) open=open_session /> }.into_any()
+        Page::Machine(host) => view! {
+            <FleetPage places=places only=Some(host.clone()) open=open_session />
+            <MachinePage ctx=ctx.clone() host_id=host />
         }
+        .into_any(),
+        Page::Providers => view! {
+            <Providers
+                ctx=ctx.clone()
+                open=Callback::new(move |(host, account)| page.set(Page::Account(host, account)))
+            />
+        }
+        .into_any(),
+        Page::Account(host, account) => view! {
+            <AccountPage
+                ctx=ctx.clone()
+                host_id=host
+                account_id=account
+                back=Callback::new(move |()| page.set(Page::Providers))
+            />
+        }
+        .into_any(),
         Page::New => view! {
             <NewSession ctx=ctx.clone() pick=Callback::new(move |target| page.set(Page::Draft(target))) />
         }
@@ -190,6 +216,17 @@ fn Sidebar(places: Memo<Vec<Place>>, page: RwSignal<Page>, open: Callback<Page>)
                     >
                         <span class="row-icon" aria-hidden="true">"▦"</span>
                         <span class="row-name">"All machines"</span>
+                    </button>
+                </li>
+                <li>
+                    <button
+                        class="row"
+                        class:selected=move || matches!(page.get(), Page::Providers | Page::Account(..))
+                        data-action="providers"
+                        on:click=move |_| open.run(Page::Providers)
+                    >
+                        <span class="row-icon" aria-hidden="true">"⚿"</span>
+                        <span class="row-name">"Providers"</span>
                     </button>
                 </li>
             </ul>

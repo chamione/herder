@@ -51,8 +51,10 @@ pub fn Welcome(ctx: Ctx) -> impl IntoView {
 }
 
 /// The form that adds a machine or hub: paste its link or address, then sign in, claim it or
-/// join it, as what was pasted allows. `done` runs once it is added.
+/// join it, as what was pasted allows. `done` runs once it is added. A fleet link signs in to
+/// each of its machines (`join-fleet`).
 // screen: add-machine
+// screen: join-fleet
 #[component]
 pub fn AddMachine(ctx: Ctx, done: Callback<()>) -> impl IntoView {
     let text = RwSignal::new(String::new());

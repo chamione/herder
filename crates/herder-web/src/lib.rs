@@ -4,10 +4,12 @@
 //!
 //! [`start`] mounts the app on the page `trunk` builds from `index.html`. The UI exists only
 //! on wasm32; natively the crate is what a person pastes ([`paste`]), the fleet's rows and the
-//! Board ([`fleet`]), a session's transcript as folded from its events ([`session`]) and the
+//! Board ([`fleet`]), a machine's page ([`machine`]), providers and accounts ([`accounts`]), a session's transcript as folded from its events ([`session`]) and the
 //! agent's Markdown ([`markdown`]), which unit tests cover.
 
+pub mod accounts;
 pub mod fleet;
+pub mod machine;
 pub mod markdown;
 pub mod paste;
 pub mod session;
@@ -19,9 +21,13 @@ mod board;
 #[cfg(target_arch = "wasm32")]
 mod composer;
 #[cfg(target_arch = "wasm32")]
+mod machine_view;
+#[cfg(target_arch = "wasm32")]
 mod new_session;
 #[cfg(target_arch = "wasm32")]
 mod passkey;
+#[cfg(target_arch = "wasm32")]
+mod providers_view;
 #[cfg(target_arch = "wasm32")]
 mod session_view;
 #[cfg(target_arch = "wasm32")]

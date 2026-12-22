@@ -98,8 +98,10 @@ jobs:
           CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" \
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
             cargo test -p herder-client-core --target wasm32-unknown-unknown --test browser
-          # The web app signs in to the same daemon with a passkey and shows its machine.
+          # The web app signs in to the same daemon with a passkey and shows its machine. Its
+          # tests together take longer than the runner's default 20 seconds for a whole run.
           CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" \
+          WASM_BINDGEN_TEST_TIMEOUT=180 \
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
             cargo test -p herder-web --target wasm32-unknown-unknown --test browser
       - name: Lint install.sh

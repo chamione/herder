@@ -1,0 +1,365 @@
+/* A machine's page, and providers and accounts: sections of cards with key/value rows, as the
+   apps' settings lists (docs/apple-design.md). */
+
+.machine-page,
+.providers,
+.account-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.machine-page {
+  margin-top: 18px;
+}
+
+.page-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.page-section > .section-heading {
+  padding: 0 2px;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sub-heading {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 10px 0 0;
+}
+
+.section-head .sub-heading {
+  margin: 0;
+}
+
+.caption {
+  font-size: 12px;
+}
+
+.card.padded {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kv {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kv-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  font-weight: inherit;
+  font-size: inherit;
+}
+
+.kv-label {
+  flex: 0 0 120px;
+  align-self: flex-start;
+}
+
+.kv-value {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+}
+
+.rows-list {
+  list-style: none;
+  margin: 0;
+}
+
+.addresses {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.address-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.address-line .address {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.tag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.tag.success,
+.status.success {
+  color: var(--online);
+}
+
+button.icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+}
+
+button.icon:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+form.inline-add {
+  flex-direction: row;
+  align-items: center;
+}
+
+form.inline-add input {
+  flex: 1;
+  min-width: 0;
+}
+
+button.small {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+button.danger {
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: calc(var(--radius) - 2px);
+  font-weight: 550;
+  color: var(--destructive);
+  border: 1px solid var(--border);
+  background: var(--secondary);
+}
+
+.confirm {
+  padding: 12px;
+  border-radius: var(--radius);
+  background: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Round trips */
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.stat {
+  display: flex;
+  flex-direction: column;
+}
+
+.stat-value {
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.trips {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 36px;
+}
+
+.trip {
+  width: 4px;
+  border-radius: 2px;
+  background: var(--online);
+}
+
+.trip.fair {
+  background: var(--needs-you);
+}
+
+.trip.poor {
+  background: var(--destructive);
+}
+
+.verdict {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.verdict .reach {
+  margin-top: 5px;
+}
+
+.verdict-summary {
+  font-weight: 600;
+}
+
+input.turns {
+  width: 72px;
+  flex: none;
+}
+
+select {
+  font: inherit;
+  color: inherit;
+  padding: 7px 10px;
+  border: 1px solid var(--input);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--background);
+}
+
+/* Providers and accounts */
+
+.page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.page-actions > p {
+  flex: 1 1 260px;
+}
+
+.callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+}
+
+.callout.warning {
+  border-color: color-mix(in oklch, var(--needs-you) 50%, var(--border));
+  background: color-mix(in oklch, var(--needs-you) 10%, var(--card));
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 24px 0;
+  align-items: center;
+  text-align: center;
+}
+
+.sheet .label {
+  font-weight: 550;
+  font-size: 13px;
+  margin-top: 4px;
+}
+
+.check-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  margin: 0;
+  font-weight: 500;
+}
+
+.check-row + .check-row {
+  border-top: 1px solid var(--border);
+}
+
+.check-row input {
+  width: auto;
+}
+
+.login-output {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 10px;
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--muted);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.login-links {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.login-link {
+  font-weight: 600;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+.kv-row.usage meter {
+  flex: 1;
+  min-width: 80px;
+}
+
+.setup-login {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0;
+}
+
+.setup-login + .setup-login {
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 600px) {
+  .kv-label {
+    flex-basis: 96px;
+  }
+
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
