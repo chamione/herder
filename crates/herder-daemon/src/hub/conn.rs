@@ -15,8 +15,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use herder_protocol::{
-    ArtifactEditId, Cursor, DeviceId, HostId, HostMessage, HubHello, HubMessage, ProviderLogin,
-    REPLICATION_VERSION, RelayGrant, RelayRoute, ReplicationError, ReplicationErrorCode,
+    ArtifactEditId, Cursor, DeviceId, HostId, HostMessage, HubHello, HubMessage, HubSkill,
+    ProviderLogin, REPLICATION_VERSION, RelayGrant, RelayRoute, ReplicationError,
+    ReplicationErrorCode, SkillWriteOutcome, SkillWriteResult,
 };
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
@@ -397,6 +398,7 @@ async fn serve(
         work,
         publication,
         publishing,
+        skills: shared.fleet.skills().subscribe(),
     };
     let result = receive(ws, shared, &host, state, &mut relay).await;
     shared.schedules.disconnect(&host, work_id);
@@ -598,6 +600,8 @@ struct Watched<'a> {
     publication: watch::Receiver<Option<Arc<super::artifacts::Artifacts>>>,
     /// Whether the hub's hello said it publishes artifacts.
     publishing: bool,
+    /// The skill library, sent after the hello and on every change.
+    skills: watch::Receiver<Arc<Vec<HubSkill>>>,
 }
 
 /// Handles the host's control messages. The connection drops when an owner turns
@@ -618,7 +622,9 @@ async fn receive(
         mut work,
         mut publication,
         publishing,
+        mut skills,
     } = watched;
+    skills.mark_changed();
     let mut renew = tokio::time::interval_at(
         tokio::time::Instant::now() + cloudflare_relay::HOST_TTL / 2,
         cloudflare_relay::HOST_TTL / 2,
@@ -636,6 +642,11 @@ async fn receive(
     let mut owners: Vec<herder_protocol::PersonId> = Vec::new();
     loop {
         let frame = tokio::select! {
+            Ok(()) = skills.changed() => {
+                let library = skills.borrow_and_update().as_ref().clone();
+                send(ws, HubMessage::Skills { skills: library }).await?;
+                continue;
+            }
             listed = next_logins(&mut logins) => {
                 send(ws, HubMessage::ProviderLogins { logins: listed }).await?;
                 continue;
@@ -873,9 +884,23 @@ async fn receive(
                 Some(answer) => answer,
                 None => continue,
             },
-            // Skills on the hub land in P41.2 (#1315); until then the hub skips them, as an
-            // older hub would.
-            Ok(HostMessage::SkillWrite(_) | HostMessage::Unknown) => continue,
+            Ok(HostMessage::SkillWrite(write)) => {
+                let outcome = match shared.fleet.skills().apply(write.write).await {
+                    Ok(()) => {
+                        // The writer gets the new library ahead of the answer, so its client's
+                        // next status holds the change.
+                        let library = skills.borrow_and_update().as_ref().clone();
+                        send(ws, HubMessage::Skills { skills: library }).await?;
+                        SkillWriteOutcome::Applied
+                    }
+                    Err(error) => SkillWriteOutcome::Refused { error },
+                };
+                HubMessage::SkillWriteResult(SkillWriteResult {
+                    request_id: write.request_id,
+                    outcome,
+                })
+            }
+            Ok(HostMessage::Unknown) => continue,
             Err(err) => return fail(ws, bad(&err)).await,
         };
         send(ws, reply).await?;

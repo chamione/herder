@@ -391,6 +391,9 @@ impl Link {
             replicating.cancel();
         }
         self.setup.secrets.set_linked(false);
+        if let Some(skills) = self.setup.sessions.skills() {
+            skills.set_linked(false);
+        }
         info!(hub = %hub.address, "unlinked from the hub");
         Ok(CommandResult::Applied)
     }
@@ -416,6 +419,10 @@ impl Link {
             None
         };
         self.setup.secrets.set_linked(hub.secrets);
+        // Without a connection to the hub, the library stays the machine's own.
+        if let Some(skills) = self.setup.sessions.skills() {
+            skills.set_linked(stop.is_some());
+        }
         let mut state = self.lock();
         state.hub = Some(hub);
         if let Some(previous) = std::mem::replace(&mut state.replicating, stop) {

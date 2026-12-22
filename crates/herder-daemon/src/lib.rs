@@ -238,6 +238,13 @@ pub async fn serve(
             }
         });
     }
+    // Before the link, which tells the library whether it is the hub's.
+    let skills = Arc::new(skills::Skills::open(
+        data_dir.root(),
+        &sessions.providers(),
+        Arc::clone(&fanout) as Arc<dyn skills::SkillsSink>,
+    )?);
+    sessions.deliver_skills(Arc::clone(&skills))?;
     let link = Arc::new(hub::Link::start(
         hub::LinkSetup {
             config_file: config.path.clone(),
@@ -334,12 +341,6 @@ pub async fn serve(
         interval: usage::INTERVAL,
         fresh: usage::FRESH,
     })?;
-    let skills = Arc::new(skills::Skills::open(
-        data_dir.root(),
-        &sessions.providers(),
-        Arc::clone(&fanout) as Arc<dyn skills::SkillsSink>,
-    )?);
-    sessions.deliver_skills(Arc::clone(&skills))?;
     let listing = sessions.clone();
     tokio::spawn(async move {
         skills.refresh().await;

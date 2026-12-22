@@ -316,7 +316,12 @@ async fn imports_a_skill_folder_from_another_repository() {
         .collect();
     assert_eq!(paths, ["SKILL.md", "reference/forms.md", "scripts/fill.py"]);
     assert_eq!(f.names(), ["pdf", "review"]);
-    assert!(!f.data.join("skills.import").exists());
+    let left: Vec<_> = fs::read_dir(&f.data)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("skills.import"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 
     let err = f
         .run(CommandBody::ImportSkill {
@@ -691,4 +696,101 @@ fn credentials_never_leave_a_url() {
         "commit-style"
     );
     assert_eq!(repo_name("git@github.com:you/pdf"), "pdf");
+}
+
+#[tokio::test]
+async fn a_linked_library_uploads_its_own_skills_once_then_mirrors_the_hubs() {
+    let f = fixture();
+    f.seed(&[("grilling", "Grill the plan"), ("notes", "Take notes")])
+        .await;
+    f.run(CommandBody::SetSkillEnabled {
+        name: "notes".into(),
+        enabled: false,
+    })
+    .await
+    .unwrap();
+    let skills = Arc::new(f.skills);
+    skills.set_linked(true);
+    let hub_skill = |name: &str, description: &str, enabled: bool| HubSkill {
+        name: name.into(),
+        enabled,
+        // Out of order, as a client may send them.
+        files: vec![
+            file("z.sh", "#!/bin/sh\n", true),
+            file("SKILL.md", &skill_md(name, description), false),
+        ],
+        updated_at: "2026-12-22T09:00:00Z".parse().unwrap(),
+    };
+
+    // Only the skills the hub lacks go up, each as enabled as here.
+    let uploads = skills
+        .uploads(&[hub_skill("grilling", "The hub's", true)])
+        .await;
+    assert_eq!(uploads.len(), 1);
+    let SkillWriteBody::Upload { name, enabled, .. } = &uploads[0] else {
+        panic!("expected an upload");
+    };
+    assert_eq!((name.as_str(), *enabled), ("notes", false));
+
+    // The hub's library replaces the folders, the hub's copy winning, and its switches.
+    skills
+        .mirror(vec![
+            hub_skill("deploy", "Ship it", false),
+            hub_skill("grilling", "The hub's", true),
+        ])
+        .await;
+    assert_eq!(linked(&f.data, "enabled"), ["grilling"]);
+    assert!(!f.data.join("skills/notes").exists());
+    assert!(
+        fs::read_to_string(f.data.join("skills/grilling/SKILL.md"))
+            .unwrap()
+            .contains("The hub's")
+    );
+    let status = f.sink.status();
+    assert!(status.hub);
+    assert_eq!(
+        status
+            .skills
+            .iter()
+            .map(|skill| (skill.name.as_str(), skill.enabled))
+            .collect::<Vec<_>>(),
+        [("deploy", false), ("grilling", true)]
+    );
+    // Once the folders are the hub's, nothing more goes up.
+    assert!(skills.uploads(&[]).await.is_empty());
+
+    // The same library again rewrites nothing.
+    let skill_md_path = f.data.join("skills/grilling/SKILL.md");
+    let before = fs::metadata(&skill_md_path).unwrap().modified().unwrap();
+    skills
+        .mirror(vec![
+            hub_skill("deploy", "Ship it", false),
+            hub_skill("grilling", "The hub's", true),
+        ])
+        .await;
+    assert_eq!(
+        fs::metadata(&skill_md_path).unwrap().modified().unwrap(),
+        before
+    );
+
+    // Linked but not connected, a write fails and changes nothing.
+    let err = skills
+        .command(CommandBody::DeleteSkill {
+            name: "deploy".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unavailable);
+    assert!(f.data.join("skills/deploy").is_dir());
+
+    // Unlinked, the library is the machine's own again, and a later link uploads anew.
+    skills.set_linked(false);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while f.sink.status().hub {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(skills.uploads(&[]).await.len(), 2);
 }
