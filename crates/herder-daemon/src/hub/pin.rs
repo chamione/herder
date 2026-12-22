@@ -104,7 +104,7 @@ impl PinProxy {
     /// Listens on a free loopback port and forwards to `upstream` until `shutdown`.
     pub async fn start(upstream: Upstream, shutdown: CancellationToken) -> Result<Self> {
         let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_native_roots()
+            .with_provider_and_native_roots(crate::ring_provider())
             .context("cannot load the system's certificates")?
             .https_or_http()
             .enable_http1()

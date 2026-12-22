@@ -61,7 +61,7 @@ pub struct Upload<'a> {
 impl Api {
     pub fn new(token: &str) -> Result<Self, String> {
         let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_native_roots()
+            .with_provider_and_native_roots(crate::ring_provider())
             .map_err(|err| format!("cannot load the system's certificates: {err}"))?
             .https_only()
             .enable_http1()
