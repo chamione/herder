@@ -4,23 +4,27 @@
 //!
 //! [`start`] mounts the app on the page `trunk` builds from `index.html`. The UI exists only
 //! on wasm32; natively the crate is what a person pastes ([`paste`]), the fleet's rows and the
-//! Board ([`fleet`]), a machine's page ([`machine`]), the Hub and a hub's page ([`hub`]), its
-//! scheduled jobs ([`jobs`]), providers and accounts ([`accounts`]), a
+//! Board ([`fleet`]), the window's lists ([`lists`]), a machine's page ([`machine`]), the Hub
+//! and a hub's page ([`hub`]), its scheduled jobs ([`jobs`]), providers and accounts
+//! ([`accounts`]), a
 //! session's transcript as folded from its events ([`session`]), the agent's Markdown
-//! ([`markdown`]), the terminal emulator ([`term`]), integrations and bots ([`integrations`]),
-//! skills ([`skills`]) and keyboard shortcuts ([`shortcuts`]), which unit tests cover.
+//! ([`markdown`]), what starting a session picks ([`starting`]), the terminal emulator
+//! ([`term`]), integrations and bots ([`integrations`]), skills ([`skills`]) and keyboard
+//! shortcuts ([`shortcuts`]), which unit tests cover.
 
 pub mod accounts;
 pub mod fleet;
 pub mod hub;
 pub mod integrations;
 pub mod jobs;
+pub mod lists;
 pub mod machine;
 pub mod markdown;
 pub mod paste;
 pub mod session;
 pub mod shortcuts;
 pub mod skills;
+pub mod starting;
 pub mod term;
 pub mod transcript;
 
@@ -35,6 +39,8 @@ mod composer;
 #[cfg(target_arch = "wasm32")]
 mod fetch;
 #[cfg(target_arch = "wasm32")]
+mod folder_browser;
+#[cfg(target_arch = "wasm32")]
 mod hub_page_view;
 #[cfg(target_arch = "wasm32")]
 mod hub_view;
@@ -44,6 +50,8 @@ mod inspector;
 mod integrations_view;
 #[cfg(target_arch = "wasm32")]
 mod jobs_view;
+#[cfg(target_arch = "wasm32")]
+mod lists_view;
 #[cfg(target_arch = "wasm32")]
 mod machine_view;
 #[cfg(target_arch = "wasm32")]
@@ -67,7 +75,11 @@ mod shortcuts_view;
 #[cfg(target_arch = "wasm32")]
 mod sign_in;
 #[cfg(target_arch = "wasm32")]
+mod skill_picker;
+#[cfg(target_arch = "wasm32")]
 mod skills_view;
+#[cfg(target_arch = "wasm32")]
+mod splash;
 #[cfg(target_arch = "wasm32")]
 mod terminal;
 #[cfg(target_arch = "wasm32")]

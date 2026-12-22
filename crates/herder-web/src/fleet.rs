@@ -2,7 +2,7 @@
 //! host a hub of theirs lists, each with its sessions, read-only.
 
 use herder_client_core::{ConnectionState, Machine};
-use herder_protocol::{HostId, ProjectId, SessionHead, SessionStatus};
+use herder_protocol::{HostId, ProjectId, Seq, SessionHead, SessionId, SessionStatus, Timestamp};
 
 /// A machine of the fleet, as a row and a section of the fleet page.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +53,18 @@ pub struct SessionRow {
     pub title: String,
     /// Where it stands.
     pub status: SessionStatus,
+    /// Its project, by id and name, when it has one.
+    pub project: Option<(ProjectId, String)>,
+    /// Whether it is a chat, about no project.
+    pub chat: bool,
+    /// Whether it is the person's own personal agent there.
+    pub agent: bool,
+    /// What it is about, once its daemon wrote it.
+    pub summary: Option<String>,
+    /// When it was created, as its id says.
+    pub created: Option<Timestamp>,
+    /// How many events it has, which grows as it works.
+    pub head_seq: Seq,
 }
 
 impl Place {
@@ -99,7 +111,7 @@ pub fn places(machines: &[Machine]) -> Vec<Place> {
                 ConnectionState::Connecting => Reach::Connecting,
                 ConnectionState::Disconnected { error } => Reach::Offline(Some(error.clone())),
             },
-            sessions: rows(machine.sessions.iter().filter(own), &machine.host_id),
+            sessions: rows(machine.sessions.iter().filter(own), machine),
         });
         for host in &machine.hosts {
             if host.host_id == machine.host_id || signed_in.contains(&&host.host_id) {
@@ -119,7 +131,7 @@ pub fn places(machines: &[Machine]) -> Vec<Place> {
                         .sessions
                         .iter()
                         .filter(|head| head.host_id.as_ref() == Some(&host.host_id)),
-                    &machine.host_id,
+                    machine,
                 ),
             });
         }
@@ -127,15 +139,16 @@ pub fn places(machines: &[Machine]) -> Vec<Place> {
     places
 }
 
-/// The top-level sessions of `heads` worth listing, live work first: needs you, then running,
-/// then the rest, each newest first. Archived and moved sessions are left out.
-fn rows<'a>(heads: impl Iterator<Item = &'a SessionHead>, via: &HostId) -> Vec<SessionRow> {
+/// The top-level sessions of `heads`, as `machine` lists them, worth listing, live work first:
+/// needs you, then running, then the rest, each newest first. Archived and moved sessions are
+/// left out.
+fn rows<'a>(heads: impl Iterator<Item = &'a SessionHead>, machine: &Machine) -> Vec<SessionRow> {
     let mut rows: Vec<SessionRow> = heads
         .filter(|head| head.parent.is_none())
         .filter(|head| !matches!(head.status, SessionStatus::Archived | SessionStatus::Moved))
         .map(|head| SessionRow {
             id: head.session_id.to_string(),
-            via: via.clone(),
+            via: machine.host_id.clone(),
             title: head
                 .title
                 .clone()
@@ -143,6 +156,22 @@ fn rows<'a>(heads: impl Iterator<Item = &'a SessionHead>, via: &HostId) -> Vec<S
                 .filter(|title| !title.trim().is_empty())
                 .unwrap_or_else(|| "Untitled session".to_owned()),
             status: head.status,
+            project: head.project_id.as_ref().map(|id| {
+                let name = machine
+                    .projects
+                    .iter()
+                    .find(|project| project.project_id == *id)
+                    .map_or_else(|| id.to_string(), |project| project.name.clone());
+                (id.clone(), name)
+            }),
+            chat: head.chat,
+            agent: head.personal_agent.is_some() && head.personal_agent == machine.person_id,
+            summary: head
+                .summary
+                .clone()
+                .filter(|summary| !summary.trim().is_empty()),
+            created: created(&head.session_id),
+            head_seq: head.head_seq,
         })
         .collect();
     // Session ids are ULIDs: newest sorts last.
@@ -198,40 +227,20 @@ pub fn targets(machines: &[Machine]) -> Vec<Target> {
     targets
 }
 
-/// A section of the Board: its heading and its tasks, each with its machine's name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Section {
-    pub heading: &'static str,
-    pub tasks: Vec<(SessionRow, String)>,
-}
-
-/// The Board: every machine's top-level sessions as tasks, in three sections as the Mac's
-/// (docs/apple-design.md, the Board): waiting for you (an approval, a question, a login or a
-/// failed turn), working, and the rest; each newest first. Empty sections are left out.
-pub fn board(places: &[Place]) -> Vec<Section> {
-    let mut sections = [
-        ("Waiting for you", Vec::new()),
-        ("Working", Vec::new()),
-        ("Recent", Vec::new()),
-    ];
-    for place in places {
-        for row in &place.sessions {
-            let at = match row.status {
-                SessionStatus::NeedsYou | SessionStatus::NeedsLogin | SessionStatus::Error => 0,
-                SessionStatus::Running | SessionStatus::WaitingForCapacity => 1,
-                _ => 2,
-            };
-            sections[at].1.push((row.clone(), place.name.clone()));
-        }
+/// When a session was created, from its ULID: its first ten characters are milliseconds since
+/// 1970 in Crockford's base 32. `None` for an id that is not a ULID.
+pub fn created(id: &SessionId) -> Option<Timestamp> {
+    const DIGITS: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let id = id.as_str();
+    if id.len() != 26 {
+        return None;
     }
-    sections
-        .into_iter()
-        .filter(|(_, tasks)| !tasks.is_empty())
-        .map(|(heading, mut tasks)| {
-            tasks.sort_by(|a: &(SessionRow, String), b| b.0.id.cmp(&a.0.id));
-            Section { heading, tasks }
-        })
-        .collect()
+    let mut millis: i64 = 0;
+    for c in id[..10].chars() {
+        let digit = i64::try_from(DIGITS.find(c.to_ascii_uppercase())?).ok()?;
+        millis = millis.checked_mul(32)?.checked_add(digit)?;
+    }
+    Timestamp::from_millisecond(millis).ok()
 }
 
 /// A session's state, in words, beside its glyph.
@@ -260,11 +269,11 @@ pub fn status_class(status: SessionStatus) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use herder_protocol::{AccountId, FleetHost, SessionId, Timestamp};
 
-    fn machine(id: &str, name: &str) -> Machine {
+    pub(crate) fn machine(id: &str, name: &str) -> Machine {
         serde_json::from_value(serde_json::json!({
             "host_id": id,
             "name": name,
@@ -295,7 +304,7 @@ mod tests {
         .unwrap_or_else(|err| panic!("a machine: {err}"))
     }
 
-    fn head(
+    pub(crate) fn head(
         id: &str,
         host: Option<&str>,
         status: SessionStatus,
@@ -422,31 +431,10 @@ mod tests {
     }
 
     #[test]
-    fn the_board_puts_what_waits_for_the_person_first_newest_first() {
-        let mut devbox = machine("devbox", "devbox");
-        devbox.sessions = vec![
-            head("01A", None, SessionStatus::Idle, Some("Old idea")),
-            head("01B", None, SessionStatus::Error, Some("Broke")),
-            head("01C", None, SessionStatus::Running, Some("Busy")),
-            head("01D", None, SessionStatus::NeedsYou, Some("Asks")),
-            head("01E", None, SessionStatus::Idle, Some("New idea")),
-        ];
-        let board = board(&places(&[devbox]));
-        let shown: Vec<(&str, Vec<&str>)> = board
-            .iter()
-            .map(|section| {
-                let titles = section.tasks.iter().map(|(row, _)| &*row.title).collect();
-                (section.heading, titles)
-            })
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                ("Waiting for you", vec!["Asks", "Broke"]),
-                ("Working", vec!["Busy"]),
-                ("Recent", vec!["New idea", "Old idea"]),
-            ]
-        );
-        assert_eq!(board[0].tasks[0].1, "devbox");
+    fn a_session_id_says_when_it_was_created() {
+        let at = created(&SessionId::new("01ARZ3NDEKTSV4RRFFQ69G5FAV"))
+            .unwrap_or_else(|| panic!("a ULID"));
+        assert_eq!(at.as_millisecond(), 1_469_922_850_259);
+        assert_eq!(created(&SessionId::new("not-a-ulid")), None);
     }
 }

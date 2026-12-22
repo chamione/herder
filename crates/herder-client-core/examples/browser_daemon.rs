@@ -9,7 +9,10 @@
 //! linked to it and fetches its secrets there, so the web app can keep a bot's tokens on the
 //! hub and put the bot on the daemon. The daemon runs no bot: nothing connects to a chat. Its
 //! skill library is a folder of its own, which the web app writes skills to. The hub's
-//! CLIProxyAPI is a stand-in whose sign-in takes a redirect address with the code `good`.
+//! CLIProxyAPI is a stand-in whose sign-in takes a redirect address with the code `good`. The
+//! library starts with the skill `review`. The daemon discovers projects, and a folder holds the
+//! repository `web` for the web app to add as one, whose session runs
+//! `fixtures/web_skill.jsonl` on `account-5`.
 //!
 //! It also leaves a session with every part a session shows, the tour: on `account-3`
 //! (`fixtures/web_tour.jsonl`) it ran a sub-agent and replied, then got a pull request
@@ -29,7 +32,8 @@
 //! - `HERDER_BROWSER_SESSION`: the session's id;
 //! - `HERDER_BROWSER_HUB_TUNNEL`: the `ws://` address of the hub's tunnel listener;
 //! - `HERDER_BROWSER_HUB_FINGERPRINT`: the hub's certificate fingerprint;
-//! - `HERDER_BROWSER_TOUR`: the tour's id.
+//! - `HERDER_BROWSER_TOUR`: the tour's id;
+//! - `HERDER_BROWSER_FOLDERS`: the folder that holds the repository `web`.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -50,6 +54,7 @@ use herder_daemon::hub::{
 };
 use herder_daemon::login::{LoginProgram, LoginStatus, Logins};
 use herder_daemon::mcp;
+use herder_daemon::projects::{self, Discovery, OnSessionsChanged, Overrides};
 use herder_daemon::prs::{self, Fetched, GetFuture, GitHub, GraphqlFuture};
 use herder_daemon::session::{AccountConfig, Accounts, Adapters, SessionManager, Setup};
 use herder_daemon::settings::Settings;
@@ -96,7 +101,7 @@ async fn main() -> anyhow::Result<()> {
         .send(
             machine.host_id.clone(),
             CommandBody::CreateSession {
-                repo: Some(repo(&tmp.path().join("app"))?),
+                repo: Some(repo(&tmp.path().join("app"), "app")?),
                 project_id: None,
                 branch: None,
                 account_id: Some(AccountId::new("account-1")),
@@ -127,6 +132,10 @@ async fn main() -> anyhow::Result<()> {
     };
     let passkey = exported("alice")?;
     let member_passkey = exported("bob")?;
+    let folders = tmp.path().join("folders");
+    std::fs::create_dir(&folders)?;
+    repo(&folders.join("web"), "web")?;
+    std::fs::create_dir(folders.join("notes"))?;
 
     // Written beside the file, then renamed over it: the file is never seen half written.
     let env = format!(
@@ -137,8 +146,11 @@ async fn main() -> anyhow::Result<()> {
          HERDER_BROWSER_SESSION={session_id}\n\
          HERDER_BROWSER_HUB_TUNNEL=ws://{}\n\
          HERDER_BROWSER_HUB_FINGERPRINT={}\n\
-         HERDER_BROWSER_TOUR={tour}\n",
-        hub.tunnel, hub.fingerprint
+         HERDER_BROWSER_TOUR={tour}\n\
+         HERDER_BROWSER_FOLDERS={}\n",
+        hub.tunnel,
+        hub.fingerprint,
+        folders.display()
     );
     let partial = env_file.with_extension("partial");
     std::fs::write(&partial, env)?;
@@ -350,6 +362,7 @@ async fn start(
         (2, "fake-web", "web_turn.jsonl"),
         (3, "fake-tour", "web_tour.jsonl"),
         (4, "fake-child", "web_child.jsonl"),
+        (5, "fake-skill", "web_skill.jsonl"),
     ] {
         let provider = Provider::Other(provider.into());
         // The child's script names its primary, which `tour` writes once it has one.
@@ -369,12 +382,16 @@ async fn start(
             },
         );
     }
+    let sessions_changed = Arc::new(Notify::new());
     let setup = Setup {
         store: Store::open(dir.join("herder.db"))?,
         adapters,
         accounts,
         sink: Arc::new(WakeOnEvent {
-            next: Arc::clone(&fanout) as Arc<dyn session::EventSink>,
+            next: Arc::new(OnSessionsChanged {
+                next: Arc::clone(&fanout) as Arc<dyn session::EventSink>,
+                notify: Arc::clone(&sessions_changed),
+            }),
             notify: Arc::clone(&changed),
         }),
         // Each session here runs one turn at most, which its script names `turn-1`; so does a
@@ -403,7 +420,31 @@ async fn start(
             follow_ups: false,
         })
         .await?;
-    // The skill library, which the web app writes to.
+    // Projects, as a person adds them; none is declared, and no folder is scanned.
+    let projects = Arc::new(Overrides::new(
+        dir.join("daemon.toml"),
+        dir.join("project-icons"),
+        projects::ProjectsConfig::default(),
+    ));
+    sessions.manage_projects(HostId::new("browser-host"), Arc::clone(&projects))?;
+    tokio::spawn(
+        Discovery {
+            host: HostId::new("browser-host"),
+            config: projects,
+            fanout: Arc::clone(&fanout),
+            sessions: sessions.clone(),
+            sessions_changed,
+            data_dir: dir.to_owned(),
+        }
+        .run(shutdown.clone()),
+    );
+    // The skill library, which the web app writes to, with one skill.
+    let review = dir.join("skills/review");
+    std::fs::create_dir_all(&review)?;
+    std::fs::write(
+        review.join("SKILL.md"),
+        "---\nname: review\ndescription: Review the change for bugs\n---\n\nReview it.\n",
+    )?;
     let skills = Arc::new(Skills::open(
         dir,
         &sessions.providers(),
@@ -497,7 +538,7 @@ async fn tour(
         .send(
             host.clone(),
             CommandBody::CreateSession {
-                repo: Some(repo(repo_dir)?),
+                repo: Some(repo(repo_dir, "app")?),
                 project_id: None,
                 branch: None,
                 account_id: Some(AccountId::new("account-3")),
@@ -696,14 +737,15 @@ impl GitHub for FakeGitHub {
     }
 }
 
-/// A git repository with one commit whose `origin` is `acme/app` on GitHub, for a session to
-/// work on.
-fn repo(dir: &Path) -> anyhow::Result<String> {
+/// A git repository with one commit whose `origin` is `acme/<name>` on GitHub, for a session
+/// to work on.
+fn repo(dir: &Path, name: &str) -> anyhow::Result<String> {
+    let origin = format!("https://github.com/acme/{name}.git");
     std::fs::create_dir(dir)?;
     for args in [
         &["init", "--quiet", "--initial-branch=main"][..],
         &["commit", "--quiet", "--allow-empty", "-m", "init"],
-        &["remote", "add", "origin", "https://github.com/acme/app.git"],
+        &["remote", "add", "origin", origin.as_str()],
     ] {
         let status = std::process::Command::new("git")
             .arg("-C")

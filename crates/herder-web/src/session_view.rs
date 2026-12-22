@@ -1073,6 +1073,18 @@ fn SessionComposer(
     let sending = RwSignal::new(false);
     let session_id = opened.session_id.clone();
     let question = move || live.questions.with(|questions| questions.first().cloned());
+    let skills = {
+        let (via, session_id) = (opened.via.clone(), session_id.clone());
+        Signal::derive(move || {
+            ctx.machines.with(|machines| {
+                machines
+                    .iter()
+                    .find(|m| m.host_id == via)
+                    .map(|m| crate::starting::of_session(m, &session_id))
+                    .unwrap_or_default()
+            })
+        })
+    };
     let client = ctx.client.clone();
     let via = opened.via.clone();
     let submit = {
@@ -1182,6 +1194,7 @@ fn SessionComposer(
             placeholder=placeholder
             send=submit
             stop=stop
+            skills=skills
         >
             <ModelPicker
                 accounts=accounts

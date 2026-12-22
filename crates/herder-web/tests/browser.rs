@@ -11,7 +11,9 @@
 //! through the hub's proxy, and turns Scheduled jobs on and adds a job. And they tour a session
 //! with every part: its pull request, artifact, child and its report, sub-agent, checkpoints,
 //! find, inspector, a message they queue and take back, and the secret its agent requests,
-//! which they store on the hub.
+//! which they store on the hub. A person adds a project from the machine's folders, starts a
+//! session in it with a skill, finds it under the project, and sorts the Board by project.
+//! With no machine, a person explores the demo and leaves it.
 //!
 //! The daemon is herder-client-core's `examples/browser_daemon.rs`, which a browser cannot
 //! start: run it first and build this test with the `HERDER_BROWSER_*` lines it writes in the
@@ -54,6 +56,7 @@ struct Daemon {
     hub_fingerprint: &'static str,
     session: &'static str,
     tour: &'static str,
+    folders: &'static str,
 }
 
 fn daemon() -> Option<Daemon> {
@@ -66,6 +69,7 @@ fn daemon() -> Option<Daemon> {
         hub_fingerprint: option_env!("HERDER_BROWSER_HUB_FINGERPRINT")?,
         session: option_env!("HERDER_BROWSER_SESSION")?,
         tour: option_env!("HERDER_BROWSER_TOUR")?,
+        folders: option_env!("HERDER_BROWSER_FOLDERS")?,
     })
 }
 
@@ -1076,6 +1080,132 @@ async fn an_owner_turns_on_scheduled_jobs_and_adds_a_job() {
         .click();
     find_text(&root, ".job-page .kv-row", "demo").await;
     find_text(&root, ".job-page .kv-row", "Every day at 03:00").await;
+    drop(handle);
+    root.remove();
+}
+
+#[wasm_bindgen_test]
+async fn a_person_starts_a_session_in_a_browsed_folder_with_a_skill_and_sorts_the_lists() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let profile = format!("herder-web-lists-{}", js_sys::Date::now());
+    let (root, handle) = mount(&profile, passkeys(daemon.passkey));
+    sign_in(&root, &daemon).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+
+    // New session › Add project: the machine's folders, browsed from a typed path, the
+    // repository first and marked.
+    click(&root, "button[data-action=new-session]").await;
+    click(&root, "button[data-action=new-project]").await;
+    find(&root, ".folder-browser .folder-path").await;
+    type_into(
+        &find(&root, "input#project-path").await,
+        &format!("{}/", daemon.folders),
+    );
+    find(&root, ".folder-row[data-folder=notes]").await;
+    let first = find(&root, ".folder-list .folder-row").await;
+    assert_eq!(first.get_attribute("data-folder").as_deref(), Some("web"));
+    find_text(&root, ".folder-row.repo[data-folder=web]", "repository").await;
+    click(&root, ".folder-row[data-folder=web] .folder-pick").await;
+    find(&root, ".folder-row.picked[data-folder=web]").await;
+    let picked = find(&root, "input#project-path").await;
+    assert_eq!(
+        picked.unchecked_ref::<HtmlInputElement>().value(),
+        format!("{}/web", daemon.folders)
+    );
+    click(&root, "button[data-action=add-project]:enabled").await;
+
+    // The draft is in the new project, on the account whose script this test follows.
+    find_text(&root, ".draft-heading", "web on browser-test").await;
+    click(&root, "button[data-action=model-menu]").await;
+    select(&root, "select#picker-account", "account-5").await;
+
+    // `$` offers the machine's skills; the one picked goes in as a mention.
+    let prompt = find(&root, "textarea.prompt").await;
+    type_into(&prompt, "$rev");
+    find_text(
+        &root,
+        ".skill-picker [data-skill=review]",
+        "Review the change for bugs",
+    )
+    .await;
+    click(&root, ".skill-picker [data-skill=review]").await;
+    let prompt = prompt.unchecked_into::<HtmlTextAreaElement>();
+    let started = js_sys::Date::now();
+    while prompt.value() != "$review " || root.query_selector(".skill-picker").unwrap().is_some() {
+        assert!(
+            js_sys::Date::now() - started < TIMEOUT.as_millis() as f64,
+            "the mention was not completed: {:?}",
+            prompt.value()
+        );
+        gloo_timers::future::sleep(Duration::from_millis(50)).await;
+    }
+    type_into(&prompt, "$review Check the web app.");
+    click(&root, "button.send[data-action=send]:enabled").await;
+
+    // The session starts in the project, and the agent got the mention.
+    find_text(
+        &root,
+        ".session-view[data-session] .entry.user",
+        "$review Check the web app.",
+    )
+    .await;
+    find_text(&root, ".entry.assistant", "Reviewed: no bugs found.").await;
+    let session = find(&root, ".session-view[data-session]")
+        .await
+        .get_attribute("data-session")
+        .unwrap();
+
+    // The project's sessions list it.
+    let project = find_text(&root, "nav.sidebar .projects button[data-project]", "web").await;
+    project.unchecked_into::<HtmlElement>().click();
+    find(
+        &root,
+        &format!(".board-section [data-session=\"{session}\"]"),
+    )
+    .await;
+
+    // The Board, sorted by project, heads it with the project's name.
+    click(&root, "button[data-action=board]").await;
+    find_text(&root, ".pane-header h1", "Board").await;
+    select(&root, "select[data-action=sort]", "Project").await;
+    let heading = find_text(&root, ".board-section .section-heading", "web").await;
+    let section = heading.parent_element().unwrap();
+    assert!(
+        section
+            .query_selector(&format!("[data-session=\"{session}\"]"))
+            .unwrap()
+            .is_some(),
+        "the session is not under its project: {}",
+        root.inner_html()
+    );
+    // By creation again, the sections are days.
+    select(&root, "select[data-action=sort]", "Created").await;
+    find_text(&root, ".board-section .section-heading", "Today").await;
+    drop(handle);
+    root.remove();
+}
+
+#[wasm_bindgen_test]
+async fn a_person_explores_the_demo_and_leaves_it() {
+    // A fresh browser, signed in to nothing: no daemon needed.
+    let profile = format!("herder-web-demo-{}", js_sys::Date::now());
+    let (root, handle) = mount(&profile, passkeys("unused"));
+    click(&root, "button[data-action=explore-demo]").await;
+
+    // The demo's window, under its band, with its projects and chats.
+    find_text(&root, ".demo-banner", "Sample machines and sessions").await;
+    find_text(&root, "nav.sidebar .projects button[data-project]", "web").await;
+    click(&root, "button[data-action=chats]").await;
+    find_text(&root, ".pane-header h1", "Chats").await;
+    find(&root, ".board-section [data-session]").await;
+
+    // Leaving it shows the welcome page again.
+    click(&root, "button[data-action=leave-demo]").await;
+    find(&root, "textarea#paste").await;
+    assert!(root.query_selector(".demo-banner").unwrap().is_none());
     drop(handle);
     root.remove();
 }

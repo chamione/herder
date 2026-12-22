@@ -1,0 +1,361 @@
+/* The window's lists and starting a session: the sort menu, the pinned personal agent, the
+   stalled-work line, the demo's band, the launch splash, the folder browser and the skill
+   picker (docs/apple-design.md). */
+
+/* A list's tools: the sort menu at its top right. */
+
+.list-tools {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.sort-menu {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.sort-menu select {
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+.task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.section-heading.attention {
+  color: var(--needs-you);
+}
+
+/* The person's agent, pinned on top. */
+
+.personal-agent .task-row:disabled {
+  cursor: default;
+}
+
+.personal-agent .task-row:disabled:hover {
+  background: none;
+}
+
+.agent-mark {
+  width: 16px;
+  flex: none;
+  text-align: center;
+  color: var(--primary);
+}
+
+.agent-mark.needs-you {
+  color: var(--needs-you);
+}
+
+.agent-mark.running {
+  color: var(--running);
+}
+
+.agent-top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.agent-tag {
+  font-size: 12px;
+  flex: none;
+}
+
+.task-line.attention {
+  color: var(--needs-you);
+}
+
+/* Stalled work, at the sidebar's foot. */
+
+.stalled-work {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 7px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.stalled-work:hover {
+  background: var(--accent);
+}
+
+.stalled-work .reach {
+  position: relative;
+  top: 1px;
+}
+
+/* The demo's band, above the window. */
+
+body:has(.demo-banner) {
+  display: flex;
+  flex-direction: column;
+}
+
+.demo-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+  font-size: 13px;
+}
+
+.badge.demo {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.shell.demo {
+  height: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+body:has(.demo-banner) > div:not(.splash) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* The launch splash: the wordmark etched in row by row, then the tagline. */
+
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  background: var(--background);
+  pointer-events: none;
+}
+
+.splash-wordmark {
+  width: 240px;
+  height: auto;
+  clip-path: inset(0 0 100% 0);
+  animation: etch 0.9s steps(14, end) 0.3s forwards;
+}
+
+.splash-tagline {
+  font-size: 12px;
+  opacity: 0;
+  animation: rise 0.3s ease-out 1.2s forwards;
+}
+
+@keyframes etch {
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes rise {
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splash-wordmark {
+    animation: none;
+    clip-path: none;
+  }
+
+  .splash-tagline {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+/* Adding a project: its machine, its path, and the folder browser under them. */
+
+.add-project {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.add-project .field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+
+.add-project .field select {
+  align-self: flex-start;
+}
+
+.add-project input.error {
+  border-color: var(--destructive);
+}
+
+.add-project .footnote {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.folder-browser {
+  display: flex;
+  flex-direction: column;
+  height: 280px;
+}
+
+.folder-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.folder-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  font-size: 12px;
+}
+
+.folder-list {
+  flex: 1;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+}
+
+.folder-row {
+  display: flex;
+  align-items: center;
+  border-radius: 7px;
+}
+
+.folder-row:hover {
+  background: var(--accent);
+}
+
+.folder-row.picked {
+  background: var(--border);
+}
+
+.folder-pick {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 8px;
+  text-align: left;
+}
+
+.folder-icon {
+  width: 16px;
+  text-align: center;
+}
+
+.folder-row:not(.repo) .folder-icon {
+  color: var(--muted-foreground);
+}
+
+.folder-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-kind {
+  font-size: 12px;
+}
+
+.folder-check {
+  margin-left: auto;
+}
+
+.folder-error {
+  padding: 12px;
+  font-size: 13px;
+}
+
+/* The skills a `$` mention picks, above the prompt. */
+
+.composer {
+  position: relative;
+}
+
+.skill-picker {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 2;
+  max-height: 240px;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.12);
+}
+
+.skill-row {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-height: 36px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  text-align: left;
+}
+
+.skill-row:hover,
+.skill-row.first {
+  background: var(--accent);
+}
+
+.skill-name {
+  flex: none;
+  font-weight: 550;
+}
+
+.skill-description {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.skill-source {
+  flex: none;
+  font-size: 12px;
+}
