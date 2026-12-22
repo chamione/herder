@@ -1122,6 +1122,7 @@ impl Runner {
             request_id: 0,
             person,
             session_id: None,
+            prompt_id: None,
             thread,
             question_id: None,
             text,

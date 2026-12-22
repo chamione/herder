@@ -37,6 +37,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
+pub(crate) mod agent_chats;
 mod personal_agent;
 mod schedules;
 mod secrets;
@@ -259,6 +260,33 @@ CREATE TABLE personal_facts (
     learned_at TEXT NOT NULL
 ) STRICT;
 CREATE INDEX personal_facts_person ON personal_facts (person_id);
+",
+    // What the hub keeps for each person's agent across its own restarts: notes not
+    // delivered yet (`message` is the note's `AgentMessage` as JSON), the chat thread each
+    // piece of work was started from, and the thread the person wrote in last (`link` is a
+    // `ThreadLink` as JSON, held by the bot of `host_id`).
+    "
+CREATE TABLE agent_notes (
+    person_id  TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    text       TEXT NOT NULL,
+    message    TEXT NOT NULL,
+    PRIMARY KEY (person_id, message_id)
+) STRICT;
+
+CREATE TABLE agent_work_threads (
+    person_id  TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    host_id    TEXT NOT NULL,
+    link       TEXT NOT NULL,
+    PRIMARY KEY (person_id, session_id)
+) STRICT;
+
+CREATE TABLE agent_last_threads (
+    person_id TEXT NOT NULL PRIMARY KEY,
+    host_id   TEXT NOT NULL,
+    link      TEXT NOT NULL
+) STRICT;
 ",
 ];
 

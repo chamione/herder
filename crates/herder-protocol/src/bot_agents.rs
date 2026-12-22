@@ -19,7 +19,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Image, PersonId, PromptFile, QuestionId, SessionId, ThreadLink};
+use crate::{Image, PersonId, PromptFile, PromptId, QuestionId, SessionId, ThreadLink};
 
 /// A person's message to a bot, for their personal agent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -33,6 +33,11 @@ pub struct AgentPrompt {
     /// runs, and set by the hub when it forwards the prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<SessionId>,
+    /// The id the agent's host queues it under, which the `user_message` item that starts its
+    /// turn carries as its id: how the hub finds that turn in the agent's journal. Absent from
+    /// the bot's host, and chosen by the hub when it forwards the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<PromptId>,
     /// The thread it was written in, where the agent's answer goes.
     pub thread: ThreadLink,
     /// The question the agent asked its person in that thread, which this answers; set by the

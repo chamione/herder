@@ -508,7 +508,8 @@ pub struct Item {
     /// None identifies the main conversation. This ancestry survives journal replay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_call_id: Option<ItemId>,
-    /// The item.
+    /// The item. A `user_message` of the main conversation has the id of the queued prompt it
+    /// journals.
     pub id: ItemId,
     /// Turn the item belongs to.
     pub turn_id: TurnId,
