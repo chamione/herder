@@ -159,7 +159,10 @@ struct Lists: Equatable {
             }
         }
         agent = agentEntry?.summary(now: now, children: children)
-        let own = entries.filter { origins[$0.key] == nil && !helpers.contains($0.key) }
+        let quiet = Self.quietRuns(entries)
+        let own = entries.filter {
+            origins[$0.key] == nil && !helpers.contains($0.key) && !quiet.contains($0.key)
+        }
         projects = Self.projects(own.filter { !$0.head.chat }, machines: machines, now: now)
         (chats, archivedChats) = Self.split(own.filter(\.head.chat), now: now)
         let flat = entries.map { $0.summary(now: now, children: children) }
@@ -265,6 +268,24 @@ struct Lists: Equatable {
                     && entry.model.state != .archived
             }
             .max { $0.key.sessionId < $1.key.sessionId }
+    }
+
+    /// The sessions of a scheduled job's runs none of whose task tree needs the user: the job's
+    /// run history opens them, so the lists leave them out until one does. A child follows its
+    /// tree's top.
+    static func quietRuns(_ entries: [Entry]) -> Set<SessionKey> {
+        let byKey = Dictionary(entries.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        var runs: [(key: SessionKey, top: SessionKey)] = []
+        var waiting: Set<SessionKey> = []
+        for entry in entries {
+            var top = entry
+            var seen: Set<SessionKey> = [entry.key]
+            while let parent = top.parentKey.flatMap({ byKey[$0] }), seen.insert(parent.key).inserted { top = parent }
+            guard top.head.scheduleRun != nil else { continue }
+            runs.append((entry.key, top.key))
+            if entry.model.needsUser { waiting.insert(top.key) }
+        }
+        return Set(runs.filter { !waiting.contains($0.top) }.map(\.key))
     }
 
     /// The bot that started each session of a bot's task tree, with the host that holds the bot:

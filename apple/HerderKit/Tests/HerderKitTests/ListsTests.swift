@@ -292,6 +292,34 @@ struct ListsTests {
         #expect(withoutLive.projects.isEmpty)
     }
 
+    @Test func aScheduledRunIsListedOnlyWhileItsTreeNeedsTheUser() {
+        var own = Script("01A")
+        var run = Script("01B")
+        var child = Script("01C")
+        var host = machine("host-a", name: "a", sessions: ["01A", "01B", "01C"])
+        host.sessions[1].scheduleRun = RunRef(scheduleId: "nightly", runId: "run-1")
+        let ask = EventBody.approvalRequested(approvalId: "a", turnId: "t", toolCallId: "i", summary: "Push it",
+                                              routedTo: .user, reason: nil, secret: nil, secretRequest: nil)
+        let base: [EventBody] = [created(task: "Look into it", parent: "01B")]
+        func lists(child events: [EventBody]) -> Lists {
+            Lists(machines: [host], sessions: [
+                own.key: own.model([created(task: "My own work")]),
+                run.key: run.model([created(task: "Nightly herder improvements")]),
+                child.key: child.model(events),
+            ])
+        }
+        // Working on its own, the run is reached from its job, and its child with it.
+        let quiet = lists(child: base)
+        #expect(quiet.projects.flatMap(\.sessions).map(\.title) == ["My own work"])
+        #expect(quiet.board().map(\.lead.title) == ["My own work"])
+        // Its child asks the user: the run is listed, with the child under it, until answered.
+        let asking = lists(child: base + [ask])
+        #expect(asking.projects.flatMap(\.sessions).map(\.title).sorted()
+            == ["Look into it", "My own work", "Nightly herder improvements"])
+        #expect(asking.board().map(\.lead.title).sorted() == ["My own work", "Nightly herder improvements"])
+        #expect(asking.requests.map(\.requestId) == ["a"])
+    }
+
     @Test func chatsAreListedApartFromProjectsAndTheBoard() {
         let archive = EventBody.sessionStatusChanged(status: .archived, retryAt: nil)
         var project = Script("01A")

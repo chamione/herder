@@ -866,7 +866,7 @@ impl MainWindow {
 
     /// Opens a job's run: its session on its machine, or the hub's copy of it when this
     /// device does not reach that machine.
-    fn open_run(&self, host_id: &HostId, session_id: &SessionId) {
+    pub(crate) fn open_run(&self, host_id: &HostId, session_id: &SessionId) {
         let key = {
             let state = self.state.borrow();
             let lists = |m: &Machine| m.sessions.iter().any(|h| &h.session_id == session_id);

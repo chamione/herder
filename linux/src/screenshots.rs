@@ -876,6 +876,45 @@ fn screenshots() {
     capture(&window.root(), &dir.join("narrow.png"));
 }
 
+/// A scheduled job's run in the demo fleet: left out of the Board and of its project's
+/// sessions, and opened as its job's run history opens it:
+/// `cargo test -p herder-gtk scheduled_run_screenshots -- --ignored` writes them to
+/// `docs/screenshots/p36-15/`.
+#[gtk::test]
+#[ignore = "writes the PR's screenshots; needs a display"]
+fn scheduled_run_screenshots() {
+    let runtime = tokio::runtime::Runtime::new().expect("a tokio runtime");
+    let _runtime = runtime.enter();
+    let client = crate::app::open_demo().expect("the demo opens");
+    let dir = out_dir("p36-15");
+    let window = demo_window(&client);
+    let machines = client.machines();
+    let (host_id, run) = machines
+        .iter()
+        .find_map(|machine| {
+            let head = machine
+                .sessions
+                .iter()
+                .find(|head| head.schedule_run.is_some())?;
+            Some((machine.host_id.clone(), head.session_id.clone()))
+        })
+        .expect("the demo has a scheduled run");
+    capture(&window.root(), &dir.join("board.png"));
+    let api = machines
+        .iter()
+        .flat_map(|machine| &machine.projects)
+        .find(|project| project.name == "api")
+        .expect("the demo's api project");
+    window.pick_for_test(crate::lists::Section::Project(api.project_id.clone()));
+    settle(Duration::from_millis(800));
+    capture(&window.root(), &dir.join("project.png"));
+    window.open_run(&host_id, &run);
+    settle(Duration::from_millis(1200));
+    window.scroll_to_end();
+    settle(Duration::from_millis(400));
+    capture(&window.root(), &dir.join("run.png"));
+}
+
 /// Hub over the demo fleet, its hub offering herder's WireGuard, and a machine's page:
 /// `cargo test -p herder-gtk hub_screenshots -- --ignored` writes them to
 /// `docs/screenshots/linux-hub/`.
