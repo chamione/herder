@@ -177,6 +177,7 @@ impl Host {
             | HubMessage::AgentPrompt(_)
             | HubMessage::AgentPromptResult(_)
             | HubMessage::AgentPost(_)
+            | HubMessage::AgentStop(_)
             | HubMessage::Unknown => Vec::new(),
         }
     }
@@ -325,6 +326,7 @@ impl Hub {
             | HostMessage::PlacedSessionStarted(_)
             | HostMessage::AgentPrompt(_)
             | HostMessage::AgentPromptResult(_)
+            | HostMessage::AgentStop(_)
             | HostMessage::Unknown => Vec::new(),
         }
     }

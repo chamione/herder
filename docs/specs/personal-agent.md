@@ -393,6 +393,7 @@ The owner has not reviewed these yet. Change them here before they are built:
 | `herder-store` (P39.6a) | `sessions.personal_agent`; `session_promoted` clears a session's parent. |
 | `herder-protocol` (P39.8a) | `agent_prompt` and `agent_prompt_result` from a bot's host through the hub to the agent's host and back; `agent_post` from the hub to the bot's host (`herder_protocol::bot_agents`). |
 | `herder-protocol` (P39.9a) | `session_answer` and `session_answer_result`: an agent's answer to a question or approval request of a session on another machine, through the hub and back (`herder_protocol::hub_sessions`). |
+| `herder-protocol` (P39.11a) | `question_id` on a forwarded `agent_prompt` that answers the agent's question, and `answered` on its result; `agent_stop` from a bot's host through the hub to the agent's host, answered with `agent_prompt_result`. |
 
 ## Layers
 

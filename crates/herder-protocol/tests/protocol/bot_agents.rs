@@ -1,4 +1,4 @@
-//! Fixtures for bots that talk to the sender's personal agent (P39.8).
+//! Fixtures for bots that talk to the sender's personal agent (P39.8, P39.11).
 
 use herder_protocol::*;
 
@@ -23,6 +23,7 @@ fn prompt() -> AgentPrompt {
         person: person(),
         session_id: None,
         thread: thread(),
+        question_id: None,
         text: "How is the padding fix going?".into(),
         images: vec![Image {
             media_type: "image/png".into(),
@@ -37,8 +38,18 @@ fn prompt() -> AgentPrompt {
 
 fn results() -> Vec<AgentPromptResult> {
     [
-        AgentPromptOutcome::Delivered { queued: true },
-        AgentPromptOutcome::Delivered { queued: false },
+        AgentPromptOutcome::Delivered {
+            queued: true,
+            answered: false,
+        },
+        AgentPromptOutcome::Delivered {
+            queued: false,
+            answered: false,
+        },
+        AgentPromptOutcome::Delivered {
+            queued: false,
+            answered: true,
+        },
         AgentPromptOutcome::Refused {
             message: "hub work is off on this hub".into(),
         },
@@ -53,7 +64,14 @@ fn results() -> Vec<AgentPromptResult> {
 
 /// Every host-sent message of bots talking to personal agents.
 pub fn host() -> Vec<HostMessage> {
-    let mut messages = vec![HostMessage::AgentPrompt(prompt())];
+    let mut messages = vec![
+        HostMessage::AgentPrompt(prompt()),
+        HostMessage::AgentStop(AgentStop {
+            request_id: 6,
+            person: person(),
+            session_id: None,
+        }),
+    ];
     messages.extend(results().into_iter().map(HostMessage::AgentPromptResult));
     messages
 }
@@ -65,7 +83,25 @@ pub fn hub() -> Vec<HubMessage> {
         session_id: Some(SessionId::new("01J9AGENT")),
         ..prompt()
     };
-    let mut messages = vec![HubMessage::AgentPrompt(forwarded)];
+    let answer = AgentPrompt {
+        request_id: 11,
+        session_id: Some(SessionId::new("01J9AGENT")),
+        question_id: Some(QuestionId::new("toolu_01")),
+        text: "B".into(),
+        images: Vec::new(),
+        files: Vec::new(),
+        ..prompt()
+    };
+    let stop = AgentStop {
+        request_id: 10,
+        person: person(),
+        session_id: Some(SessionId::new("01J9AGENT")),
+    };
+    let mut messages = vec![
+        HubMessage::AgentPrompt(forwarded),
+        HubMessage::AgentPrompt(answer),
+        HubMessage::AgentStop(stop),
+    ];
     messages.extend(results().into_iter().map(HubMessage::AgentPromptResult));
     messages.extend([true, false].map(|reply| {
         HubMessage::AgentPost(AgentPost {

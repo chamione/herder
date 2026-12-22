@@ -62,7 +62,7 @@ impl SessionManager {
             return Err(unreachable());
         }
         match tokio::time::timeout(PROMPT_TIMEOUT, answered).await {
-            Ok(Ok(AgentPromptOutcome::Delivered { queued })) => Ok(queued),
+            Ok(Ok(AgentPromptOutcome::Delivered { queued, .. })) => Ok(queued),
             Ok(Ok(AgentPromptOutcome::Refused { message })) => Err(message),
             Ok(Err(_)) => Err(unreachable()),
             Err(_) => Err(
@@ -147,7 +147,10 @@ impl SessionManager {
             return refuse(&error.message);
         }
         match self.handle(user_id, command).await {
-            Ok(_) => AgentPromptOutcome::Delivered { queued },
+            Ok(_) => AgentPromptOutcome::Delivered {
+                queued,
+                answered: false,
+            },
             Err(error) => refuse(&format!(
                 "Your personal agent did not take it: {}",
                 error.message

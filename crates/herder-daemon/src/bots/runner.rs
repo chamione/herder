@@ -1123,6 +1123,7 @@ impl Runner {
             person,
             session_id: None,
             thread,
+            question_id: None,
             text,
             images,
             files,
