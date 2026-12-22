@@ -798,7 +798,7 @@ fn summary(text: &str) -> Option<String> {
     }
     let cut: String = line.chars().take(SUMMARY).collect();
     let words = match cut.rfind(' ') {
-        Some(at) if at > SUMMARY / 2 => &cut[..at],
+        Some(at) if cut[..at].chars().count() > SUMMARY / 2 => &cut[..at],
         _ => cut.as_str(),
     };
     Some(format!(
@@ -813,6 +813,17 @@ mod tests {
 
     use super::*;
     use crate::fake::{added, assistant, created, item, status, update};
+
+    #[test]
+    fn a_summary_keeps_about_its_length_in_characters_not_bytes() {
+        let prompt = format!("{} {}", "д".repeat(11), "ж".repeat(40));
+        let kept = summary(&prompt).unwrap_or_default();
+        assert_eq!(kept.chars().count(), SUMMARY + 1);
+        assert_eq!(
+            summary("Fix the login redirect after the session expires"),
+            Some("Fix the login redirect after the…".to_owned())
+        );
+    }
 
     #[test]
     fn events_fill_in_the_list_facts_and_the_transcript() {
