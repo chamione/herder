@@ -6,7 +6,7 @@ import Testing
 /// Made-up tasks, the same as the Linux app's `tasks::fixtures`.
 enum TaskFixtures {
     static func task(_ tracker: Tracker, _ id: String, _ title: String, _ section: TaskSection,
-                     project: ProjectId?, _ state: TaskState) -> TrackerTask {
+                     project: ProjectId?, _ state: Herder.TaskState) -> TrackerTask {
         let (trackerProject, name, url) = switch tracker {
         case .basecamp: ("2085958499", "Website", "https://3.basecamp.com/1/buckets/2085958499/todos/\(id)")
         case .jira: ("WEB", "WEB", "https://acme.atlassian.net/browse/\(id)")
@@ -74,7 +74,7 @@ struct TasksTests {
     }
 
     @Test func eachStateHasItsWordAndStartWaitsForARunToEnd() {
-        let states: [TaskState] = [.new, .queued, .running, .prOpen, .failed, .closedInTracker]
+        let states: [Herder.TaskState] = [.new, .queued, .running, .prOpen, .failed, .closedInTracker]
         #expect(states.map { TaskWords.state($0).text } == ["New", "Queued", "Running", "PR open", "Failed", "Closed in tracker"])
         #expect(states.filter(TaskWords.startable) == [.new, .prOpen, .failed, .closedInTracker])
         let failed = HubTask(hub: "h-hub", task: TaskFixtures.task(.basecamp, "9", "t", .forTheAgent, project: "p-app", .failed))

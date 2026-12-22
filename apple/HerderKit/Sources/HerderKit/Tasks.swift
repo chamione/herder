@@ -60,7 +60,7 @@ enum TaskWords {
     }
 
     /// A state's word, and its dot's tone.
-    static func state(_ state: TaskState) -> (text: String, tone: Tone) {
+    static func state(_ state: Herder.TaskState) -> (text: String, tone: Tone) {
         switch state {
         case .new: ("New", .neutral)
         case .queued: ("Queued", .info)
@@ -72,7 +72,7 @@ enum TaskWords {
     }
 
     /// Whether a task has Start: not while its run waits or goes, which the hub refuses.
-    static func startable(_ state: TaskState) -> Bool {
+    static func startable(_ state: Herder.TaskState) -> Bool {
         state != .queued && state != .running
     }
 
