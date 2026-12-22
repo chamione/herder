@@ -979,7 +979,12 @@ mod tests {
                     .expect("the hub hung up")
                     .unwrap();
                 if let tokio_tungstenite::tungstenite::Message::Text(text) = frame {
-                    return serde_json::from_str(&text).unwrap();
+                    // The hub sends every host its skill library on connect and on each
+                    // change; the tests that read it use real hosts.
+                    match serde_json::from_str(&text).unwrap() {
+                        herder_protocol::HubMessage::Skills { .. } => continue,
+                        message => return message,
+                    }
                 }
             }
         }
