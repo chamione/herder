@@ -15,20 +15,26 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::pin::Pin;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll, ready};
 
+#[cfg(not(target_arch = "wasm32"))]
 use anyhow::{Context as _, anyhow};
 use futures_util::{Sink, Stream};
+#[cfg(not(target_arch = "wasm32"))]
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::WebSocketStream;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Bytes, Message};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::front_door;
 
 /// A byte stream: a TCP socket, outer TLS on one, or a tunnel's frames.
@@ -36,6 +42,7 @@ pub(crate) trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
 
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Outer TLS, for a `wss://` tunnel: the public web PKI, as a browser would check it.
 static WEB_PKI: LazyLock<Result<Arc<rustls::ClientConfig>, String>> = LazyLock::new(|| {
     let roots = rustls::RootCertStore {
@@ -48,6 +55,7 @@ static WEB_PKI: LazyLock<Result<Arc<rustls::ClientConfig>, String>> = LazyLock::
         .map_err(|err| err.to_string())
 });
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The public web PKI's TLS config, as the outer TLS of a `wss://` tunnel and a front door's
 /// login use it.
 pub(crate) fn web_pki() -> Result<&'static Arc<rustls::ClientConfig>, &'static String> {
@@ -89,13 +97,40 @@ pub(crate) fn header(name: &str, value: &str) -> Result<(String, String), String
     Ok((lower.to_owned(), value.to_owned()))
 }
 
+/// What a tunnel's URL opens: the frames of its WebSocket, as the tunnel's upgrade made it,
+/// or as the browser opened it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type Tunneled = Frames;
+#[cfg(target_arch = "wasm32")]
+pub(crate) type Tunneled = crate::web::Socket;
+
+/// Opens the tunnel at `url` with the browser's WebSocket, the one way out of a browser. The
+/// browser checks the outer TLS against its own roots, and sends no headers of herder's: a
+/// proxy in front of the tunnel admits the browser by its own cookie, or not at all.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn open(
+    url: &str,
+    headers: &Sent,
+    _via: &crate::relay::Via,
+) -> anyhow::Result<Tunneled> {
+    if !headers.is_empty() {
+        let names: Vec<&str> = headers.keys().map(String::as_str).collect();
+        anyhow::bail!(
+            "{url} wants headers on its upgrade ({}), which a browser cannot send",
+            names.join(", ")
+        );
+    }
+    crate::web::Socket::connect(url).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 /// Opens the tunnel at `url`, a saved `wss://` or `ws://` address, sending `headers` on its
 /// upgrade, its socket opened as `via` opens one: the frames to run the daemon connection in.
 pub(crate) async fn open(
     url: &str,
     headers: &Sent,
     via: &crate::relay::Via,
-) -> anyhow::Result<Frames> {
+) -> anyhow::Result<Tunneled> {
     let parsed = url::Url::parse(url).context("the tunnel URL")?;
     let host = parsed.host_str().context("the tunnel URL names no host")?;
     let port = parsed
@@ -128,6 +163,7 @@ pub(crate) async fn open(
     Ok(Frames::new(ws))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Why the tunnel did not take the upgrade, which sent `headers`: what a proxy in front of
 /// it that refused says, and what to check.
 fn refused(err: tokio_tungstenite::tungstenite::Error, headers: &Sent) -> anyhow::Error {

@@ -67,6 +67,33 @@ jobs:
       # Keep Xvfb ready for the next GTK process after the last display client disconnects.
       - run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo nextest run --workspace
       - run: cargo test --workspace --doc
+      # herder-client-core runs in a browser too (docs/specs/web-app.md): it builds for wasm32,
+      # and in a headless Chrome it signs in to a daemon through its tunnel listener and lists
+      # its sessions.
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo build -p herder-client-core --target wasm32-unknown-unknown
+      - run: cargo clippy -p herder-client-core --target wasm32-unknown-unknown --lib --test browser -- -D warnings
+      - name: Find the wasm-bindgen the lock file pins
+        id: wasm-bindgen
+        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+      - name: Test herder-client-core in a headless browser
+        run: |
+          # A browser cannot start a daemon: the example does, and prints what the test needs.
+          cargo build -p herder-client-core --example browser_daemon
+          target/debug/examples/browser_daemon > "$RUNNER_TEMP/daemon.env" &
+          trap 'kill $!' EXIT
+          for _ in $(seq 120); do
+            [ "$(wc -l < "$RUNNER_TEMP/daemon.env")" -ge 4 ] && break
+            sleep 1
+          done
+          set -a; . "$RUNNER_TEMP/daemon.env"; set +a
+          test -n "$HERDER_BROWSER_SESSION"
+          CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" \
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+            cargo test -p herder-client-core --target wasm32-unknown-unknown --test browser
       - name: Lint install.sh
         run: shellcheck --shell=sh install.sh
 

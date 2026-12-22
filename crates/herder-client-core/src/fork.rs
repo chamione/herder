@@ -72,14 +72,15 @@ pub(crate) async fn fork(
                 format!("{name} has not resolved the project of this session yet"),
             ));
         };
-        let (events, attachments) = tokio::time::timeout(READ_TIMEOUT, read(relay, &session_id))
-            .await
-            .map_err(|_| {
-                rejected(
-                    ErrorCode::Internal,
-                    format!("{name} did not send the session in {READ_TIMEOUT:?}"),
-                )
-            })??;
+        let (events, attachments) =
+            crate::rt::time::timeout(READ_TIMEOUT, read(relay, &session_id))
+                .await
+                .map_err(|_| {
+                    rejected(
+                        ErrorCode::Internal,
+                        format!("{name} did not send the session in {READ_TIMEOUT:?}"),
+                    )
+                })??;
         upload(&destination, &session_id, events, attachments).await?;
         return send(
             &destination,

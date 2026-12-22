@@ -99,9 +99,9 @@ use herder_protocol::{
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::WebSocketStream;
@@ -119,6 +119,7 @@ use crate::demo::{self, DemoAnswer, DemoMachine};
 use crate::offline::{self, Cached};
 use crate::profile::{Routes, SavedMachine};
 use crate::relay::{FrontDoors, Via};
+use crate::rt::time::Instant;
 use crate::terminal::{TerminalEvent, TerminalStream};
 use crate::tunnel::{self, Io};
 use crate::wireguard::Tunnels;
@@ -679,7 +680,7 @@ impl Supervisor {
             tunnels: Some(tunnels),
             front_doors: FrontDoors::default(),
         });
-        tokio::spawn(run(Arc::clone(&supervisor), device, queue));
+        crate::rt::spawn(run(Arc::clone(&supervisor), device, queue));
         Ok(supervisor)
     }
 
@@ -775,7 +776,7 @@ impl Supervisor {
     async fn load(&self) -> State {
         let config_dir = self.config_dir.clone();
         let host_id = self.saved.host_id.clone();
-        tokio::task::spawn_blocking(move || State::cached(offline::load(&config_dir, &host_id)))
+        crate::rt::spawn_blocking(move || State::cached(offline::load(&config_dir, &host_id)))
             .await
             .unwrap_or_else(|err| {
                 warn!(machine = %self.saved.name, "reading the offline cache: {err}");
@@ -1992,7 +1993,7 @@ async fn run(supervisor: Arc<Supervisor>, device: DeviceKey, ops: mpsc::Unbounde
                     },
                     () = async {
                         match redial {
-                            Some(at) => tokio::time::sleep_until(at).await,
+                            Some(at) => crate::rt::time::sleep_until(at).await,
                             None => std::future::pending().await,
                         }
                     } => {
@@ -2061,9 +2062,9 @@ async fn run(supervisor: Arc<Supervisor>, device: DeviceKey, ops: mpsc::Unbounde
                 for reply in reconnects.drain(..) {
                     let _ = reply.send(Ok(address.clone()));
                 }
-                let route = herder_telemetry::variant(&crate::route_kind(address.clone()));
+                let route = crate::telemetry::variant(&crate::route_kind(address.clone()));
                 let reconnect = supervisor.lock().quality.connections > 1;
-                herder_telemetry::measure(
+                crate::telemetry::measure(
                     "connected",
                     &[
                         ("route", route.clone().into()),
@@ -2091,7 +2092,7 @@ async fn run(supervisor: Arc<Supervisor>, device: DeviceKey, ops: mpsc::Unbounde
                 let error = ended.said().to_owned();
                 if let Some(cause) = ended.cause() {
                     let quality = supervisor.lock().quality.view();
-                    herder_telemetry::measure(
+                    crate::telemetry::measure(
                         "disconnected",
                         &[
                             ("route", route.into()),
@@ -2142,7 +2143,7 @@ async fn run(supervisor: Arc<Supervisor>, device: DeviceKey, ops: mpsc::Unbounde
                     ("failure", failed.class().into()),
                 ];
                 measured.extend(route_outcomes(&failed));
-                herder_telemetry::measure("connect_failed", &measured);
+                crate::telemetry::measure("connect_failed", &measured);
                 let since = *failing.get_or_insert(connecting);
                 let cap = if since.elapsed() < AWAY_AFTER {
                     BACKOFF_CAP
@@ -2169,7 +2170,7 @@ async fn run(supervisor: Arc<Supervisor>, device: DeviceKey, ops: mpsc::Unbounde
         }
         // What the user asks of a machine that is away does not wait out the long backoff.
         let away = failing.is_some_and(|since| since.elapsed() >= AWAY_AFTER);
-        let wait = tokio::time::sleep(wait);
+        let wait = crate::rt::time::sleep(wait);
         tokio::pin!(wait);
         loop {
             tokio::select! {
@@ -2223,7 +2224,7 @@ async fn run(supervisor: Arc<Supervisor>, device: DeviceKey, ops: mpsc::Unbounde
                         }
                     }
                     Some(Op::Sync(reply)) => {
-                        syncs.insert(ulid::Ulid::generate().to_string(), reply);
+                        syncs.insert(crate::rt::ulid().to_string(), reply);
                     }
                     // The next hello resumes whatever is wanted by then, and the next
                     // connection attaches every stream; terminal commands are best effort.
@@ -2238,7 +2239,7 @@ async fn run(supervisor: Arc<Supervisor>, device: DeviceKey, ops: mpsc::Unbounde
 /// Waits until `at`; forever for `None`.
 async fn until(at: Option<Instant>) {
     match at {
-        Some(at) => tokio::time::sleep_until(at).await,
+        Some(at) => crate::rt::time::sleep_until(at).await,
         None => std::future::pending().await,
     }
 }
@@ -2246,7 +2247,7 @@ async fn until(at: Option<Instant>) {
 /// Saves to the offline cache off the async runtime.
 fn save_in_background(supervisor: &Arc<Supervisor>) {
     let supervisor = Arc::clone(supervisor);
-    tokio::task::spawn_blocking(move || supervisor.save());
+    crate::rt::spawn_blocking(move || supervisor.save());
 }
 
 /// Runs a connection until it fails or `stop`, then tells the daemon why it ended. With
@@ -2297,8 +2298,8 @@ async fn serve<R: Future<Output = Result<Connected, Failed>>>(
     if link.outgoing.send(Message::Close(Some(frame))).is_ok() {
         // The queue closes behind the frame, which ends the writing once it is written.
         drop(link);
-        tokio::spawn(async move {
-            let _ = tokio::time::timeout(CLOSE_TIMEOUT, writing).await;
+        crate::rt::spawn(async move {
+            let _ = crate::rt::time::timeout(CLOSE_TIMEOUT, writing).await;
         });
     }
     ended
@@ -2342,7 +2343,7 @@ async fn converse<R: Future<Output = Result<Connected, Failed>>>(
     });
     // Asked first, ahead of commands the daemon may take long over: its answer follows the
     // live values the daemon sends a new connection, and the replays the hello asked for.
-    let settle = ulid::Ulid::generate().to_string();
+    let settle = crate::rt::ulid().to_string();
     let settling = ClientMessage::Sync {
         token: settle.clone(),
     };
@@ -2367,7 +2368,7 @@ async fn converse<R: Future<Output = Result<Connected, Failed>>>(
     let mut asked = Instant::now();
     // The payload of the latest steady ping and when it went out, until its pong comes back.
     let mut pinged: Option<(String, Instant)> = None;
-    let mut save = tokio::time::interval(SAVE_INTERVAL);
+    let mut save = crate::rt::time::interval(SAVE_INTERVAL);
     save.reset();
     // The payload of the ping a probe sent, and when it went out, until its pong comes back.
     let mut probe: Option<(String, Instant)> = None;
@@ -2470,7 +2471,7 @@ async fn converse<R: Future<Output = Result<Connected, Failed>>>(
                     }
                     Some(Op::Once(body)) => once(body),
                     Some(Op::Sync(reply)) => {
-                        let token = ulid::Ulid::generate().to_string();
+                        let token = crate::rt::ulid().to_string();
                         syncs.insert(token.clone(), reply);
                         ClientMessage::Sync { token }
                     }
@@ -2553,7 +2554,7 @@ async fn converse<R: Future<Output = Result<Connected, Failed>>>(
                 save_in_background(supervisor);
                 continue;
             }
-            () = tokio::time::sleep_until(ping_due.unwrap_or_else(Instant::now)) => {
+            () = crate::rt::time::sleep_until(ping_due.unwrap_or_else(Instant::now)) => {
                 last_ping = Some(Instant::now());
                 // One still unanswered holds its place: the silence counts from it, and a
                 // limit longer than the interval would else never be reached.
@@ -2567,7 +2568,7 @@ async fn converse<R: Future<Output = Result<Connected, Failed>>>(
             frame = stream.next() => frame,
             () = async {
                 match dead {
-                    Some(dead) => tokio::time::sleep_until(dead).await,
+                    Some(dead) => crate::rt::time::sleep_until(dead).await,
                     None => std::future::pending().await,
                 }
             } => {
@@ -2777,7 +2778,7 @@ fn ping_interval(idle: bool, silence: Duration) -> Duration {
 
 /// Queues a ping with a fresh payload: the payload, and when it went out.
 fn send_ping(outgoing: &mpsc::UnboundedSender<Message>) -> (String, Instant) {
-    let payload = ulid::Ulid::generate().to_string();
+    let payload = crate::rt::ulid().to_string();
     // As in `send`.
     let _ = outgoing.send(Message::Ping(payload.clone().into_bytes().into()));
     (payload, Instant::now())
@@ -2837,7 +2838,7 @@ async fn write(
             // Off the connection's task, which reads meanwhile.
             let text = text.clone();
             if let Ok(frame) =
-                tokio::task::spawn_blocking(move || deflate::deflate([text.as_str()])).await
+                crate::rt::spawn_blocking(move || deflate::deflate([text.as_str()])).await
             {
                 message = Message::binary(frame);
             }
@@ -3004,7 +3005,7 @@ async fn open_in_turn(
     let connector = TlsConnector::from(Arc::new(config));
     let attempt = |address: String| {
         let (connector, hello, turn) = (connector.clone(), hello.clone(), Arc::clone(turn));
-        let route = herder_telemetry::variant(&crate::route_kind(address.clone()));
+        let route = crate::telemetry::variant(&crate::route_kind(address.clone()));
         let span = tracing::info_span!("connect", route, outcome = tracing::field::Empty);
         let tried = address.clone();
         let attempting = async move {
@@ -3014,7 +3015,7 @@ async fn open_in_turn(
             // Held until this attempt is dropped: with its hello answered, that is once
             // every other attempt is gone.
             let _turn = turn.lock().await;
-            let greeting = tokio::time::timeout(HELLO_TIMEOUT, greet(&mut ws, &hello))
+            let greeting = crate::rt::time::timeout(HELLO_TIMEOUT, greet(&mut ws, &hello))
                 .instrument(tracing::info_span!("handshake"));
             let opened = greeting
                 .await
@@ -3087,7 +3088,7 @@ where
     let attempt = |address: &String, after: Duration| {
         let (address, attempting) = (address.clone(), attempt(address.clone()));
         async move {
-            tokio::time::sleep(after).await;
+            crate::rt::time::sleep(after).await;
             (address, attempting.await)
         }
     };
@@ -3107,7 +3108,7 @@ where
     // Each address that failed, in the order they first did: its latest error, how many
     // times it failed, and how it last did.
     let mut errors: Vec<(String, String, u32, &'static str)> = Vec::new();
-    let next_start = tokio::time::sleep(HEAD_START);
+    let next_start = crate::rt::time::sleep(HEAD_START);
     tokio::pin!(next_start);
     loop {
         if running.is_empty() {
@@ -3235,7 +3236,7 @@ impl Failed {
 
 /// How each kind of route `failed`, as `route_<kind>` properties: the class of its address's
 /// failure, or of each of its addresses' joined by `_` when they failed differently.
-fn route_outcomes(failed: &Failed) -> Vec<(&'static str, herder_telemetry::Measure)> {
+fn route_outcomes(failed: &Failed) -> Vec<(&'static str, crate::telemetry::Measure)> {
     let mut by_kind: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
     for (address, class) in &failed.routes {
         let name = route_property(&crate::route_kind(address.clone()));
@@ -3343,7 +3344,7 @@ async fn reach(address: &str, connector: &TlsConnector, via: &Via) -> anyhow::Re
             None => direct(address, via, connector, None).await,
         }
     };
-    let reached = tokio::time::timeout(CONNECT_TIMEOUT, reaching)
+    let reached = crate::rt::time::timeout(CONNECT_TIMEOUT, reaching)
         .await
         .unwrap_or_else(|_| Err(timed_out(format!("no answer in {CONNECT_TIMEOUT:?}"))));
     via.note(address, &reached);
@@ -3391,11 +3392,26 @@ pub(crate) async fn dial(
             Box::new(tunnels.connect(tunnel, inner).await?)
         }
     } else {
-        let tcp = TcpStream::connect(address).await.context("connecting")?;
-        tcp.set_nodelay(true)?;
-        Box::new(tcp)
+        tcp(address).await?
     };
     secure(stream, connector).await
+}
+
+/// A TCP connection to `address`, `host:port`.
+#[cfg(not(target_arch = "wasm32"))]
+async fn tcp(address: &str) -> anyhow::Result<Box<dyn Io>> {
+    let tcp = TcpStream::connect(address).await.context("connecting")?;
+    tcp.set_nodelay(true)?;
+    Ok(Box::new(tcp))
+}
+
+/// A browser opens no TCP connection: it reaches a machine only at a `wss://` address.
+#[cfg(target_arch = "wasm32")]
+async fn tcp(address: &str) -> anyhow::Result<Box<dyn Io>> {
+    anyhow::bail!(
+        "a browser reaches a machine only at a wss:// address, a tunnel's or its hub's, not at \
+         {address}"
+    )
 }
 
 /// A stream to `address`, a socket's or a WireGuard tunnel's, that the herder daemon on this
@@ -3718,7 +3734,7 @@ mod tests {
             ],
         };
         let outcomes: HashMap<_, _> = route_outcomes(&failed).into_iter().collect();
-        let word = |class: &str| herder_telemetry::Measure::Word(class.into());
+        let word = |class: &str| crate::telemetry::Measure::Word(class.into());
         assert_eq!(outcomes["route_home_network"], word("refused_timeout"));
         assert_eq!(outcomes["route_own_vpn"], word("eperm"));
         assert_eq!(outcomes["route_system_vpn"], word("timeout"));

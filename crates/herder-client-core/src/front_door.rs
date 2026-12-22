@@ -24,24 +24,40 @@
 //! the same host as a query parameter, and the token comes sealed to this device's key, and
 //! goes only to that host.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
 use anyhow::{Context as _, anyhow, bail};
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+#[cfg(not(target_arch = "wasm32"))]
+use base64::engine::general_purpose::{STANDARD, URL_SAFE};
+#[cfg(not(target_arch = "wasm32"))]
 use crypto_box::aead::Aead;
+#[cfg(not(target_arch = "wasm32"))]
 use crypto_box::{PublicKey, SalsaBox, SecretKey};
 use herder_protocol::Timestamp;
+#[cfg(not(target_arch = "wasm32"))]
 use http_body_util::{BodyExt, Empty};
+#[cfg(not(target_arch = "wasm32"))]
 use hyper::body::Bytes;
+#[cfg(not(target_arch = "wasm32"))]
 use hyper::{Method, Request, StatusCode};
+#[cfg(not(target_arch = "wasm32"))]
 use hyper_util::rt::TokioIo;
+#[cfg(not(target_arch = "wasm32"))]
 use rustls::pki_types::ServerName;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::net::TcpStream;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_rustls::TlsConnector;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::tunnel;
 
 /// Cloudflare's transfer service, which hands a signed-in token to the device.
@@ -50,15 +66,19 @@ pub(crate) const TRANSFER: &str = "https://login.cloudflareaccess.org";
 /// The header a Cloudflare Access application token is sent in.
 pub(crate) const TOKEN_HEADER: &str = "cf-access-token";
 
+#[cfg(not(target_arch = "wasm32"))]
 /// How long the person gets to sign in in the browser.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(600);
 
+#[cfg(not(target_arch = "wasm32"))]
 /// How long one long poll of the transfer service may wait.
 const POLL_TIMEOUT: Duration = Duration::from_secs(70);
 
+#[cfg(not(target_arch = "wasm32"))]
 /// How long any other request may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Most bytes of an answer read.
 const MAX_ANSWER: usize = 64 * 1024;
 
@@ -67,6 +87,7 @@ const MAX_ANSWER: usize = 64 * 1024;
 #[error("the login proxy in front of it wants you to sign in with a browser")]
 pub(crate) struct SignInWanted;
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Whether a refused upgrade, answered `status` with `location` after sending `sent`, is a
 /// login proxy asking for a sign-in: a redirect to Cloudflare Access's login, or a refusal of
 /// a signed-in token, which has expired or been revoked.
@@ -95,6 +116,7 @@ fn claims(jwt: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
     serde_json::from_slice(&bytes).ok()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A sign-in under way: the page to open, and what opens the token it ends with.
 pub(crate) struct Begun {
     /// The page the person signs in on.
@@ -104,6 +126,7 @@ pub(crate) struct Begun {
     key: SecretKey,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Begun {
     /// Waits for the person to sign in, and returns the application token.
     pub(crate) async fn token(&self) -> anyhow::Result<String> {
@@ -169,6 +192,7 @@ impl Begun {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Starts signing in to the Access application in front of `address`, a tunnel's `wss://`
 /// or `ws://` URL, through the transfer service at `transfer` ([`TRANSFER`] but in tests).
 pub(crate) async fn begin(address: &str, transfer: &str) -> anyhow::Result<Begun> {
@@ -231,6 +255,7 @@ pub(crate) async fn begin(address: &str, transfer: &str) -> anyhow::Result<Begun
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The status, lowercase headers and body of a `GET` of `url` with `headers`.
 async fn get(
     url: &str,
@@ -240,6 +265,7 @@ async fn get(
     request(Method::GET, url, headers, timeout).await
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Sends `method` to `url` (`https://`, checked against the public web PKI, or `http://`)
 /// with `headers`, following no redirect, within `timeout`.
 async fn request(
@@ -253,6 +279,7 @@ async fn request(
         .unwrap_or_else(|_| Err(anyhow!("no answer from {url} in {timeout:?}")))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn send(
     method: Method,
     url: &str,
@@ -298,6 +325,7 @@ async fn send(
     Ok(response)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn exchange<I>(
     io: I,
     request: Request<Empty<Bytes>>,
@@ -322,6 +350,27 @@ where
         .map_err(|err| anyhow!("reading the answer: {err}"))?
         .to_bytes();
     Ok((status, headers, body))
+}
+
+/// No sign-in through herder in a browser: there the login proxy's own cookie admits the
+/// browser's WebSocket, as it admits its pages.
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct Begun {
+    pub(crate) url: String,
+    never: std::convert::Infallible,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Begun {
+    pub(crate) async fn token(&self) -> anyhow::Result<String> {
+        match self.never {}
+    }
+}
+
+/// A browser signs in to a login proxy in the browser itself; see [`Begun`].
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn begin(address: &str, _transfer: &str) -> anyhow::Result<Begun> {
+    anyhow::bail!("{address}: sign in to its login proxy in this browser, then connect again")
 }
 
 #[cfg(test)]

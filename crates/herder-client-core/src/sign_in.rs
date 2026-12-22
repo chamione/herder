@@ -398,7 +398,7 @@ impl PendingSignIn {
             let host = host.clone();
             async move {
                 let host_id = host.host_id.clone();
-                let result = tokio::time::timeout(
+                let result = crate::rt::time::timeout(
                     BEHIND_HUB_TIMEOUT,
                     behind_hub(&self.client, hub, key, host, assertion.clone()),
                 )
@@ -435,7 +435,7 @@ impl Connection {
 
     /// The daemon's next message, within `wait`.
     async fn answer(&mut self, wait: Duration) -> Result<ServerMessage, Error> {
-        match tokio::time::timeout(wait, supervisor::receive(&mut self.ws)).await {
+        match crate::rt::time::timeout(wait, supervisor::receive(&mut self.ws)).await {
             Ok(Ok(message)) => Ok(message),
             Ok(Err(err)) => Err(Error::Unreachable {
                 message: format!("{err:#}"),
@@ -535,10 +535,9 @@ impl Connection {
 
     /// Enrolls a WireGuard key made now with the hub: the enrollment, its private key in it.
     async fn enroll(&mut self) -> Result<HubEnrollment, Error> {
-        let key = herder_wireguard::Key::generate().map_err(|message| Error::Local { message })?;
-        let body = CommandBody::EnrollWireGuard {
-            public_key: key.public().to_base64(),
-        };
+        let (private_key, public_key) =
+            wireguard::generate_key().map_err(|message| Error::Local { message })?;
+        let body = CommandBody::EnrollWireGuard { public_key };
         let enrollment = match self.command(body).await? {
             CommandResult::WireGuardEnrolled { enrollment } => enrollment,
             other => {
@@ -548,7 +547,7 @@ impl Connection {
             }
         };
         Ok(HubEnrollment {
-            private_key: key.to_base64(),
+            private_key,
             hub_public_key: enrollment.hub_public_key,
             endpoint: enrollment.endpoint,
             address: enrollment.address,
@@ -566,9 +565,9 @@ impl Connection {
             trace: None,
         }))
         .await?;
-        let deadline = tokio::time::Instant::now() + ANSWER_TIMEOUT;
+        let deadline = crate::rt::time::Instant::now() + ANSWER_TIMEOUT;
         loop {
-            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let left = deadline.saturating_duration_since(crate::rt::time::Instant::now());
             match self.answer(left).await? {
                 ServerMessage::CommandAccepted { command_id, result } if command_id == id => {
                     return Ok(result);

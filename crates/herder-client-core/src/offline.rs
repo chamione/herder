@@ -15,21 +15,29 @@
 //! The files hold transcripts, so they are private like the profile. A missing or unreadable
 //! file is an empty cache: it is only a cache.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
 
 use herder_protocol::SessionHead;
 use herder_protocol::{Account, Event, FailoverSettings, FleetHost, HostId, Project, Role};
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
 use sha2::{Digest, Sha256};
+#[cfg(not(target_arch = "wasm32"))]
 use tracing::warn;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::profile::write_private;
 
 /// How many sessions keep their events in the cache.
 pub(crate) const RECENT: usize = 20;
 
+#[cfg(not(target_arch = "wasm32"))]
 const DIR: &str = "cache";
 
 /// A machine as cached.
@@ -47,6 +55,7 @@ pub(crate) struct Cached {
     pub(crate) logs: Vec<Vec<Event>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The file name of `host_id`'s cache. The host id comes from the daemon, so it is hashed
 /// rather than trusted as a path.
 fn file(host_id: &HostId) -> String {
@@ -57,15 +66,18 @@ fn file(host_id: &HostId) -> String {
     format!("{hash}.json")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn dir(config_dir: &Path) -> PathBuf {
     config_dir.join(DIR)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Where `host_id`'s cache is kept.
 pub(crate) fn path(config_dir: &Path, host_id: &HostId) -> PathBuf {
     dir(config_dir).join(file(host_id))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// What is cached for `host_id`; empty when nothing is, or the file is unreadable.
 pub(crate) fn load(config_dir: &Path, host_id: &HostId) -> Cached {
     let path = path(config_dir, host_id);
@@ -83,12 +95,14 @@ pub(crate) fn load(config_dir: &Path, host_id: &HostId) -> Cached {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Replaces what is cached for `host_id` with `cached`.
 pub(crate) fn save(config_dir: &Path, host_id: &HostId, cached: &Cached) -> Result<(), String> {
     let json = serde_json::to_vec(cached).map_err(|err| format!("encoding: {err}"))?;
     write_private(&dir(config_dir), &file(host_id), &json)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Deletes what is cached for `host_id`.
 pub(crate) fn remove(config_dir: &Path, host_id: &HostId) {
     let path = path(config_dir, host_id);
@@ -98,6 +112,22 @@ pub(crate) fn remove(config_dir: &Path, host_id: &HostId) {
         warn!("removing the offline cache {}: {err}", path.display());
     }
 }
+
+/// A browser keeps no offline cache: what each machine said shows once it connects.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn load(_: &Path, _: &HostId) -> Cached {
+    Cached::default()
+}
+
+/// A browser keeps no offline cache; see [`load`].
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn save(_: &Path, _: &HostId, _: &Cached) -> Result<(), String> {
+    Ok(())
+}
+
+/// A browser keeps no offline cache; see [`load`].
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn remove(_: &Path, _: &HostId) {}
 
 #[cfg(test)]
 mod tests {

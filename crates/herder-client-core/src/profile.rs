@@ -8,10 +8,14 @@
 //! so no client overwrites another's change with its own stale copy, and every client re-reads
 //! the file when it changes ([`stamp`]).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, DirBuilder, File, OpenOptions};
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::{self, Write};
+#[cfg(not(target_arch = "wasm32"))]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use herder_protocol::HostId;
@@ -160,6 +164,7 @@ pub(crate) fn unforget(dir: &Path, host_id: &HostId) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The profile saved in `dir`; empty when the file does not exist yet.
 fn read(dir: &Path) -> Result<Profile, Error> {
     let path = dir.join(FILE);
@@ -195,6 +200,7 @@ pub(crate) fn update<T>(
     Ok((profile.machines, changed))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Takes the exclusive lock `name` in `dir`, creating `dir` if missing; held until the file is
 /// dropped.
 pub(crate) fn lock(dir: &Path, name: &str) -> Result<File, String> {
@@ -212,6 +218,7 @@ pub(crate) fn lock(dir: &Path, name: &str) -> Result<File, String> {
     Ok(file)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// What identifies the profile file's current version: it is replaced, never written in
 /// place, so a change gives it a new inode. `None` while there is no file.
 pub(crate) fn stamp(dir: &Path) -> Option<(u64, u64, i64, i64, u64)> {
@@ -237,6 +244,7 @@ pub(crate) fn save(dir: &Path, machines: &[SavedMachine]) -> Result<(), Error> {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Replaces the profile in `dir` with `profile`.
 fn write(dir: &Path, profile: &Profile) -> Result<(), Error> {
     let json = serde_json::to_vec_pretty(profile).map_err(|err| Error::Local {
@@ -247,6 +255,7 @@ fn write(dir: &Path, profile: &Profile) -> Result<(), Error> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Replaces `dir/file` with `bytes` atomically, private to the user: mode 0600, in `dir`
 /// created with mode 0700 if missing.
 /// Each write's temporary file is its own, so clients sharing a config dir can replace the
@@ -277,6 +286,7 @@ pub(crate) fn write_private(dir: &Path, file: &str, bytes: &[u8]) -> Result<(), 
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Creates `dir` with mode 0700 if missing.
 fn create_private_dir(dir: &Path) -> Result<(), String> {
     DirBuilder::new()
@@ -285,6 +295,144 @@ fn create_private_dir(dir: &Path) -> Result<(), String> {
         .create(dir)
         .map_err(|err| format!("creating {}: {err}", dir.display()))
 }
+
+/// The profile in a browser: one document in IndexedDB, in the database named after the
+/// config dir, mirrored in memory so the profile reads and changes at once, as from a file.
+///
+/// [`refresh`] loads the document into the mirror, at first and then every
+/// second as [`crate::Client`] follows the profile: what another tab of the web app saved
+/// arrives so. Each change saves the whole document; tabs that change it within the same
+/// moment keep the last one. Until the first load, nothing may change the profile, so that
+/// nothing saved is overwritten unseen.
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+
+    use super::{FILE, Profile};
+    use crate::Error;
+
+    /// One config dir's profile, as this page last loaded or changed it.
+    #[derive(Default)]
+    struct Mirror {
+        json: Option<String>,
+        /// Goes up with every change of `json`, as a file's stamp changes.
+        version: u64,
+        /// Changes made here, so a load that raced one is not taken over it.
+        changes: u64,
+        /// Saves under way.
+        saving: u32,
+        loaded: bool,
+    }
+
+    thread_local! {
+        static MIRRORS: RefCell<HashMap<PathBuf, Mirror>> = RefCell::default();
+    }
+
+    fn with<T>(dir: &Path, f: impl FnOnce(&mut Mirror) -> T) -> T {
+        MIRRORS.with(|mirrors| f(mirrors.borrow_mut().entry(dir.to_owned()).or_default()))
+    }
+
+    /// The database a config dir's profile is kept in.
+    fn database(dir: &Path) -> String {
+        dir.display().to_string()
+    }
+
+    pub(super) fn read(dir: &Path) -> Result<Profile, Error> {
+        match with(dir, |mirror| mirror.json.clone()) {
+            None => Ok(Profile::default()),
+            Some(json) => serde_json::from_str(&json).map_err(|err| Error::Local {
+                message: format!("the profile in this browser is not valid: {err}"),
+            }),
+        }
+    }
+
+    pub(super) fn write(dir: &Path, profile: &Profile) -> Result<(), Error> {
+        let json = serde_json::to_string(profile).map_err(|err| Error::Local {
+            message: format!("encoding the profile: {err}"),
+        })?;
+        with(dir, |mirror| {
+            mirror.json = Some(json.clone());
+            mirror.version += 1;
+            mirror.changes += 1;
+            mirror.saving += 1;
+        });
+        let dir = dir.to_owned();
+        crate::rt::spawn(async move {
+            if let Err(err) = crate::web::save(&database(&dir), FILE, &json).await {
+                tracing::warn!("saving the profile in this browser: {err}");
+            }
+            with(&dir, |mirror| mirror.saving -= 1);
+        });
+        Ok(())
+    }
+
+    /// What [`lock`] holds: nothing, as the page has one thread, and tabs keep the last
+    /// change.
+    pub(crate) struct Locked;
+
+    /// Unlocking is nothing either; dropping the guard ends the change, as natively.
+    impl Drop for Locked {
+        fn drop(&mut self) {}
+    }
+
+    /// Locks nothing ([`Locked`]); fails until the profile was loaded.
+    pub(crate) fn lock(dir: &Path, _: &str) -> Result<Locked, String> {
+        if with(dir, |mirror| mirror.loaded) {
+            Ok(Locked)
+        } else {
+            Err("the profile is still loading from this browser's storage".to_owned())
+        }
+    }
+
+    pub(crate) fn stamp(dir: &Path) -> Option<u64> {
+        with(dir, |mirror| {
+            mirror.json.is_some().then_some(mirror.version)
+        })
+    }
+
+    /// Loads the profile saved in this browser into the mirror, unless it changed here
+    /// meanwhile, as that change is being saved.
+    pub(crate) async fn refresh(dir: &Path) -> Result<(), String> {
+        let changes = with(dir, |mirror| mirror.changes);
+        let loaded = crate::web::load(&database(dir), FILE).await?;
+        with(dir, |mirror| {
+            if mirror.changes != changes || mirror.saving > 0 {
+                return;
+            }
+            mirror.loaded = true;
+            if mirror.json != loaded {
+                mirror.json = loaded;
+                mirror.version += 1;
+            }
+        });
+        Ok(())
+    }
+
+    /// Waits until the profile was loaded once, so it may change; fails when this browser
+    /// keeps no IndexedDB for the page, as a private window may not.
+    pub(crate) async fn ready(dir: &Path) -> Result<(), Error> {
+        let mut tries = 0;
+        while !with(dir, |mirror| mirror.loaded) {
+            if let Err(err) = refresh(dir).await {
+                tries += 1;
+                if tries == 3 {
+                    return Err(Error::Local {
+                        message: format!("loading the profile from this browser: {err}"),
+                    });
+                }
+            }
+            crate::rt::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web::{lock, ready, refresh, stamp};
+#[cfg(target_arch = "wasm32")]
+use web::{read, write};
 
 #[cfg(test)]
 mod tests {

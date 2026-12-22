@@ -1,7 +1,7 @@
 //! Whether this process shares diagnostics, as the app's one switch sets it: through
 //! `herder-telemetry`, which sends only while it is on and only what it scrubs.
 
-use herder_telemetry::{Component, Telemetry};
+use crate::telemetry::{self, Component, Telemetry};
 
 /// What an app that shares diagnostics gives the client core, with [`set_diagnostics`]: its
 /// random install id and the write-only client keys its build was made with.
@@ -20,7 +20,7 @@ pub struct Diagnostics {
 /// every [`crate::Client`] in it. It is off until an app turns it on; turning it off stops
 /// sending at once, dropping whatever was not sent yet.
 pub fn set_diagnostics(diagnostics: Option<Diagnostics>) {
-    herder_telemetry::set(diagnostics.map(|diagnostics| Telemetry {
+    telemetry::set(diagnostics.map(|diagnostics| Telemetry {
         install_id: diagnostics.install_id,
         sentry_dsn: diagnostics.sentry_dsn,
         posthog_token: diagnostics.posthog_token,
@@ -33,9 +33,7 @@ pub(crate) fn command_span(
     command: &herder_protocol::CommandBody,
     app: Option<&str>,
 ) -> tracing::Span {
-    let command = herder_telemetry::variant(command);
-    let parent = app
-        .and_then(herder_telemetry::sentry_trace)
-        .unwrap_or_default();
+    let command = telemetry::variant(command);
+    let parent = app.and_then(telemetry::sentry_trace).unwrap_or_default();
     tracing::info_span!("command", command, sentry.trace = parent.as_str())
 }

@@ -182,6 +182,19 @@
 //! on: to the machine's certificate this device pinned and to this device's key
 //! ([`herder_protocol::bind_passkey_challenge`]). An app signs it as it is; the machine refuses
 //! it from any other device, and a fake machine's challenge signs nobody in on a real one.
+//!
+//! # Browsers
+//!
+//! The crate builds for `wasm32-unknown-unknown`, where a browser is a device like any other
+//! (`docs/specs/web-app.md`). Its tasks and timers run on the browser's event loop instead of
+//! a tokio runtime. Its only way out is the browser's WebSocket, so it reaches a machine at a
+//! `wss://` address, a tunnel's or one through which a hub is reached. The pinned mutual TLS,
+//! the WebSocket and the hello run inside that WebSocket's binary frames, as through a tunnel
+//! natively, and hub relay works on top. The profile, with each machine's device key, is kept
+//! in the browser's IndexedDB, in the database `config_dir` names, for the page's origin;
+//! signing in waits until it is loaded. What a browser cannot have is left out there: direct
+//! TCP, the gateway, WireGuard, a front door's sign-in, which the browser does with the proxy's
+//! own cookie, headers on a tunnel's upgrade, the offline cache and diagnostics.
 
 #![warn(missing_docs)]
 
@@ -199,11 +212,15 @@ mod link;
 mod offline;
 mod profile;
 mod relay;
+mod rt;
 mod sign_in;
 mod skills;
 mod supervisor;
+mod telemetry;
 mod terminal;
 mod tunnel;
+#[cfg(target_arch = "wasm32")]
+mod web;
 pub mod wireguard;
 
 use std::collections::HashMap;
@@ -222,7 +239,6 @@ use herder_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
-use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, warn};
 
@@ -236,6 +252,7 @@ pub use diagnostics::{Diagnostics, set_diagnostics};
 pub use gateway::GatewayState;
 pub use link::{FleetLink, FleetMachine, FleetPerson, LoginUri, OwnUri};
 use profile::SavedMachine;
+use rt::time::Instant;
 pub use sign_in::PendingSignIn;
 use supervisor::{Subscription, Supervisor};
 pub use terminal::{TerminalEvent, TerminalStream};
@@ -638,7 +655,7 @@ impl Client {
         client: String,
         authenticator: Option<Arc<dyn Authenticator>>,
     ) -> Result<Self, Error> {
-        if tokio::runtime::Handle::try_current().is_err() {
+        if !rt::available() {
             return Err(Error::Local {
                 message: "the client needs a tokio runtime".to_owned(),
             });
@@ -668,7 +685,7 @@ impl Client {
         *machines.lock().unwrap_or_else(PoisonError::into_inner) = started;
         tunnels.gateway.serve(Arc::clone(&changed));
         let library = Arc::default();
-        tokio::spawn(skills::run(
+        crate::rt::spawn(skills::run(
             Arc::clone(&library),
             Arc::downgrade(&machines),
             changed.subscribe(),
@@ -690,7 +707,7 @@ impl Client {
             wireguard_asked: Mutex::default(),
             tried: discover::Tried::default(),
         });
-        tokio::spawn(follow_profile(
+        crate::rt::spawn(follow_profile(
             Arc::downgrade(&inner),
             inner.stop.child_token(),
         ));
@@ -766,6 +783,8 @@ impl Client {
         passkeys: Vec<String>,
     ) -> Result<PendingSignIn, Error> {
         self.live()?;
+        #[cfg(target_arch = "wasm32")]
+        profile::ready(&self.inner.config_dir).await?;
         sign_in::start(self, machine, passkeys).await
     }
 
@@ -783,6 +802,8 @@ impl Client {
         shown: impl FnOnce(&str, Timestamp) + Send,
     ) -> Result<Machine, Error> {
         self.live()?;
+        #[cfg(target_arch = "wasm32")]
+        profile::ready(&self.inner.config_dir).await?;
         sign_in::log_in(self, machine, shown).await
     }
 
@@ -970,7 +991,7 @@ impl Client {
     /// The sign-in pass of `hub`, for [`Client::share`]; `None` when it runs no route a pass
     /// is for, and when it gives none, as an older hub or a failure.
     async fn sign_in_pass(&self, hub: &HostId) -> Option<SignInPass> {
-        let asked = tokio::time::timeout(
+        let asked = crate::rt::time::timeout(
             SHARE_TIMEOUT,
             self.send(hub.clone(), CommandBody::GetSignInPass),
         )
@@ -1009,16 +1030,18 @@ impl Client {
         let mut person: Option<FleetPerson> = None;
         let mut failure = None;
         for (host_id, _) in connected.into_iter().filter(|(_, id)| *id == me) {
-            let listed =
-                tokio::time::timeout(SHARE_TIMEOUT, self.send(host_id, CommandBody::ListPeople))
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(Error::Unreachable {
-                            message: format!(
-                                "the machine did not list its people within {SHARE_TIMEOUT:?}"
-                            ),
-                        })
-                    });
+            let listed = crate::rt::time::timeout(
+                SHARE_TIMEOUT,
+                self.send(host_id, CommandBody::ListPeople),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                Err(Error::Unreachable {
+                    message: format!(
+                        "the machine did not list its people within {SHARE_TIMEOUT:?}"
+                    ),
+                })
+            });
             let info = match listed {
                 Ok(CommandResult::People { people }) => {
                     people.into_iter().find(|info| info.person_id == me)
@@ -1439,7 +1462,7 @@ impl Client {
                 .library
                 .setting(&host_id, connection, url.clone());
         }
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         // How the latest send went, of the one or two a signed command takes.
         let sent = Mutex::new(supervisor::Sent::default());
         let result = self
@@ -1450,7 +1473,7 @@ impl Client {
                     let command = Command {
                         id: new_command_id(),
                         body,
-                        trace: herder_telemetry::traceparent(),
+                        trace: crate::telemetry::traceparent(),
                     };
                     let (answer, how) = machine.send_measured(command).await?;
                     *sent.lock().unwrap_or_else(PoisonError::into_inner) = how;
@@ -1459,10 +1482,10 @@ impl Client {
             })
             .await;
         let sent = sent.into_inner().unwrap_or_else(PoisonError::into_inner);
-        herder_telemetry::measure(
+        crate::telemetry::measure(
             "command",
             &[
-                ("command", herder_telemetry::variant(&body).into()),
+                ("command", crate::telemetry::variant(&body).into()),
                 ("ms", started.elapsed().into()),
                 ("queued_ms", sent.queued.into()),
                 ("wire_ms", sent.wire.into()),
@@ -2122,14 +2145,19 @@ impl Inner {
 /// dir paired, renamed, readdressed or forgot a machine, until the client stops.
 async fn follow_profile(inner: Weak<Inner>, stop: CancellationToken) {
     let mut seen = None;
-    let mut poll = tokio::time::interval(PROFILE_POLL);
-    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut poll = crate::rt::time::interval(PROFILE_POLL);
+    poll.set_missed_tick_behavior(crate::rt::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             () = stop.cancelled() => return,
             _ = poll.tick() => {}
         }
         let Some(inner) = inner.upgrade() else { return };
+        // A browser's profile is loaded from IndexedDB, then read as a file is.
+        #[cfg(target_arch = "wasm32")]
+        if let Err(err) = profile::refresh(&inner.config_dir).await {
+            warn!("loading the profile from this browser: {err}");
+        }
         let mut machines = inner.lock();
         // Read under the list's lock so a change of this client's own is never half seen.
         let stamp = profile::stamp(&inner.config_dir);
@@ -2193,7 +2221,7 @@ fn renew_relay_tokens(inner: &Arc<Inner>, machines: &[Arc<Supervisor>]) {
             asked.insert(machine.saved.host_id.clone(), (connection, Instant::now()));
         }
         let (weak, machine) = (Arc::downgrade(inner), Arc::clone(machine));
-        tokio::spawn(async move {
+        crate::rt::spawn(async move {
             let grant = match once(&machine, CommandBody::GetRelayToken).await {
                 Ok(CommandResult::RelayToken { grant }) => Some(grant),
                 Err(Error::Rejected { info }) if info.code == ErrorCode::Unsupported => None,
@@ -2214,6 +2242,10 @@ fn renew_relay_tokens(inner: &Arc<Inner>, machines: &[Arc<Supervisor>]) {
 /// that does not run it has this device forget its key and that address. A failure is logged
 /// and left until the next connection.
 fn keep_hub_wireguard(inner: &Arc<Inner>, machines: &[Arc<Supervisor>]) {
+    // A browser runs no WireGuard, so it enrolls in none.
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
     for machine in machines {
         // Only a hub runs herder's WireGuard; it says it is one with its status.
         let view = machine.view();
@@ -2232,7 +2264,7 @@ fn keep_hub_wireguard(inner: &Arc<Inner>, machines: &[Arc<Supervisor>]) {
             asked.insert(machine.saved.host_id.clone(), connection);
         }
         let (weak, machine) = (Arc::downgrade(inner), Arc::clone(machine));
-        tokio::spawn(async move {
+        crate::rt::spawn(async move {
             let hub = machine.saved.host_id.clone();
             let offer = match once(&machine, CommandBody::GetRemoteAccess).await {
                 Ok(CommandResult::RemoteAccess { remote_access }) => remote_access.wireguard,
@@ -2294,13 +2326,12 @@ fn keep_hub_wireguard(inner: &Arc<Inner>, machines: &[Arc<Supervisor>]) {
 /// Enrolls a WireGuard key made now with the hub `machine`: the enrollment, its private key
 /// in it.
 async fn enroll_hub_wireguard(machine: &Supervisor) -> Result<profile::HubEnrollment, Error> {
-    let key = herder_wireguard::Key::generate().map_err(|message| Error::Local { message })?;
-    let body = CommandBody::EnrollWireGuard {
-        public_key: key.public().to_base64(),
-    };
+    let (private_key, public_key) =
+        wireguard::generate_key().map_err(|message| Error::Local { message })?;
+    let body = CommandBody::EnrollWireGuard { public_key };
     match once(machine, body).await? {
         CommandResult::WireGuardEnrolled { enrollment } => Ok(profile::HubEnrollment {
-            private_key: key.to_base64(),
+            private_key,
             hub_public_key: enrollment.hub_public_key,
             endpoint: enrollment.endpoint,
             address: enrollment.address,
@@ -2348,7 +2379,7 @@ fn keep_push(inner: &Arc<Inner>, machines: &[Arc<Supervisor>]) {
             None => CommandBody::UnregisterPush,
         };
         let machine = Arc::clone(machine);
-        tokio::spawn(async move {
+        crate::rt::spawn(async move {
             if let Err(err) = once(&machine, body).await {
                 warn!(hub = %machine.saved.host_id, "cannot register for push notifications: {err}");
             }
@@ -2459,7 +2490,7 @@ async fn challenge(machine: &Supervisor) -> Result<PasskeyChallenge, Error> {
 }
 
 pub(crate) fn new_command_id() -> CommandId {
-    CommandId::new(ulid::Ulid::generate().to_string())
+    CommandId::new(crate::rt::ulid().to_string())
 }
 
 #[cfg(test)]

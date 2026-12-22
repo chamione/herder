@@ -14,24 +14,37 @@
 //! device reads them from the same profile, and its clients' connections and its own go
 //! through them there (`docs/remote-access.md`, The daemon is the brain).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::net::{IpAddr, SocketAddr};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
 use anyhow::{Context as _, anyhow};
+#[cfg(not(target_arch = "wasm32"))]
 use herder_wireguard::{KEEPALIVE, Key, TcpStream, Tunnel, TunnelConfig};
-use tokio::time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
 use base64::Engine as _;
+#[cfg(not(target_arch = "wasm32"))]
 use base64::engine::general_purpose::STANDARD;
 use herder_protocol::HostId;
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::Error;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::profile;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::rt::time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
 const LOCK: &str = "wireguard.lock";
 
 /// The tunnel id reserved for a hub's own WireGuard, as in `wg://hub/<address>` among the
@@ -70,6 +83,7 @@ pub enum WireGuardKind {
     },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use herder_wireguard::imported::{FILE, Imported, covers};
 
 /// `tunnel`, as the API shows it, without its keys.
@@ -85,6 +99,7 @@ pub(crate) fn view(tunnel: &Imported, up: bool) -> WireGuardTunnel {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The id a tunnel imported as `name` gets: its letters and digits, lowercase, with a hyphen
 /// for each run of anything else.
 pub(crate) fn id(name: &str) -> Result<String, String> {
@@ -110,6 +125,7 @@ pub(crate) fn id(name: &str) -> Result<String, String> {
     Ok(id)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// `text`, a `wg-quick` config, as a tunnel named `name`.
 pub(crate) fn parse(name: &str, text: &str) -> Result<Imported, String> {
     let id = id(name)?;
@@ -212,6 +228,7 @@ pub(crate) fn parse(name: &str, text: &str) -> Result<Imported, String> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// `value`, a WireGuard key: 32 bytes in base64.
 fn key(value: &str) -> Result<String, String> {
     match STANDARD.decode(value) {
@@ -220,6 +237,7 @@ fn key(value: &str) -> Result<String, String> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// `value`, an address with an optional prefix length, as CIDR with one.
 fn cidr(value: &str) -> Result<String, String> {
     let (ip, prefix) = match value.split_once('/') {
@@ -240,6 +258,7 @@ fn cidr(value: &str) -> Result<String, String> {
     Ok(format!("{ip}/{prefix}"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// `value`, a server's `host:port`.
 fn endpoint(value: &str) -> Result<String, String> {
     match value.rsplit_once(':') {
@@ -252,11 +271,13 @@ fn endpoint(value: &str) -> Result<String, String> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The tunnels imported in `dir`; none when the file does not exist yet.
 pub(crate) fn load(dir: &Path) -> Result<Vec<Imported>, Error> {
     herder_wireguard::imported::load(dir).map_err(|message| Error::Local { message })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Applies `change` to the tunnels imported in `dir` and saves them, under an exclusive lock
 /// every client sharing `dir` takes. Nothing is saved when `change` fails.
 pub(crate) fn update<T>(
@@ -276,9 +297,19 @@ pub(crate) fn update<T>(
     Ok(changed)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+/// A new WireGuard key pair, base64: the private key, and the public one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn generate_key() -> Result<(String, String), String> {
+    let key = Key::generate()?;
+    Ok((key.to_base64(), key.public().to_base64()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 /// How long a tunnel no connection uses stays up: long enough for a reconnect to find it.
 const IDLE: Duration = Duration::from_secs(30);
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The tunnels up now, opened by the first connection through each and closed once none has
 /// used it for 30 s: nothing of a tunnel runs while no route through it is in use.
 ///
@@ -294,11 +325,13 @@ pub struct Tunnels {
     admitted: Mutex<Option<[u8; 32]>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The SHA-256 of `key`.
 fn digest(key: &str) -> [u8; 32] {
     <sha2::Sha256 as sha2::Digest>::digest(key.as_bytes()).into()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Up {
     tunnel: Arc<Tunnel>,
     /// What it was opened with, keys included: one imported or enrolled again since opens it
@@ -308,6 +341,7 @@ struct Up {
     idle_since: Option<Instant>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Tunnels {
     /// The tunnels of the configs imported in `config_dir`, and of the hubs enrolled with in
     /// its profile.
@@ -570,6 +604,7 @@ impl Tunnels {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The `host:port` a tunnel URL (`wss://`, `ws://`) or a relay's (`relay+wss://`) opens its
 /// socket to; `None` for any other address.
 fn socket_under(address: &str) -> Option<String> {
@@ -585,16 +620,112 @@ fn socket_under(address: &str) -> Option<String> {
     ))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// What names the tunnel to the hub `hub`'s WireGuard among the tunnels up: no imported id
 /// has a `/`.
 fn hub_key(hub: &HostId) -> String {
     format!("{HUB}/{hub}")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// What `herder-wireguard` opens a tunnel with, from an imported config.
 fn tunnel_config(config: &Imported) -> anyhow::Result<TunnelConfig> {
     config.tunnel_config().map_err(|err| anyhow!(err))
 }
+
+/// A browser runs no WireGuard: it reaches machines only by WebSocket, so it imports no
+/// tunnel and keeps none up. The client's calls find none.
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use std::path::{Path, PathBuf};
+
+    use herder_protocol::HostId;
+
+    use crate::Error;
+    use crate::tunnel::Io;
+
+    /// Why nothing of WireGuard works here.
+    const NONE: &str = "a browser runs no WireGuard; use the apps for it";
+
+    /// An imported tunnel, of which a browser has none.
+    pub(crate) struct Imported {
+        pub(crate) id: String,
+        pub(crate) name: String,
+        pub(crate) endpoint: String,
+        pub(crate) addresses: Vec<String>,
+        pub(crate) allowed_ips: Vec<String>,
+    }
+
+    /// No tunnel covers anything in a browser.
+    pub(crate) fn covers(_: &str, _: std::net::IpAddr) -> bool {
+        false
+    }
+
+    pub(crate) fn generate_key() -> Result<(String, String), String> {
+        Err(NONE.to_owned())
+    }
+
+    pub(crate) fn parse(_: &str, _: &str) -> Result<Imported, String> {
+        Err(NONE.to_owned())
+    }
+
+    pub(crate) fn load(_: &Path) -> Result<Vec<Imported>, Error> {
+        Ok(Vec::new())
+    }
+
+    pub(crate) fn update<T>(
+        _: &Path,
+        _: impl FnOnce(&mut Vec<Imported>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        Err(Error::Local {
+            message: NONE.to_owned(),
+        })
+    }
+
+    /// The tunnels up now: none, and the daemon on the device: none either.
+    pub(crate) struct Tunnels {
+        pub(crate) gateway: crate::gateway::Gateway,
+    }
+
+    impl Tunnels {
+        pub(crate) fn new(_: PathBuf) -> Self {
+            Self {
+                gateway: crate::gateway::Gateway,
+            }
+        }
+
+        pub(crate) async fn connect(&self, _: &str, _: &str) -> anyhow::Result<Box<dyn Io>> {
+            anyhow::bail!(NONE)
+        }
+
+        pub(crate) async fn connect_hub(&self, _: &HostId, _: &str) -> anyhow::Result<Box<dyn Io>> {
+            anyhow::bail!(NONE)
+        }
+
+        pub(crate) async fn connect_pass(
+            &self,
+            _: &herder_protocol::WireGuardPass,
+            _: &str,
+        ) -> anyhow::Result<Box<dyn Io>> {
+            anyhow::bail!(NONE)
+        }
+
+        pub(crate) fn close_idle(&self) {}
+
+        pub(crate) fn roam(&self) {}
+
+        pub(crate) fn is_up(&self, _: &str) -> bool {
+            false
+        }
+
+        pub(crate) fn is_hub_up(&self, _: &HostId) -> bool {
+            false
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web::{Imported, Tunnels, covers, generate_key, load, parse, update};
 
 #[cfg(test)]
 mod tests {

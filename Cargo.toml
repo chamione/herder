@@ -32,6 +32,10 @@ encre-css = "0.21"
 flate2 = "1"
 frankenstein = { version = "0.54", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# Randomness in the browser, for ring (0.2) and the WebSocket handshake's keys and ulid (0.4).
+getrandom = { version = "0.4", features = ["wasm_js"] }
+getrandom-02 = { package = "getrandom", version = "0.2", features = ["js"] }
+gloo-timers = { version = "0.3", features = ["futures"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
 herder-adapters = { path = "crates/herder-adapters" }
 herder-client-core = { path = "crates/herder-client-core" }
@@ -54,6 +58,7 @@ insta = "1"
 jiff = { version = "1.0", features = ["serde", "tzdb-bundle-always"] }
 # Rewrites published HTML pages: lucide placeholders to SVG, Tailwind CSS into the head.
 lol_html = "3"
+js-sys = "0.3"
 jsonschema = { version = "0.66", default-features = false }
 nix = { version = "0.32", features = ["fs", "hostname", "net", "poll", "signal"] }
 # Published artifacts on disk or S3-compatible storage. S3 signs with ring and sends through
@@ -73,9 +78,14 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem
 regex = "1"
 ring = "0.17"
 rpassword = "7"
+# rustls's clock in the browser.
+rustls-pki-types = { version = "1", features = ["web"] }
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 schemars = "1.2"
+# Browser futures and streams are single-threaded; this lets herder-client-core keep its
+# `Send` bounds on wasm32, where there is only one thread.
+send_wrapper = { version = "0.6", features = ["futures"] }
 semver = "1"
 # ureq and rustls with ring, as the rest of herder sends with; no debug images, whose paths
 # name the user's files.
@@ -109,6 +119,9 @@ ureq = "~3.5"
 uniffi = "0.33"
 url = "2"
 uuid = { version = "1", features = ["v4", "v7"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+wasm-bindgen-test = "0.3"
 # 0.6 verifies with RustCrypto; 0.5 needs OpenSSL, which no herder build links. The daemon
 # keeps passkeys as WebAuthn's portable credential id and COSE key, and rebuilds webauthn-rs's
 # credential from them to verify: that needs its credential internals, the CBOR codec its COSE
@@ -117,6 +130,8 @@ uuid = { version = "1", features = ["v4", "v7"] }
 # of them, which takes the state's serialisation.
 webauthn-rs = { version = "0.6.1-dev", features = ["conditional-ui", "danger-allow-state-serialisation", "danger-credential-internals"] }
 webauthn-rs-proto = "=0.6.1-dev"
+web-sys = { version = "0.3", features = ["BinaryType", "CloseEvent", "DomException", "Event", "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode", "IdbVersionChangeEvent", "MessageEvent", "WebSocket", "Window", "WorkerGlobalScope"] }
+web-time = "1"
 webpki-roots = "1"
 
 # Line tables keep backtraces readable; full debug info would double each worktree's
