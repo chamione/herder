@@ -59,7 +59,8 @@ pub use event::{
     Mergeable, PrState, PullRequest, ReviewStatus, Route, SessionStatus, TitleSource, TurnError,
 };
 pub use hub_sessions::{
-    HubMachine, HubSessions, HubSessionsOutcome, HubSessionsRequest, SessionMessage,
+    HubMachine, HubSessions, HubSessionsOutcome, HubSessionsRequest, SessionAnswer,
+    SessionAnswerBody, SessionAnswerOutcome, SessionAnswerResult, SessionMessage,
     SessionMessageOutcome, SessionMessageRefusal, SessionMessageResult,
 };
 pub use ids::{

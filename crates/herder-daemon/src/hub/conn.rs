@@ -861,6 +861,8 @@ async fn receive(
                 shared.agents.prompted(host, result);
                 continue;
             }
+            // Answers to sessions on other machines are taken from P39.9 on (#1279).
+            Ok(HostMessage::SessionAnswer(_) | HostMessage::SessionAnswerResult(_)) => continue,
             Ok(HostMessage::Unknown) => continue,
             Err(err) => return fail(ws, bad(&err)).await,
         };

@@ -337,6 +337,34 @@
       ]
     },
     {
+      "description": "An agent's answer, from another machine, to a question or an approval request of a\nsession of this host; answered with [`HostMessage::SessionAnswerResult`].",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session_answer"
+        }
+      },
+      "$ref": "#/$defs/SessionAnswer",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "How a [`HostMessage::SessionAnswer`] went.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session_answer_result"
+        }
+      },
+      "$ref": "#/$defs/SessionAnswerResult",
+      "required": [
+        "type"
+      ]
+    },
+    {
       "description": "The answer to a [`HostMessage::PersonalAgentCommand`].",
       "type": "object",
       "properties": {
@@ -3530,6 +3558,148 @@
     "SecretValue": {
       "description": "A secret's value. Its `Debug` never shows it, so logging a message that carries one leaks\nnothing; read it with [`Self::expose`].",
       "type": "string"
+    },
+    "SessionAnswer": {
+      "description": "An agent's answer to a question or an approval request of a session on another machine,\nas its `command` `answer_question` or `answer_approval` gives it.",
+      "type": "object",
+      "properties": {
+        "answer": {
+          "description": "The answer.",
+          "$ref": "#/$defs/SessionAnswerBody"
+        },
+        "person": {
+          "description": "The person the agent acts for: the receiving host answers only for a person with a\nrole there, as that person.",
+          "$ref": "#/$defs/PersonId"
+        },
+        "request_id": {
+          "description": "Chosen by the sender to match the result: the sending host's own when it sends it, the\nhub's when the hub forwards it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "session_id": {
+          "description": "The session that asked.",
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "request_id",
+        "person",
+        "session_id",
+        "answer"
+      ]
+    },
+    "SessionAnswerBody": {
+      "description": "What a [`SessionAnswer`] answers.",
+      "oneOf": [
+        {
+          "description": "A question.",
+          "type": "object",
+          "properties": {
+            "answer": {
+              "description": "The answer.",
+              "$ref": "#/$defs/Answer"
+            },
+            "question_id": {
+              "description": "The question.",
+              "$ref": "#/$defs/QuestionId"
+            },
+            "type": {
+              "type": "string",
+              "const": "question"
+            }
+          },
+          "required": [
+            "type",
+            "question_id",
+            "answer"
+          ]
+        },
+        {
+          "description": "An approval request.",
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "description": "The request.",
+              "$ref": "#/$defs/ApprovalId"
+            },
+            "decision": {
+              "description": "The decision.",
+              "$ref": "#/$defs/ApprovalDecision"
+            },
+            "type": {
+              "type": "string",
+              "const": "approval"
+            }
+          },
+          "required": [
+            "type",
+            "approval_id",
+            "decision"
+          ]
+        }
+      ]
+    },
+    "SessionAnswerOutcome": {
+      "description": "What became of a [`SessionAnswer`].",
+      "oneOf": [
+        {
+          "description": "The session took the answer.",
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "answered"
+            }
+          },
+          "required": [
+            "outcome"
+          ]
+        },
+        {
+          "description": "It was not taken.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "description": "What happened, for the agent.",
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "refused"
+            },
+            "reason": {
+              "description": "Why: `not_found` also for a question or request the session does not have, and\n`not_allowed` also for one already answered.",
+              "$ref": "#/$defs/SessionMessageRefusal"
+            }
+          },
+          "required": [
+            "outcome",
+            "reason",
+            "message"
+          ]
+        }
+      ]
+    },
+    "SessionAnswerResult": {
+      "description": "How a [`SessionAnswer`] went: the receiving host's answer, or the hub's own when it could\nnot forward it.",
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "description": "What happened.",
+          "$ref": "#/$defs/SessionAnswerOutcome"
+        },
+        "request_id": {
+          "description": "The answer's `request_id`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "request_id",
+        "outcome"
+      ]
     },
     "SessionId": {
       "description": "Identifies a session; a ULID string, opaque to receivers.",

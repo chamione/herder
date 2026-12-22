@@ -1087,6 +1087,9 @@ impl Link {
             | HubMessage::RunWithdrawn { .. }
             | HubMessage::StartPlacedSession(_)
             | HubMessage::StartPersonalAgent(_)
+            // Answers to sessions on other machines are taken from P39.9 on (#1279).
+            | HubMessage::SessionAnswer(_)
+            | HubMessage::SessionAnswerResult(_)
             | HubMessage::Unknown => {}
             // Children on other machines are taken before.
             HubMessage::SpawnChild(_)
