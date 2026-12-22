@@ -11,9 +11,10 @@
 use std::time::Duration;
 
 use herder_protocol::{
-    CommandBody, CommandResult, ErrorInfo, EventBody, ItemBody, LedgerEntrySpec, LedgerSession,
-    LedgerStatus, PermissionMode, PersonId, PersonalAgentCommandBody, PersonalAgentStart,
-    PlacementSpec, PlacementState, ScheduleCommandBody, SessionId, UserId,
+    CommandBody, CommandResult, ErrorInfo, EventBody, FactId, ItemBody, LedgerEntrySpec,
+    LedgerSession, LedgerStatus, PermissionMode, PersonId, PersonalAgentCommandBody,
+    PersonalAgentStart, PersonalFact, PlacementSpec, PlacementState, ScheduleCommandBody,
+    SessionId, UserId,
 };
 use herder_store::Session;
 use herder_tasktools::{
@@ -25,6 +26,7 @@ use herder_tasktools::{
 use super::hub_work::HubWork;
 use super::tasks::tool_error;
 use super::{CreateRequest, SessionManager};
+use crate::hub::personal_agent::one_line;
 use crate::hub::schedules::cap_permission;
 
 /// How long `start_session` waits for the hub to place a session on another machine.
@@ -251,16 +253,10 @@ impl SessionManager {
         else {
             return Err(unexpected("get_personal_memory"));
         };
-        // A new fact is the last one with its text.
         let fact_id = match input.action {
-            MemoryAction::Remember => input.fact_id.or_else(|| {
-                let text = input.text.as_deref().map(str::trim);
-                facts
-                    .iter()
-                    .rev()
-                    .find(|fact| Some(fact.text.as_str()) == text)
-                    .map(|fact| fact.id.clone())
-            }),
+            MemoryAction::Remember => input
+                .fact_id
+                .or_else(|| remembered(&facts, input.text.as_deref().unwrap_or_default())),
             _ => None,
         };
         Ok(MemoryOutput { fact_id, facts })
@@ -590,6 +586,17 @@ fn cut(text: &str, chars: usize) -> String {
     }
 }
 
+/// The fact `remember` kept for `text`: the last one with its text, on one line as the hub
+/// keeps it.
+fn remembered(facts: &[PersonalFact], text: &str) -> Option<FactId> {
+    let text = one_line(text);
+    facts
+        .iter()
+        .rev()
+        .find(|fact| fact.text == text)
+        .map(|fact| fact.id.clone())
+}
+
 fn invalid(message: &str) -> ToolError {
     ToolError::new(ErrorCode::InvalidArguments, message)
 }
@@ -613,6 +620,25 @@ mod tests {
         assert!(plain.ends_with("Your name is Collie."));
         let asked = brief("Rex", "Reply in Lithuanian.\n");
         assert!(asked.ends_with("ask every personal agent on it:\n\nReply in Lithuanian."));
+    }
+
+    #[test]
+    fn a_remembered_fact_is_found_by_its_text_on_one_line() {
+        let fact = |id: &str, text: &str| PersonalFact {
+            id: FactId::new(id),
+            text: text.to_owned(),
+            learned_at: jiff::Timestamp::UNIX_EPOCH,
+        };
+        let facts = [
+            fact("old", "Prefers squash merges"),
+            fact("other", "Lives in Vilnius"),
+            fact("new", "Prefers squash merges"),
+        ];
+        assert_eq!(
+            remembered(&facts, "  Prefers  squash\nmerges "),
+            Some(FactId::new("new"))
+        );
+        assert_eq!(remembered(&facts, "Prefers rebase"), None);
     }
 
     #[test]
