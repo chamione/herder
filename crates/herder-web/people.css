@@ -9,76 +9,21 @@
   text-align: center;
 }
 
-/* Sheets: a dialog over the dimmed window; from the bottom, full width, in a narrow one. */
+/* Sheets are settings.css's; a sheet opened from a page escapes its column, and a people sheet
+   has a line under its title. */
 
-.sheet-backdrop,
 .pane-body > .sheet-backdrop {
-  position: fixed;
-  inset: 0;
   width: auto;
   max-width: none;
   margin: 0;
-  z-index: 20;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: color-mix(in srgb, #000 38%, transparent);
 }
 
-.sheet {
-  width: 100%;
-  max-width: 520px;
-  max-height: calc(100vh - 48px);
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--popover, var(--card));
-  color: var(--popover-foreground, var(--card-foreground));
-  box-shadow: 0 20px 60px color-mix(in srgb, #000 30%, transparent);
-  overflow: hidden;
-}
-
-.sheet-header {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 16px 18px 8px;
-}
-
-.sheet-header > div {
-  flex: 1;
-  min-width: 0;
-}
-
-.sheet-header h2 {
-  font-size: 17px;
-  letter-spacing: -0.01em;
-  overflow-wrap: anywhere;
-}
-
-.sheet-header .secondary-text {
-  margin-top: 2px;
+.sheet-header .sheet-subtitle {
+  grid-column: 1 / -1;
+  text-align: center;
   font-size: 13px;
-}
-
-.sheet-header .close {
-  width: 32px;
-  height: 32px;
-  flex: none;
-  border-radius: 50%;
-  font-size: 20px;
-  line-height: 1;
   color: var(--muted-foreground);
-  background: var(--muted);
-}
-
-.sheet-body {
-  padding: 8px 18px 18px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  overflow-wrap: anywhere;
 }
 
 .sheet-foot,
@@ -567,24 +512,10 @@ textarea.link {
 }
 
 @media (max-width: 720px) {
-  .sheet-backdrop,
-  .pane-body > .sheet-backdrop {
-    display: flex;
-    flex-direction: column;
-    justify-content: flex-end;
-    padding: 0;
-  }
-
   .segment {
     font-size: 13px;
     white-space: nowrap;
     padding: 0 4px;
-  }
-
-  .sheet {
-    max-width: none;
-    max-height: 92vh;
-    border-radius: 14px 14px 0 0;
   }
 
   .sheet-foot,
