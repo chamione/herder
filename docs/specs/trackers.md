@@ -1,0 +1,156 @@
+# P42 · Basecamp and Jira tasks
+
+Work comes from the trackers people already use. A person sees every Basecamp to-do and Jira
+issue assigned to them in one **Tasks** screen and starts a session on one with a click.
+Tasks handed to the agent, assigned to a "herder" person in Basecamp or matched by a project's
+JQL in Jira, start on their own. herder posts the session link when a task starts, and the PR
+link and a summary when it ends, then hands the task back to whoever created it.
+
+Each herder project can take its work from Basecamp, from Jira, or from both.
+
+## Decisions
+
+### Trackers and connections
+
+- Basecamp (API version 4) and Jira **Cloud** land together. Jira Server and Data Center are
+  not supported.
+- Both trackers are **hub integrations**, as Scheduled jobs is (P36.11): a **Basecamp** row
+  and a **Jira** row in Integrations, off by default. Turning one on picks the hub and ticks
+  the machines, owned by the hub's owners, that run its tasks. Every machine starts unticked.
+- There are two kinds of connection, both kept on the hub as hub secrets:
+  - **Your connection.** Each herder person connects their own Basecamp or Jira account. It
+    lists the tasks assigned to them and posts back on tasks they start in projects that have
+    no project connection.
+  - **Project connection.** An owner connects a dedicated **herder** account once for each
+    tracker. It may be a paid seat. It finds and runs agent tasks, and it posts every comment
+    on linked projects, so the posts come from "herder" and not from a person.
+- Both trackers connect with **OAuth 2**: Basecamp through 37signals Launchpad, Jira through
+  Atlassian OAuth 2.0 (3LO). The hub receives the callback and refreshes the tokens. A Jira
+  **API token** with its email is also accepted for the project connection, since it does not
+  expire.
+- Clients never see a tracker token. Only the hub uses them.
+
+### Sources
+
+- A herder project has a list of **sources**. Each source is `{tracker, tracker project,
+  optional filter}`. For Basecamp the filter is one to-do list. For Jira it is a JQL query.
+- One herder project may have several sources. A tracker project feeds **one** herder project
+  only.
+- That is the whole configuration: there are no rules, field mappings or status mappings.
+
+### What a task is for
+
+- **Assigned to me:** every open task assigned to you, across all your tracker projects,
+  linked or not. These start only when you click **Start**.
+- **For the agent:** these start on their own (below).
+  - **Basecamp:** a to-do in a source's project (and its list, if one is set) assigned to the
+    project connection's person.
+  - **Jira:** an issue in the source's project matched by its JQL. The default is
+    `labels = herder OR assignee = currentUser()`, where `currentUser()` is the project
+    connection's account.
+
+### Finding work
+
+- The hub **polls** each enabled tracker every **60 seconds**. There are no webhooks: they
+  would need the hub reachable from the internet and a registration for each project, and
+  polling needs neither.
+- A poll that fails, for example because a token expired or the tracker returned an error,
+  marks the integration's status with the error and is retried on the next poll. It never
+  stops a running task.
+
+### Running a task
+
+- Every task becomes a **hub work run** (P36), placed, leased, taken over and failed over as
+  job runs are. A task run belongs to no job: the run says which task it is for (tracker, task
+  id, URL) and is shown on the task, not in a job's history.
+- **Auto pickup:** each new agent task in a source becomes a run in that source's herder
+  project. Each project sets:
+  - **At once:** how many of its agent tasks may run at the same time. The default is **2**,
+    and further tasks wait as queued.
+  - **Provider, model and account:** the project's defaults unless set.
+  - **Permission mode:** the default is full. Each machine's `max_permission` still caps it.
+- **Start by hand:** **Start** on a task makes a run the same way, acting for the person who
+  clicked it. For a task in a tracker project no herder project is linked to, Start first asks
+  for the herder project.
+  - Hand starts do not count toward **At once**.
+  - Start runs a task again even if herder ran it before.
+- Agent tasks run acting for the owner who made the project connection.
+
+### The prompt
+
+- The session's first prompt comes from a template. herder ships a default, and each project
+  may replace it with its own text.
+- The placeholders are `{title}`, `{url}`, `{description}`, `{comments}`, `{attachments}` and
+  `{tracker}`. They are replaced as plain text: there are no conditionals and no template
+  language. `{attachments}` lists each attachment's name and URL.
+- The default says: this is a `{tracker}` task at `{url}`; do it, open a PR for it following
+  the repository's AGENTS.md, and finish with a short summary, which is posted on the task.
+
+### Writing back
+
+- **When a run starts**, herder comments on the task with the session's link.
+- **When it ends with a PR**, herder comments with the PR's link and the session's final
+  message as the summary. It then **hands the task back** to whoever created it:
+  - **Basecamp:** it assigns the to-do to its creator in place of the herder person.
+  - **Jira:** it assigns the issue to its reporter and removes the `herder` label if the issue
+    has it.
+- **Who posts:** the project connection on linked projects, and the person's own connection
+  on tasks started by hand in tracker projects with no project connection.
+- herder never completes, closes or moves a task's status. People do that once the work is
+  reviewed.
+
+### No double pickup, failures and changes
+
+- The hub records every task it has picked up, by tracker and task id. Auto pickup never takes
+  the same task twice, even after it is handed back and assigned to herder again. To have the
+  agent try again, a person clicks **Start**.
+- **Failure:** a run that fails, or ends without a PR, is retried **once** as a new run. If the
+  retry also fails, herder comments with the reason and the session link, and hands the task
+  back as above.
+- **Changes during a run:** a task completed, deleted or reassigned in the tracker while its
+  run is going keeps running. The Tasks screen shows "Closed in tracker" on it, and herder
+  posts nothing more to the task.
+- **Questions:** an agent's questions and approvals go to **Needs you**, as for any session.
+  Replying through task comments is not part of P42.
+
+### Where people see it
+
+- A top-level **Tasks** screen has two sections, **Assigned to me** and **For the agent**,
+  each grouped by herder project, with unlinked tracker projects last.
+  - Each task shows its tracker, title and state: new, queued, running (with the session's
+    link), PR open (with the PR's link), failed, or closed in tracker.
+  - **Start** sits on tasks that are not running.
+- A project shows a small count of its open agent tasks, which opens Tasks filtered to that
+  project.
+- The **Basecamp** and **Jira** integration pages hold your connection, the project
+  connection, the machine checkboxes and turning the integration off. A project's settings hold
+  its sources, its template, **At once**, provider, model, account and permission mode.
+- These screens come to the Mac, iPhone and Linux apps. On the web they are `todo` until P40
+  picks them up. The TUI does not get them in P42.
+
+### Defaults set while writing the spec
+
+The owner has not reviewed these yet. Change them here before they are built:
+
+- **OAuth apps:** each hub's owner registers their own Basecamp and Atlassian OAuth app, with
+  the hub's public address as its callback, and stores the client id and secret as hub secrets.
+  herder ships no shared OAuth app, because that would need a client secret shared by every
+  hub. The integration page walks the owner through it. A hub with no public address can still
+  use a Jira API token for the project connection, but cannot connect Basecamp.
+- Only owners turn the integrations on, make project connections and edit sources. Members
+  connect their own accounts, see their own tasks and start them.
+- Members see **For the agent** for the projects they can see.
+- The task record is kept as long as the source exists.
+
+## Work items
+
+| Item | Scope |
+| --- | --- |
+| [P42.1 · [CONTRACT] Tracker tasks in the protocol and hub store](https://github.com/herder-sh/herder/issues/1320) | Protocol: tracker connections (yours and the project's), sources on projects, tasks and their states, Start, the integrations' settings, and runs that carry a task in place of a job. Hub store: connections (secret references), sources, picked-up tasks and task runs. |
+| [P42.2 · Tracker OAuth on the hub](https://github.com/herder-sh/herder/issues/1321) | OAuth for Basecamp and Jira through the owner's own OAuth apps: the authorize link, the hub's callback, token storage as hub secrets, refresh, and disconnect. Jira API tokens for the project connection. |
+| [P42.3 · Basecamp client](https://github.com/herder-sh/herder/issues/1322) | List to-dos assigned to a person across projects or in a source; read a to-do's description, comments and attachments; comment; reassign. Tested against recorded fixtures. |
+| [P42.4 · Jira client](https://github.com/herder-sh/herder/issues/1323) | The same for Jira Cloud, using JQL, and removing a label. Tested against recorded fixtures. |
+| [P42.5 · The hub runs agent tasks](https://github.com/herder-sh/herder/issues/1324) | Polling, the picked-up record, **At once**, the prompt template, task runs placed as P36 runs, writing back, handing back, retry once, and "closed in tracker". Tests with the fake adapter and fake trackers. |
+| [P42.6 · Start a task by hand](https://github.com/herder-sh/herder/issues/1325) | Your assigned tasks across trackers, Start acting for the person, the project picker for unlinked tracker projects, and writing back through the person's connection. |
+| [P42.7 · Basecamp and Jira in Integrations](https://github.com/herder-sh/herder/issues/1326) | Integration pages on Mac, iPhone and Linux: connections, machines, turning on and off. Project settings: sources, template, **At once**, provider, model, account and permission. `docs/screens.toml` entries, with web as `todo`. |
+| [P42.8 · The Tasks screen](https://github.com/herder-sh/herder/issues/1327) | The Tasks screen and the project count on Mac, iPhone and Linux. `docs/screens.toml` entries, with web as `todo`. |
