@@ -299,3 +299,29 @@ async fn checkpoints_are_pushed_and_pruned_on_the_remote_without_branches_or_hoo
     assert!(ran.is_empty(), "hooks ran: {ran:?}");
     assert!(!repo.config.dir.join("01SESSION/01TURNC.bundle").exists());
 }
+
+#[tokio::test]
+async fn publishing_leaves_the_checkpoints_for_children_to_their_own_push() {
+    let repo = Repo::new();
+    let path = repo.path();
+    let bare = repo.origin();
+    let child = SessionId::new("01CHILD");
+    let spawn = spawn_ref(&session(), &child);
+    // A spawn checkpoint made but not yet pushed: its own push, racing a turn's, would find
+    // the ref already taken on `origin`.
+    sh(&path, &["update-ref", &spawn, "HEAD"]);
+    // One `push_spawn` pushed, and since gone here: not pruned from `origin`.
+    let gone = spawn_ref(&session(), &SessionId::new("01GONE"));
+    sh(
+        &path,
+        &["push", "--quiet", "origin", &format!("HEAD:{gone}")],
+    );
+
+    repo.snapshot("01TURNA").await;
+    assert_eq!(repo.publish("01TURNA").await, Published::Pushed);
+
+    assert_eq!(
+        sh(&bare, &["for-each-ref", "--format=%(refname)"]),
+        format!("refs/herder/01SESSION/01TURNA\n{gone}")
+    );
+}
