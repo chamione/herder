@@ -46,6 +46,11 @@ const CLAUDE: &[CatalogModel] = &[
         detail: None,
     },
     CatalogModel {
+        id: "claude-mythos-5-2",
+        name: "Claude Mythos 5.2",
+        detail: Some("Verified organizations only"),
+    },
+    CatalogModel {
         id: "claude-haiku-5-5",
         name: "Claude Haiku 5.5",
         detail: Some("Fastest"),
@@ -417,5 +422,16 @@ pub(crate) mod tests {
         let entry = catalog_entry(&Provider::Cursor).unwrap();
         assert!(entry.models.len() > 1);
         assert!(entry.models.iter().any(|model| model.id == "composer-2.5"));
+    }
+
+    #[test]
+    fn claude_offers_mythos_and_says_who_can_use_it() {
+        let entry = catalog_entry(&Provider::Claude).unwrap();
+        let mythos = entry
+            .models
+            .iter()
+            .find(|model| model.id == "claude-mythos-5-2")
+            .unwrap();
+        assert_eq!(mythos.detail, Some("Verified organizations only"));
     }
 }

@@ -12,7 +12,8 @@ struct ModelCatalogTests {
             offersDefault: false)
         #expect(groups.map(\.provider) == ["claude", "codex", "zed"])
         #expect(groups[0].models.map(\.id) == [
-            "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-haiku-5-5",
+            "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-mythos-5-2",
+            "claude-haiku-5-5",
             "claude-3-7", "claude-opus-4-1",
         ])
         #expect(groups[1].models.map(\.id) == ["gpt-6.1-sol", "gpt-6-luna"])
@@ -48,6 +49,7 @@ struct ModelCatalogTests {
         #expect(ModelCatalog.name("claude-opus-4-5", provider: "claude") == "Claude Opus 4.5")
         #expect(ModelCatalog.name("claude-sonnet-4-5-20250929", provider: "claude") == "Claude Sonnet 4.5")
         #expect(ModelCatalog.name("claude-opus-4", provider: "claude") == "Claude Opus 4")
+        #expect(ModelCatalog.name("claude-mythos-5-1", provider: "claude") == "Claude Mythos 5.1")
         #expect(ModelCatalog.name("claude-sonnet-4-5-20250929-preview", provider: "claude")
             == "claude-sonnet-4-5-20250929-preview")
         #expect(ModelCatalog.name("", provider: "opencode") == "OpenCode default")

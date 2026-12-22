@@ -42,6 +42,9 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-fable-5-2", claude(8.0, 40.0, 0.2)),
     ("claude-fable-5-1", claude(10.0, 50.0, 0.25)),
     ("claude-fable-5", claude(10.0, 50.0, 1.0)),
+    ("claude-mythos-5-2", claude(8.0, 40.0, 0.2)),
+    ("claude-mythos-5-1", claude(10.0, 50.0, 0.25)),
+    ("claude-mythos-5", claude(10.0, 50.0, 1.0)),
     ("claude-opus-5-6", claude(4.0, 20.0, 0.2)),
     ("claude-opus-5-5", claude(4.0, 20.0, 0.2)),
     ("claude-opus-5", claude(5.0, 25.0, 0.5)),
@@ -142,6 +145,19 @@ mod tests {
             estimate("gpt-5-mini", &usage()),
             estimate("gpt-5", &usage())
         );
+    }
+
+    #[test]
+    fn mythos_costs_what_the_fable_of_its_version_costs() {
+        for (mythos, fable) in [
+            ("claude-mythos-5-2", "claude-fable-5-2"),
+            ("claude-mythos-5-1", "claude-fable-5-1"),
+            ("claude-mythos-5", "claude-fable-5"),
+        ] {
+            let cost = estimate(mythos, &usage());
+            assert!(cost.is_some(), "{mythos}");
+            assert_eq!(cost, estimate(fable, &usage()), "{mythos}");
+        }
     }
 
     #[test]

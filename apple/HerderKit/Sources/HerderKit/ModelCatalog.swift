@@ -20,6 +20,7 @@ enum ModelCatalog {
                 Model(id: "claude-opus-5-6", name: "Claude Opus 5.6", detail: "Most capable"),
                 Model(id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", detail: "Fast, for everyday work"),
                 Model(id: "claude-fable-5-2", name: "Claude Fable 5.2"),
+                Model(id: "claude-mythos-5-2", name: "Claude Mythos 5.2", detail: "Verified organizations only"),
                 Model(id: "claude-haiku-5-5", name: "Claude Haiku 5.5", detail: "Fastest"),
             ]
         case "codex":
@@ -69,7 +70,7 @@ enum ModelCatalog {
     /// the current ones; nil for any other id.
     private static func claudeName(_ id: String) -> String? {
         var parts = id.split(separator: "-").map(String.init)
-        guard parts.count >= 3, parts[0] == "claude", ["opus", "sonnet", "haiku", "fable"].contains(parts[1]) else {
+        guard parts.count >= 3, parts[0] == "claude", ["opus", "sonnet", "haiku", "fable", "mythos"].contains(parts[1]) else {
             return nil
         }
         if let last = parts.last, last.count == 8, last.allSatisfy(\.isNumber) { parts.removeLast() }
