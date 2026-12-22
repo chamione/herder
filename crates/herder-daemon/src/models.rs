@@ -285,19 +285,21 @@ fn newest<'a>(source: &'a Source, family: &str) -> Option<&'a Model> {
         .copied()
 }
 
-/// The cached catalog at `path`, and whether it is older than [`MAX_AGE`]; `None` when there is
-/// none or it cannot be read.
-pub fn load(path: &Path) -> Option<(Catalog, bool)> {
+/// The cached catalog at `path`; `None` when there is none or it cannot be read.
+pub fn load(path: &Path) -> Option<Catalog> {
     let text = std::fs::read_to_string(path).ok()?;
-    let catalog = serde_json::from_str(&text)
+    serde_json::from_str(&text)
         .map_err(|err| debug!("ignoring the model catalog {}: {err}", path.display()))
-        .ok()?;
-    let stale = std::fs::metadata(path)
+        .ok()
+}
+
+/// Whether the catalog cached at `path` is missing or older than [`MAX_AGE`].
+fn stale(path: &Path) -> bool {
+    std::fs::metadata(path)
         .and_then(|meta| meta.modified())
         .ok()
         .and_then(|at| SystemTime::now().duration_since(at).ok())
-        .is_none_or(|age| age > MAX_AGE);
-    Some((catalog, stale))
+        .is_none_or(|age| age > MAX_AGE)
 }
 
 /// Fetches the catalog from `url` and caches it at `path`. Blocks on the network.
@@ -328,45 +330,41 @@ pub fn apply(catalog: &Catalog, providers: &Providers) {
     providers.set_models(catalog.offered());
 }
 
-/// Uses the catalog cached at `path` at once, then fetches it from [`URL`] whenever it is older
-/// than [`MAX_AGE`], until `shutdown`. A failed fetch keeps the last catalog.
+/// Uses the catalog cached at `path` at once, then [`refresh`]es it from [`URL`] every
+/// [`CHECK_INTERVAL`], until `shutdown`.
 pub async fn run(
     path: PathBuf,
     providers: Providers,
     shutdown: tokio_util::sync::CancellationToken,
 ) {
-    let mut stale = match load(&path) {
-        Some((catalog, stale)) => {
-            apply(&catalog, &providers);
-            stale
-        }
-        None => true,
-    };
+    if let Some(catalog) = load(&path) {
+        apply(&catalog, &providers);
+    }
     let start = tokio::time::Instant::now() + FIRST_CHECK;
     let mut every = tokio::time::interval_at(start, CHECK_INTERVAL);
     loop {
         tokio::select! {
             () = shutdown.cancelled() => return,
-            _ = every.tick() => {}
+            _ = every.tick() => refresh(URL, &path, &providers).await,
         }
-        if !stale {
-            stale = load(&path).is_none_or(|(_, stale)| stale);
-            if !stale {
-                continue;
-            }
-        }
-        let fetched = {
-            let path = path.clone();
-            tokio::task::spawn_blocking(move || fetch(URL, &path)).await
-        };
-        match fetched {
-            Ok(Ok(catalog)) => {
-                apply(&catalog, &providers);
-                stale = false;
-            }
-            Ok(Err(err)) => debug!("cannot fetch the model catalog: {err}"),
-            Err(err) => debug!("the model catalog fetch failed: {err}"),
-        }
+    }
+}
+
+/// Fetches the catalog from `url` into `path` and uses it, when the cached one is missing or
+/// older than [`MAX_AGE`] and this host has a provider CLI to offer models for. A failed fetch
+/// keeps the last catalog.
+async fn refresh(url: &str, path: &Path, providers: &Providers) {
+    if !stale(path) || !providers.snapshot().iter().any(|status| status.installed) {
+        return;
+    }
+    let fetched = {
+        let (url, path) = (url.to_owned(), path.to_owned());
+        tokio::task::spawn_blocking(move || fetch(&url, &path)).await
+    };
+    match fetched {
+        Ok(Ok(catalog)) => apply(&catalog, providers),
+        Ok(Err(err)) => debug!("cannot fetch the model catalog: {err}"),
+        Err(err) => debug!("the model catalog fetch failed: {err}"),
     }
 }
 
@@ -481,11 +479,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("models.json");
         assert!(load(&path).is_none());
+        assert!(stale(&path));
         let fetched = fetch(&serve(RECORDED), &path).unwrap();
         assert_eq!(fetched, catalog());
-        let (cached, stale) = load(&path).unwrap();
-        assert_eq!(cached, fetched);
-        assert!(!stale);
+        assert_eq!(load(&path), Some(fetched));
+        assert!(!stale(&path));
         let old = SystemTime::now() - MAX_AGE - Duration::from_secs(60);
         std::fs::File::options()
             .write(true)
@@ -493,6 +491,53 @@ mod tests {
             .unwrap()
             .set_modified(old)
             .unwrap();
-        assert!(load(&path).unwrap().1);
+        assert!(stale(&path));
+    }
+
+    /// Providers with a fake Claude CLI that answers `--version` when `installed`, and every
+    /// other provider's CLI missing, whatever this machine has on `PATH`.
+    fn providers(dir: &Path, installed: bool) -> Providers {
+        let claude = dir.join("claude");
+        if installed {
+            std::fs::write(&claude, "#!/bin/sh\necho 2.1.0\n").unwrap();
+            let mut permissions = std::fs::metadata(&claude).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+            std::fs::set_permissions(&claude, permissions).unwrap();
+        }
+        let mut binaries: HashMap<Provider, PathBuf> = crate::accounts::PROVIDERS
+            .iter()
+            .map(|provider| (provider.clone(), dir.join(provider.as_str())))
+            .collect();
+        binaries.insert(Provider::Claude, claude);
+        Providers::new(binaries, crate::accounts::Clis::new())
+    }
+
+    fn claude_models(providers: &Providers) -> Vec<ProviderModel> {
+        providers
+            .snapshot()
+            .into_iter()
+            .find(|status| status.provider == Provider::Claude)
+            .unwrap()
+            .models
+    }
+
+    #[tokio::test]
+    async fn a_host_with_a_provider_cli_fetches_the_catalog_and_offers_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("models.json");
+        let providers = providers(dir.path(), true);
+        refresh(&serve(RECORDED), &path, &providers).await;
+        assert!(path.exists());
+        assert_eq!(claude_models(&providers)[0].id, "opus");
+    }
+
+    #[tokio::test]
+    async fn a_host_without_a_provider_cli_fetches_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("models.json");
+        let providers = providers(dir.path(), false);
+        refresh(&serve(RECORDED), &path, &providers).await;
+        assert!(!path.exists());
+        assert!(claude_models(&providers).is_empty());
     }
 }
