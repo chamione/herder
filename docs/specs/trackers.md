@@ -244,6 +244,69 @@ The owner has not reviewed these yet. Change them here before they are built:
   connected anew.
 - **Disconnect** deletes the connection and its tokens' secret, API tokens included.
 
+### Decided in P42.5
+
+- **The poll.** Every 60 seconds the hub lists the agent's open tasks in each source of each
+  tracker that is on and has a project connection: Basecamp's to-dos assigned to the project
+  connection's person in the source's project and list, Jira's issues the source's JQL
+  matches whose status is not in the Done category. Each new one is recorded in
+  `picked_tasks` at once. A source whose listing fails sets the integration's `error`, kept
+  in memory, until a poll lists every source; the other sources are still picked up from.
+- **The queue.** A picked-up task with no run is queued. `picked_tasks` is the queue, oldest
+  first, so a restart loses none. A project's running agent tasks are its picked-up tasks
+  whose latest run is pending or running and not started by hand. While there are fewer than
+  **At once**, the oldest queued task's details are read and its run is made. A queued task
+  that left the agent's tasks before its turn, or that the tracker no longer has, gets a
+  `skipped` run noting it was closed in tracker, and never runs.
+- **Task runs and the clock.** A task's run has no deadline: it waits for a machine, and the
+  task shows queued. It is offered while its tracker's integration is on, whatever Scheduled
+  jobs' switch says, and a host that stops renewing its lease loses it to a takeover, as for
+  a job. Placement is a job's (`Machines::AlwaysOn`), and the machine must also have the
+  person the run acts for on it.
+- **Acting for `person`.** A host runs an offer that names a `person` as that person, who
+  must be an owner or member of the host (otherwise it declines), authorized by their role
+  as a placed session is. Job runs, which name none, still run as the host's first owner.
+- **The prompt.** `{tracker}` is `Basecamp` or `Jira`; `{comments}` is each comment as
+  `author: text`, blank lines apart; `{attachments}` is a `- name: url` line each;
+  `{description}`, `{comments}` and `{attachments}` are `None.` when empty. Placeholders are
+  replaced in one pass, so text inside a value is never replaced again, and any other
+  `{...}` stays as written.
+- **The outcome.** When a task's run ends, the hub waits up to 60 seconds for the host to
+  replicate the session at rest. The pull request is the session's latest tracked one, else
+  the last pull request address in its final message; the summary is the final assistant
+  message. A run is a success when it is `done` with a pull request, which is kept in
+  `task_runs.pr_url`.
+- **The comments** come from the project connection: "herder started working on this task:
+  <link>" (or "herder is trying this task again: <link>" for the retry), "herder opened a pull
+  request for this task: <url>" with "Summary:" and the final message, and "herder could not
+  finish this task: <why>. The session: <link>" with the agent's last message. The session
+  link is `herder://session?host=<host>&session=<session>`, which opens the herder app. A
+  takeover posts no second start comment; the hub keeps which runs it commented on in
+  memory, so a takeover after the hub restarted may post one.
+- **The retry** is a new run with `retry_of` set, the same prompt and settings, made as soon
+  as the first ends; it counts toward **At once**. The first failure posts nothing.
+- **Closed in tracker.** A picked-up task whose run is queued or going and that a successful
+  poll of its source no longer lists is closed in tracker: completed, deleted, reassigned or,
+  in Jira, no longer matched by the JQL. When a run ends, the hub also lists its source again
+  before writing back; a tracker it cannot reach closes nothing. A run that ends on a task
+  closed in tracker is not retried, posts nothing and hands nothing back; its `message` ends
+  with "closed in tracker", so Tasks still shows it so after a restart.
+- **While an integration is off** its queue does not move, its pending runs are not offered,
+  and the end of a run that was going posts nothing.
+- **Commands.** `get_tracker_integration` and `set_tracker_integration` stay P42.2's; their
+  answer carries the latest poll's `error` while the integration is on, and turning one on
+  polls at once. The hub answers `get_task_settings`, `set_task_settings` (refusing an
+  `at_once` of 0 and a Basecamp source whose project or list is not an id with
+  `bad_request`, and a tracker project another herder project has with `conflict`; a change
+  polls at once), and `list_tasks` with the **For the agent** section: every picked-up task of
+  a tracker that is on, by herder project. Members see every project's agent tasks, as the
+  hub shows them every session. **Assigned to me** and `start_task` are P42.6's; until they
+  and `list_tracker_projects` are built, those commands are refused with `unsupported`.
+- **Credentials.** Every tracker call takes the project connection's credential from
+  `Trackers::credential` (P42.2) at the time. The Basecamp person whose to-dos are the agent's
+  is the connection's `account_id`; a Jira issue's page is under the API token's site, or the
+  OAuth connection's `site`.
+
 ## Work items
 
 | Item | Scope |

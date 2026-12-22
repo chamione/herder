@@ -68,6 +68,8 @@ pub(crate) struct Fleet {
     agents: Arc<super::personal_agents::PersonalAgents>,
     /// The hub's sign-ins to Basecamp and Jira.
     trackers: Arc<crate::trackers::auth::Trackers>,
+    /// The Basecamp and Jira tasks the hub runs.
+    tasks: Arc<super::tasks::Tasks>,
 }
 
 /// How often at most clients get the hub's status.
@@ -92,6 +94,11 @@ impl Fleet {
             Arc::clone(&store),
             secrets_key.clone(),
         ));
+        let tasks = Arc::new(super::tasks::Tasks::new(
+            Arc::clone(&store),
+            Arc::clone(&schedules),
+            Arc::clone(&trackers),
+        ));
         Self {
             store,
             fanout,
@@ -109,6 +116,7 @@ impl Fleet {
             placements,
             agents,
             trackers,
+            tasks,
         }
     }
 
@@ -120,6 +128,11 @@ impl Fleet {
     /// Each person's personal agent.
     pub(crate) fn agents(&self) -> &Arc<super::personal_agents::PersonalAgents> {
         &self.agents
+    }
+
+    /// The Basecamp and Jira tasks the hub runs.
+    pub(crate) fn tasks(&self) -> &Arc<super::tasks::Tasks> {
+        &self.tasks
     }
 
     /// Enrolls `public_key`, a WireGuard public key in base64, as device `device`'s with the
@@ -697,14 +710,19 @@ impl Backend for Fleet {
                     ));
                 };
                 let public_url = self.web.get().and_then(|web| web.public_url());
-                return self.trackers.command(person, command, public_url).await;
+                let set = matches!(command, CommandBody::SetTrackerIntegration { .. });
+                let result = self.trackers.command(person, command, public_url).await;
+                if set {
+                    self.tasks.wake();
+                }
+                // The integration shows why the latest poll failed.
+                return result.map(|result| self.tasks.with_poll_error(result));
             }
-            // Basecamp and Jira tasks are not run yet (P42.5 and P42.6).
-            CommandBody::ListTrackerProjects { .. }
-            | CommandBody::GetTaskSettings { .. }
+            CommandBody::GetTaskSettings { .. }
             | CommandBody::SetTaskSettings { .. }
-            | CommandBody::ListTasks
-            | CommandBody::StartTask { .. } => {
+            | CommandBody::ListTasks => return self.tasks.command(command).await,
+            // Starting a task by hand is P42.6's.
+            CommandBody::ListTrackerProjects { .. } | CommandBody::StartTask { .. } => {
                 return Err(error(
                     ErrorCode::Unsupported,
                     "Basecamp and Jira tasks are not available on this hub yet".into(),

@@ -1,0 +1,5 @@
+# A tracker task's run whose agent ends without a pull request.
+{"expect": {"type": "send_prompt", "turn_id": "turn", "text": "Jira: Crash on start"}}
+{"emit": {"type": "turn_started", "turn_id": "turn"}}
+{"emit": {"type": "item_completed", "item": {"id": "item-1", "turn_id": "turn", "body": {"type": "assistant_message", "text": "I could not reproduce the crash."}}}}
+{"emit": {"type": "turn_completed", "turn_id": "turn"}}

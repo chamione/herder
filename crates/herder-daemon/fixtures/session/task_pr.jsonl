@@ -1,0 +1,5 @@
+# A tracker task's run whose agent opens a pull request and sums up.
+{"expect": {"type": "send_prompt", "turn_id": "turn", "text": "Basecamp: Fix the login redirect"}}
+{"emit": {"type": "turn_started", "turn_id": "turn"}}
+{"emit": {"type": "item_completed", "item": {"id": "item-1", "turn_id": "turn", "body": {"type": "assistant_message", "text": "Fixed the redirect in https://github.com/org/app/pull/7."}}}}
+{"emit": {"type": "turn_completed", "turn_id": "turn"}}

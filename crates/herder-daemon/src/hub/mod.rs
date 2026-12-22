@@ -86,6 +86,7 @@ pub(crate) mod schedules;
 mod secrets;
 mod sign_in;
 mod store;
+mod tasks;
 pub(crate) mod upgrade;
 mod web;
 mod web_admin;
@@ -113,7 +114,10 @@ pub use replicator::{Replicator, WakeOnEvent};
 pub use retention::{Admin, Forgot, PRUNE_EVERY};
 pub use schedules::{Clock, LEASE, RENEW_EVERY};
 pub use secrets::{KEY_ENV as SECRETS_KEY_ENV, SecretsKey};
-pub use store::{HostRecord, HubStore, Kept, Outcome, Result as StoreResult, TrackerLink};
+pub use store::{
+    HostRecord, HubStore, Kept, Outcome, PickedTask, Result as StoreResult, TaskRunSpec,
+    TrackerLink,
+};
 
 use crate::auth::{self, Auth};
 use crate::config::Retention;
@@ -176,6 +180,8 @@ struct Shared {
     placements: Arc<placements::Placements>,
     /// Each person's personal agent.
     agents: Arc<personal_agents::PersonalAgents>,
+    /// The Basecamp and Jira tasks the hub runs.
+    tasks: Arc<tasks::Tasks>,
 }
 
 impl Shared {
@@ -228,6 +234,7 @@ impl Server {
             Arc::clone(&placements),
         );
         let agents = Arc::clone(fleet.agents());
+        let tasks = Arc::clone(fleet.tasks());
         let host_id = host.id.clone();
         let children = children::Children::new(Arc::clone(&store), Arc::clone(&schedules));
         let pusher = push::Pusher::new(Arc::clone(&auth), Arc::clone(&store));
@@ -284,6 +291,7 @@ impl Server {
                 session_messages: hub_sessions::SessionMessages::default(),
                 placements,
                 agents,
+                tasks,
             }),
         }
     }
@@ -310,6 +318,19 @@ impl Server {
         );
         web.artifacts.send_replace(Some(artifacts));
         Ok(edits)
+    }
+
+    /// Polls the trackers every `poll_every`, instead of every minute, and waits up to
+    /// `grace` for what a task run's session left; for tests.
+    #[doc(hidden)]
+    pub fn tracker_timing(&self, poll_every: Duration, grace: Duration) {
+        self.shared.tasks.set_timing(poll_every, grace);
+    }
+
+    /// Calls Basecamp's API at `url` instead of Basecamp's own; for tests against a fake.
+    #[doc(hidden)]
+    pub fn use_basecamp_api(&self, url: &str) {
+        self.shared.tasks.use_basecamp_api(url);
     }
 
     /// Answers clients' settings commands with `settings`; once per server.
@@ -444,6 +465,7 @@ impl Server {
         tokio::spawn(Arc::clone(&self.shared.schedules).run(shutdown.child_token()));
         tokio::spawn(Arc::clone(&self.shared.placements).run(shutdown.child_token()));
         tokio::spawn(Arc::clone(&self.shared.agents).run(shutdown.child_token()));
+        tokio::spawn(Arc::clone(&self.shared.tasks).run(shutdown.child_token()));
         let flusher = tokio::spawn({
             let fanout = Arc::clone(&self.shared.fanout);
             let shutdown = shutdown.clone();

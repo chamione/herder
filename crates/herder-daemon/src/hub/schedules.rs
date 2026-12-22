@@ -30,6 +30,12 @@
 //! that is marked 24/7, has the job's project, meets its needs and has a usable account of its
 //! provider ([`eligible`], [`Machines::AlwaysOn`]).
 //!
+//! A Basecamp or Jira task's run (`docs/specs/trackers.md`) is a run like a job's, made by
+//! [`super::tasks`]: placed, leased and taken over the same way, acting for the person it
+//! names. It has no deadline, and it is offered while its tracker's integration is on,
+//! whatever Scheduled jobs' switch says. Its start and end go to [`super::tasks`] to write
+//! back on the task ([`TaskRunEvent`]).
+//!
 //! The same placement serves the hub's other work over another set of machines
 //! ([`Machines`]): personal agents go to the same 24/7 machines, and a session a person asks
 //! for on the best machine to a 24/7 machine they are on, or any they are on while none of
@@ -43,13 +49,14 @@ use herder_protocol::{
     CommandBody, CommandResult, ErrorCode, ErrorInfo, HostFacts, HostId, HostMessage, HubMessage,
     Need, PermissionMode, PersonId, ProjectId, Provider, ReleaseReason, Role, RunFor, RunId,
     RunOffer, RunState, RunUpdate, Schedule, ScheduleId, ScheduleRun, ScheduleSpec,
-    ScheduleSummary, ScheduleTime, ScheduledJobs, Timestamp, UserId, WaitReason,
+    ScheduleSummary, ScheduleTime, ScheduledJobs, Timestamp, Tracker, UserId, WaitReason,
 };
 use jiff::SignedDuration;
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+use super::store::TaskRunSpec;
 use super::{HubStore, blocking};
 use crate::auth::Auth;
 use crate::fanout::Fanout;
@@ -92,6 +99,23 @@ pub(crate) struct Schedules {
     state: Mutex<State>,
     /// Told of each run a host reports ended, with its job.
     ended: OnceLock<mpsc::UnboundedSender<(Schedule, ScheduleRun)>>,
+    /// Told of each tracker task's run a host reports started or ended.
+    task_runs: OnceLock<mpsc::UnboundedSender<TaskRunEvent>>,
+}
+
+/// What a host reported of a tracker task's run (P42.5), for the hub's tasks to write back.
+#[derive(Clone, Debug)]
+pub(crate) enum TaskRunEvent {
+    /// Its session started, which the run now names.
+    Started(ScheduleRun),
+    /// It ended, done or failed.
+    Ended(ScheduleRun),
+}
+
+/// A pending run with what it runs: a job's, or a tracker task's.
+enum Pending {
+    Job(Schedule),
+    Task(TaskRunSpec),
 }
 
 #[derive(Default)]
@@ -217,6 +241,7 @@ impl Schedules {
             fanout,
             clock: OnceLock::new(),
             ended: OnceLock::new(),
+            task_runs: OnceLock::new(),
             wake: Notify::new(),
             state: Mutex::new(state),
         }
@@ -229,7 +254,8 @@ impl Schedules {
             .map_err(|_| anyhow::anyhow!("the hub's clock is set already"))
     }
 
-    fn now(&self) -> Timestamp {
+    /// The time scheduled and tracker task runs are told by.
+    pub(crate) fn now(&self) -> Timestamp {
         self.clock
             .get()
             .map_or_else(Timestamp::now, |clock| clock())
@@ -272,11 +298,8 @@ impl Schedules {
             let state = self.lock();
             (state.since.clone(), state.enabled_at)
         };
-        // Off, the clock fires, ends and offers nothing.
-        let Some(enabled_at) = enabled_at else {
-            self.publish().await;
-            return Ok(());
-        };
+        // Off, the clock fires, ends and offers no job's run; a tracker task's runs go on while
+        // its tracker's integration is on.
         let Advanced { ended, pending } = blocking(&self.store, move |store| {
             advance(store, now, enabled_at, &since)
         })
@@ -303,9 +326,9 @@ impl Schedules {
         }
     }
 
-    /// Offers each of `pending`, with its job, that has no open offer to the host [`place`]
-    /// picks, if any.
-    fn dispatch(&self, pending: Vec<(Schedule, ScheduleRun)>) {
+    /// Offers each of `pending`, with what it runs, that has no open offer to the host
+    /// [`place`] picks, if any. [`advance`] left out the runs whose integration is off.
+    fn dispatch(&self, pending: Vec<(Pending, ScheduleRun)>) {
         let owners = self.owners();
         let mut state = self.lock();
         let now = tokio::time::Instant::now();
@@ -313,16 +336,12 @@ impl Schedules {
             hosts,
             offers,
             declined,
-            enabled_at,
             ..
         } = &mut *state;
-        if enabled_at.is_none() {
-            return;
-        }
         let pending_ids: HashSet<&RunId> = pending.iter().map(|(_, run)| &run.run_id).collect();
         offers.retain(|run_id, _| pending_ids.contains(run_id));
         declined.retain(|run_id, _| pending_ids.contains(run_id));
-        for (job, run) in &pending {
+        for (what, run) in &pending {
             if let Some(offer) = offers.get(&run.run_id) {
                 if offer.until > now {
                     continue;
@@ -341,8 +360,16 @@ impl Schedules {
                 .iter()
                 .filter(|(host, connected)| !passed.contains_key(*host) && !connected.exhausted)
                 .filter_map(|(host, connected)| Some((host, connected.facts.as_ref()?)));
-            let Some(host) = place(candidates, &owners, Machines::AlwaysOn, work_of(&job.spec))
-            else {
+            let work = match what {
+                Pending::Job(job) => work_of(&job.spec),
+                Pending::Task(spec) => Work {
+                    project_id: Some(&spec.project_id),
+                    provider: spec.provider.as_ref(),
+                    needs: &[],
+                    person: Some(&spec.person_id),
+                },
+            };
+            let Some(host) = place(candidates, &owners, Machines::AlwaysOn, work) else {
                 continue;
             };
             let Some(connected) = hosts.get(&host) else {
@@ -352,22 +379,40 @@ impl Schedules {
                 .facts
                 .as_ref()
                 .map_or(PermissionMode::FullAccess, |facts| facts.max_permission);
-            let offer = RunOffer {
-                run_id: run.run_id.clone(),
-                run_for: RunFor::Job(job.schedule_id.clone()),
-                name: job.spec.name.clone(),
-                prompt: job.spec.prompt.clone(),
-                project_id: job.spec.project_id.clone(),
-                provider: job.spec.provider.clone(),
-                model: job.spec.model.clone(),
-                account_id: None,
-                permission: cap_permission(PermissionMode::FullAccess, cap),
-                person: None,
-                // A run another host held is a takeover, from its last pushed checkpoint.
-                checkpoint: run
-                    .host_id
-                    .as_ref()
-                    .map(|_| checkpoint::run_ref(&run.run_id)),
+            // A run another host held is a takeover, from its last pushed checkpoint.
+            let checkpoint = run
+                .host_id
+                .as_ref()
+                .map(|_| checkpoint::run_ref(&run.run_id));
+            let offer = match what {
+                Pending::Job(job) => RunOffer {
+                    run_id: run.run_id.clone(),
+                    run_for: RunFor::Job(job.schedule_id.clone()),
+                    name: job.spec.name.clone(),
+                    prompt: job.spec.prompt.clone(),
+                    project_id: job.spec.project_id.clone(),
+                    provider: job.spec.provider.clone(),
+                    model: job.spec.model.clone(),
+                    account_id: None,
+                    permission: cap_permission(PermissionMode::FullAccess, cap),
+                    person: None,
+                    checkpoint,
+                },
+                // A task's run acts for the person it is for: the owner who made the project
+                // connection, or who started it by hand.
+                Pending::Task(spec) => RunOffer {
+                    run_id: run.run_id.clone(),
+                    run_for: run.run_for.clone(),
+                    name: spec.title.clone(),
+                    prompt: spec.prompt.clone(),
+                    project_id: spec.project_id.clone(),
+                    provider: spec.provider.clone(),
+                    model: spec.model.clone(),
+                    account_id: spec.account_id.clone(),
+                    permission: cap_permission(spec.permission, cap),
+                    person: Some(spec.person_id.clone()),
+                    checkpoint,
+                },
             };
             if connected.sender.send(HubMessage::OfferRun(offer)).is_ok() {
                 info!(run_id = %run.run_id, host_id = %host, "run offered");
@@ -529,16 +574,16 @@ impl Schedules {
         })
     }
 
-    /// Records what `host` reports of a run it holds, and tells [`Self::on_run_end`] of one
-    /// that ended.
+    /// Records what `host` reports of a run it holds, and tells [`Self::on_run_end`] of a
+    /// job's run that ended, and [`Self::on_task_run`] of a task's run that started or ended.
     async fn update(&self, host: &HostId, run_id: RunId, update: RunUpdate) -> anyhow::Result<()> {
         let (holder, now) = (host.clone(), self.now());
-        let ended = blocking(&self.store, move |store| {
+        let reported = blocking(&self.store, move |store| {
             let Some(mut run) = store.run(&run_id)? else {
-                return Ok(None);
+                return Ok((None, None));
             };
             if run.state != RunState::Running || run.host_id.as_ref() != Some(&holder) {
-                return Ok(None);
+                return Ok((None, None));
             }
             let ends = !matches!(update, RunUpdate::Started { .. });
             match update {
@@ -549,20 +594,36 @@ impl Schedules {
                 }
             }
             store.put_run(&run)?;
-            if !ends {
-                return Ok(None);
+            match run.run_for.schedule_id() {
+                // A tracker task's run is in no job.
+                None if ends => Ok((None, Some(TaskRunEvent::Ended(run)))),
+                None => Ok((None, Some(TaskRunEvent::Started(run)))),
+                Some(schedule_id) if ends => {
+                    Ok((store.schedule(schedule_id)?.map(|job| (job, run)), None))
+                }
+                Some(_) => Ok((None, None)),
             }
-            // A tracker task's run ends in no job (P42.5).
-            let Some(schedule_id) = run.run_for.schedule_id() else {
-                return Ok(None);
-            };
-            Ok(store.schedule(schedule_id)?.map(|job| (job, run)))
         })
         .await?;
-        if let (Some(ended), Some(tell)) = (ended, self.ended.get()) {
+        // A job's run that ended, or what a task's run did.
+        let (job_ended, task_run) = reported;
+        if let (Some(ended), Some(tell)) = (job_ended, self.ended.get()) {
             let _ = tell.send(ended);
         }
+        if let (Some(event), Some(tell)) = (task_run, self.task_runs.get()) {
+            let _ = tell.send(event);
+        }
         Ok(())
+    }
+
+    /// Tells `events` of each tracker task's run a host reports started or ended; once.
+    pub(crate) fn on_task_run(&self, events: mpsc::UnboundedSender<TaskRunEvent>) {
+        let _ = self.task_runs.set(events);
+    }
+
+    /// Looks for work now, as after a change: a task run just queued, say.
+    pub(crate) fn wake(&self) {
+        self.wake.notify_one();
     }
 
     /// Tells `ended` of each run a host reports done or failed, with its job; once.
@@ -902,19 +963,27 @@ fn work_of(spec: &ScheduleSpec) -> Work<'_> {
 struct Advanced {
     /// The runs it ended or took from their host, each with the host that held it, to tell.
     ended: Vec<(RunId, Option<HostId>)>,
-    /// Every run still pending, with its job, oldest first.
-    pending: Vec<(Schedule, ScheduleRun)>,
+    /// Every run still pending that may be offered, with what it runs, oldest first.
+    pending: Vec<(Pending, ScheduleRun)>,
 }
 
 /// Fires due jobs and ends the runs whose time ran out, as of `now`; fires of a job before
 /// `enabled_at`, when the integration came on, or its time in `since` are not caught up.
+/// While Scheduled jobs is off (`enabled_at` absent) no job fires and no job's run is ended or
+/// offered. A tracker task's run has no deadline: it waits for a machine, and is offered
+/// while its tracker's integration is on. Either is taken from a host that stopped renewing
+/// its lease.
 fn advance(
     store: &mut HubStore,
     now: Timestamp,
-    enabled_at: Timestamp,
+    enabled_at: Option<Timestamp>,
     since: &HashMap<ScheduleId, Timestamp>,
 ) -> super::store::Result<Advanced> {
-    let jobs = store.schedules()?;
+    let jobs = match enabled_at {
+        Some(_) => store.schedules()?,
+        None => Vec::new(),
+    };
+    let enabled_at = enabled_at.unwrap_or(now);
     for job in jobs.iter().filter(|job| !job.paused) {
         let last = store
             .runs(&job.schedule_id)?
@@ -950,17 +1019,21 @@ fn advance(
         .collect();
     let mut ended = Vec::new();
     let mut pending = Vec::new();
+    let mut trackers_on = HashSet::new();
+    for tracker in [Tracker::Basecamp, Tracker::Jira] {
+        if store.tracker_integration(tracker)?.is_some() {
+            trackers_on.insert(tracker);
+        }
+    }
     for mut run in store.active_runs()? {
-        // A tracker task's run is no job's: the hub does not run those yet (P42.5).
-        let Some(job) = run.run_for.schedule_id().and_then(|id| jobs.get(id)) else {
-            continue;
+        let job = match &run.run_for {
+            RunFor::Job(id) => match jobs.get(id) {
+                Some(job) => Some(job),
+                // Its job is gone, or Scheduled jobs is off.
+                None => continue,
+            },
+            RunFor::Task(_) => None,
         };
-        let deadline =
-            SignedDuration::from_secs(i64::try_from(job.spec.deadline_secs).unwrap_or(i64::MAX));
-        let overdue = run
-            .fired_at
-            .saturating_add(deadline)
-            .is_ok_and(|end| end <= now);
         if run.state == RunState::Running && run.lease_until.is_some_and(|until| until <= now) {
             let host = run.host_id.clone();
             info!(run_id = %run.run_id, host_id = ?host, "the run's host stopped renewing its lease");
@@ -972,6 +1045,21 @@ fn advance(
             store.put_run(&run)?;
             ended.push((run.run_id.clone(), host));
         }
+        let Some(job) = job else {
+            if let (RunState::Pending, RunFor::Task(task)) = (run.state, &run.run_for)
+                && trackers_on.contains(&task.tracker)
+                && let Some(spec) = store.task_run(&run.run_id)?
+            {
+                pending.push((Pending::Task(spec), run));
+            }
+            continue;
+        };
+        let deadline =
+            SignedDuration::from_secs(i64::try_from(job.spec.deadline_secs).unwrap_or(i64::MAX));
+        let overdue = run
+            .fired_at
+            .saturating_add(deadline)
+            .is_ok_and(|end| end <= now);
         match run.state {
             RunState::Pending if overdue => {
                 // A run a host started, then lost, failed; one none took was missed.
@@ -988,7 +1076,7 @@ fn advance(
                 store.put_run(&run)?;
                 ended.push((run.run_id, None));
             }
-            RunState::Pending => pending.push((job.clone(), run)),
+            RunState::Pending => pending.push((Pending::Job(job.clone()), run)),
             _ => {}
         }
     }
@@ -1988,10 +2076,10 @@ mod tests {
             .unwrap();
         let since = HashMap::new();
         let on = at("2027-01-01T00:00:00Z");
-        let advanced = advance(&mut store, at("2027-01-15T03:04:59Z"), on, &since).unwrap();
+        let advanced = advance(&mut store, at("2027-01-15T03:04:59Z"), Some(on), &since).unwrap();
         assert!(advanced.ended.is_empty(), "not while the lease lasts");
 
-        let advanced = advance(&mut store, at("2027-01-15T03:05:00Z"), on, &since).unwrap();
+        let advanced = advance(&mut store, at("2027-01-15T03:05:00Z"), Some(on), &since).unwrap();
         assert_eq!(
             advanced.ended,
             [(RunId::new("in-time"), Some(HostId::new("laptop")))],
@@ -2008,7 +2096,7 @@ mod tests {
         assert_eq!(advanced.pending.len(), 1, "it is offered again");
 
         // No host took it over before its deadline, 03:30.
-        advance(&mut store, at("2027-01-15T03:30:00Z"), on, &since).unwrap();
+        advance(&mut store, at("2027-01-15T03:30:00Z"), Some(on), &since).unwrap();
         let failed = store.run(&RunId::new("in-time")).unwrap().unwrap();
         assert_eq!(failed.state, RunState::Failed);
         assert_eq!(
@@ -2051,11 +2139,11 @@ mod tests {
         // Off from midnight until 05:30: the fires at 01:00 to 05:00, and the one-shot job's
         // at 02:00, are not caught up.
         let on = at("2027-01-15T05:30:00Z");
-        advance(&mut store, at("2027-01-15T05:31:00Z"), on, &since).unwrap();
+        advance(&mut store, at("2027-01-15T05:31:00Z"), Some(on), &since).unwrap();
         assert!(store.runs(&hourly).unwrap().is_empty());
         assert!(store.runs(&once).unwrap().is_empty());
 
-        advance(&mut store, at("2027-01-15T06:00:00Z"), on, &since).unwrap();
+        advance(&mut store, at("2027-01-15T06:00:00Z"), Some(on), &since).unwrap();
         let runs = store.runs(&hourly).unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].fired_at, at("2027-01-15T06:00:00Z"));
