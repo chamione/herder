@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 herder-client-core.workspace = true
 herder-protocol.workspace = true
+jiff.workspace = true
 pulldown-cmark.workspace = true
 serde_json.workspace = true
 url.workspace = true

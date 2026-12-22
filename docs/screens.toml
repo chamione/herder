@@ -312,7 +312,7 @@ id = "hub"
 name = "Hub"
 apple = "HubView"
 linux = "linux/src/hub.rs:HubPage"
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/hub_view.rs:Hub"
 
 # Its "machines aren't on your hub" card (Link) is Mac and iPhone only: Linking trusts your
 # devices on each machine with your passkey, which the Linux app cannot sign with.
@@ -321,63 +321,63 @@ id = "needs-you"
 name = "Hub: what needs you"
 apple = "NeedsYouSection"
 linux = "linux/src/needs_you.rs:section"
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/hub_view.rs:NeedsYou"
 
 [[screen]]
 id = "updates"
 name = "Hub: updates"
 apple = "UpdatesSection"
 linux = "linux/src/needs_you.rs:updates"
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/hub_view.rs:Updates"
 
 [[screen]]
 id = "devices"
 name = "Hub: your devices"
 apple = "DevicesSection"
 linux = "linux/src/needs_you.rs:devices"
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/hub_view.rs:Devices"
 
 [[screen]]
 id = "hub-page"
 name = "A hub's page: overview, secrets, logins, usage"
 apple = "HubPage"
 linux = "linux/src/hub_page.rs:HubPage"
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/hub_page_view.rs:HubPage"
 
 [[screen]]
 id = "personal-agent-settings"
 name = "A hub's Personal agent: your agent's name, and for owners the default name and agent prompt"
 apple = "PersonalAgentSection"
 linux = "linux/src/personal_agent.rs:Settings"
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/hub_page_view.rs:PersonalAgentSettings"
 
 [[screen]]
 id = "hub-secrets"
 name = "A hub's Secrets tab, its New set and secret sheets"
 apple = "HubSecretsTab"
 linux = { todo = "P26.46" }
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/hub_page_view.rs:HubSecrets"
 
 [[screen]]
 id = "jobs"
 name = "A hub's Scheduled jobs, from Integrations: its jobs with each one's schedule, next run and last outcome, its machines, and Turn off"
 apple = "JobsPage"
 linux = "linux/src/jobs.rs:JobsPage"
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/jobs_view.rs:JobsPage"
 
 [[screen]]
 id = "scheduled-jobs-setup"
 name = "Scheduled jobs while off: what it does, and Turn on"
 apple = "ScheduledJobsSetup"
 linux = "linux/src/jobs.rs:setup"
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/jobs_view.rs:Setup"
 
 [[screen]]
 id = "scheduled-jobs-hubs"
 name = "Scheduled jobs' hubs, from Integrations with several: how it stands on each"
 apple = "ScheduledJobsHubsPage"
 linux = "linux/src/integrations.rs:open_scheduled_jobs"
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/jobs_view.rs:ScheduledJobsHubs"
 
 [[screen]]
 id = "tracker-hubs"
@@ -419,14 +419,14 @@ id = "job-page"
 name = "A job's page: Run now, Pause, Edit, Delete, its runs and its schedule"
 apple = "JobPage"
 linux = "linux/src/jobs.rs:JobPage"
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/jobs_view.rs:JobPage"
 
 [[screen]]
 id = "job-editor"
 name = "New job and Edit job"
 apple = "JobSheet"
 linux = "linux/src/jobs.rs:editor"
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/jobs_view.rs:JobEditor"
 
 [[screen]]
 id = "machine-hub-work"
@@ -440,7 +440,7 @@ id = "machines-unsigned"
 name = "Hub: a machine of yours this device is not signed in to, with Sign in"
 apple = "UnsignedLine"
 linux = "linux/src/hub.rs:unsigned_row"
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/hub_view.rs:UnsignedLine"
 
 [[screen]]
 id = "machine-page"
@@ -468,21 +468,21 @@ id = "machine-secrets"
 name = "Machine page: Secrets"
 apple = "SecretsSection"
 linux = "linux/src/machine_page.rs:secrets"
-web = { todo = "P40.12" }
+web = { todo = "P40.16" }
 
 [[screen]]
 id = "mcp-servers"
 name = "MCP servers and their sheets"
 apple = "McpServersSection"
 linux = "linux/src/mcp.rs:section"
-web = { todo = "P40.12" }
+web = { todo = "P40.16" }
 
 [[screen]]
 id = "backup"
 name = "Machine page: Backup"
 apple = "BackupSection"
 linux = "linux/src/machine_page.rs:backup"
-web = { todo = "P40.12" }
+web = { todo = "P40.16" }
 
 [[screen]]
 id = "turn-limit"
@@ -510,14 +510,14 @@ id = "remote-access"
 name = "Remote access"
 apple = "RemoteAccessPage"
 linux = "linux/src/remote_page.rs:RemotePage"
-web = { todo = "P40.12" }
+web = { todo = "P40.16" }
 
 [[screen]]
 id = "remote-access-setup"
 name = "Remote access: the router's VPN, or herder's VPN, from Needs you"
 apple = "RemoteAccessSetupSheet"
 linux = "linux/src/remote_page.rs:setup"
-web = { todo = "P40.12" }
+web = { todo = "P40.16" }
 
 [[screen]]
 id = "address-headers"
@@ -575,14 +575,14 @@ id = "hub-logins"
 name = "A hub's provider logins"
 apple = "ProviderLoginsSection"
 linux = { todo = "P26.49" }
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/hub_page_view.rs:HubLogins"
 
 [[screen]]
 id = "add-provider-login"
 name = "Add a hub login"
 apple = "AddProviderLoginSheet"
 linux = { todo = "P26.49" }
-web = { todo = "P40.12" }
+web = "crates/herder-web/src/hub_page_view.rs:AddLogin"
 
 # People, devices and passkeys
 

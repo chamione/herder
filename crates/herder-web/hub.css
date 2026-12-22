@@ -1,0 +1,155 @@
+/* The Hub, a hub's page and its scheduled jobs: lists of rows in cards, as the apps'
+   (docs/apple-design.md). */
+
+.hub-view,
+.hub-page,
+.hub-secrets,
+.hub-logins-tab,
+.jobs-page,
+.jobs-hubs,
+.job-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.hub-status {
+  margin: 0;
+}
+
+.callout-text {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.callout-title {
+  font-weight: 600;
+}
+
+.chevron {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 18px;
+}
+
+.machine-line.unsigned .task-text {
+  flex: 1;
+}
+
+.session > .task-text {
+  flex: 1;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tabs {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px;
+  border-radius: var(--radius);
+  background: var(--muted);
+}
+
+.tab {
+  min-height: 30px;
+  padding: 0 14px;
+  border-radius: calc(var(--radius) - 2px);
+  font-weight: 550;
+  color: var(--muted-foreground);
+}
+
+.tab[aria-selected="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px color-mix(in oklch, var(--foreground) 12%, transparent);
+}
+
+.secret-set .label {
+  margin: 4px 2px 0;
+}
+
+.login-item {
+  border-top: 1px solid var(--border);
+  list-style: none;
+}
+
+.login-item:first-child {
+  border-top: none;
+}
+
+.login-item > .session {
+  border-top: none;
+  flex-wrap: wrap;
+}
+
+.login-item > form,
+.login-item > .confirm {
+  margin: 0 14px 12px;
+}
+
+.fallback {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-weight: inherit;
+}
+
+.fallback input {
+  width: auto;
+}
+
+.job-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.job-prompt {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+.glyph.done {
+  border-color: var(--online);
+  background: var(--online);
+}
+
+.tag.run-done {
+  color: var(--online);
+}
+
+.tag.run-failed {
+  color: var(--destructive);
+}
+
+.tag.run-needs-you {
+  color: var(--needs-you);
+}
+
+button.danger.small {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.login-item > .session > .task-text {
+  flex: 1 1 200px;
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}

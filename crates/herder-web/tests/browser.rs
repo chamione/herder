@@ -8,6 +8,8 @@
 //! types in it, resizes it and detaches from it; a member sees none, and is refused one.
 //! With the daemon's hub added too, they add a Slack bot, whose tokens the app keeps on the
 //! hub; and they write a skill and edit it.
+//! On the hub, its owner adds a provider login through the hub's proxy, and turns Scheduled
+//! jobs on and adds a job.
 //!
 //! The daemon is herder-client-core's `examples/browser_daemon.rs`, which a browser cannot
 //! start: run it first and build this test with the `HERDER_BROWSER_*` lines it writes in the
@@ -176,6 +178,19 @@ async fn find_text(root: &Element, selector: &str, text: &str) -> Element {
         assert!(
             js_sys::Date::now() - started < TIMEOUT.as_millis() as f64,
             "no {selector} with {text:?} after {TIMEOUT:?}; the page: {}",
+            root.inner_html()
+        );
+        gloo_timers::future::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Once nothing under `root` matches `selector`.
+async fn gone(root: &Element, selector: &str) {
+    let started = js_sys::Date::now();
+    while root.query_selector(selector).unwrap().is_some() {
+        assert!(
+            js_sys::Date::now() - started < TIMEOUT.as_millis() as f64,
+            "{selector} still there after {TIMEOUT:?}; the page: {}",
             root.inner_html()
         );
         gloo_timers::future::sleep(Duration::from_millis(50)).await;
@@ -817,4 +832,101 @@ fn press(key: &str) {
         .unwrap()
         .dispatch_event(&event)
         .unwrap();
+}
+#[wasm_bindgen_test]
+async fn an_owner_adds_a_login_to_the_hub_through_its_proxy() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let profile = format!("herder-web-hub-login-{}", js_sys::Date::now());
+    let (root, handle) = mount(&profile, passkeys(daemon.passkey));
+    paste(&root, daemon.hub_tunnel, daemon.hub_fingerprint).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+
+    // The Hub lists the hub; its page has the owner's Logins tab.
+    click(&root, "button[data-action=hub]").await;
+    find_text(&root, ".hub-entry", "browser-hub").await;
+    click(&root, ".hub-entry button[data-action=open-hub]").await;
+    find(&root, ".hub-page").await;
+    click(&root, "button[data-tab=logins]").await;
+
+    // Adding a login: the proxy starts the provider's sign-in, the browser shows its URL, and
+    // the address the provider sent the browser to finishes it.
+    click(&root, "button[data-action=add-login]").await;
+    click(&root, "button[data-action=start-login]:enabled").await;
+    let link = find(&root, "a[data-action=open-sign-in]").await;
+    let url = link.get_attribute("href").unwrap_or_default();
+    assert!(url.starts_with("https://claude.example/oauth"), "{url}");
+    type_into(
+        &find(&root, "input#login-redirect").await,
+        "http://localhost:54545/callback?code=good&state=state1",
+    );
+    click(&root, "button[data-action=finish-login]:enabled").await;
+
+    // The sheet closes once the hub holds it, by the account it signed in as.
+    gone(&root, ".add-login").await;
+    find_text(&root, ".hub-logins [data-login]", "ada@example.com").await;
+    drop(handle);
+    root.remove();
+}
+
+#[wasm_bindgen_test]
+async fn an_owner_turns_on_scheduled_jobs_and_adds_a_job() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let profile = format!("herder-web-hub-jobs-{}", js_sys::Date::now());
+    let (root, handle) = mount(&profile, passkeys(daemon.passkey));
+    paste(&root, daemon.hub_tunnel, daemon.hub_fingerprint).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+
+    // One hub: Scheduled jobs opens its jobs. Off, the owner turns it on; a rerun against the
+    // same hub finds it on already.
+    click(&root, "button[data-action=jobs]").await;
+    let either = "button[data-action=turn-on-jobs], button[data-action=new-job]";
+    if find(&root, either)
+        .await
+        .get_attribute("data-action")
+        .as_deref()
+        == Some("turn-on-jobs")
+    {
+        click(&root, "button[data-action=turn-on-jobs]").await;
+    }
+    click(&root, "button[data-action=new-job]").await;
+
+    // A job: every day at 03:00, the editor's default, on a project typed in.
+    let name = format!("Nightly check {}", js_sys::Date::now());
+    type_into(&find(&root, "input#job-name").await, &name);
+    type_into(
+        &find(&root, "textarea#job-prompt").await,
+        "Run the nightly job.",
+    );
+    type_into(
+        &find(&root, "input#job-project").await,
+        "github.com/herder-sh/demo",
+    );
+    find_text(&root, ".job-editor .caption", "Every day at 03:00").await;
+    click(&root, "button[data-action=save-job]:enabled").await;
+
+    // The list has it, with its schedule in words; its page says its schedule and project.
+    let row = find_text(&root, ".jobs-list [data-job]", &name).await;
+    assert!(
+        row.text_content()
+            .unwrap_or_default()
+            .contains("Every day at 03:00"),
+        "{}",
+        row.inner_html()
+    );
+    gone(&root, ".job-editor").await;
+    row.query_selector("button")
+        .unwrap()
+        .unwrap()
+        .unchecked_into::<HtmlElement>()
+        .click();
+    find_text(&root, ".job-page .kv-row", "demo").await;
+    find_text(&root, ".job-page .kv-row", "Every day at 03:00").await;
+    drop(handle);
+    root.remove();
 }
