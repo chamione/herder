@@ -1118,7 +1118,10 @@ async fn next_message(ws: &mut Ws) -> HubMessage {
         match tokio::time::timeout(TIMEOUT, ws.next()).await.unwrap() {
             Some(Ok(Message::Text(text))) => {
                 let message: HubMessage = serde_json::from_str(&text).unwrap();
-                if !matches!(message, HubMessage::ProviderLogins { .. }) {
+                if !matches!(
+                    message,
+                    HubMessage::ProviderLogins { .. } | HubMessage::Skills { .. }
+                ) {
                     return message;
                 }
             }

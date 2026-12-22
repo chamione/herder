@@ -1176,7 +1176,13 @@ fn image_message(session: &str, id: &str, data: &[u8]) -> HostMessage {
 async fn next_message(ws: &mut Ws) -> HubMessage {
     loop {
         match tokio::time::timeout(TIMEOUT, ws.next()).await.unwrap() {
-            Some(Ok(Message::Text(text))) => return serde_json::from_str(&text).unwrap(),
+            Some(Ok(Message::Text(text))) => {
+                // The hub sends every host its skill library on connect and on each change.
+                match serde_json::from_str(&text).unwrap() {
+                    HubMessage::Skills { .. } => {}
+                    message => return message,
+                }
+            }
             Some(Ok(Message::Close(_))) | None => panic!("the hub closed the connection"),
             Some(Ok(_)) => {}
             Some(Err(err)) => panic!("{err}"),
