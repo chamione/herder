@@ -733,6 +733,7 @@ pub mod tests {
             origin: None,
             failover_pin: None,
             personal_agent: None,
+            schedule_run: None,
         }
     }
 

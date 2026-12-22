@@ -939,6 +939,7 @@ pub mod tests {
             threads: Vec::new(),
             origin: None,
             personal_agent: None,
+            schedule_run: None,
         }
     }
 
@@ -1020,6 +1021,7 @@ pub mod tests {
             chat: false,
             origin: None,
             personal_agent: None,
+            schedule_run: None,
         }
     }
 

@@ -24,15 +24,20 @@ pub(crate) fn apply(tx: &Transaction<'_>, event: &Event) -> Result<()> {
             chat,
             origin,
             personal_agent,
+            schedule_run,
             ..
         } => {
             let origin = origin.as_ref().map(serde_json::to_string).transpose()?;
+            let schedule_run = schedule_run
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
             tx.prepare_cached(
                 "INSERT INTO sessions (session_id, repo, worktree, branch, provider, account_id,
                      model, permission_mode, parent, parent_host, task, status, last_seq, updated_at,
-                     chat, origin, personal_agent)
+                     chat, origin, personal_agent, schedule_run)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17)",
+                     ?17, ?18)",
             )?
             .execute(params![
                 id,
@@ -52,6 +57,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, event: &Event) -> Result<()> {
                 chat,
                 origin,
                 personal_agent.as_ref().map(herder_protocol::PersonId::as_str),
+                schedule_run,
             ])?;
             if let Some(branch) = branch {
                 add_branch(tx, id, branch, event.seq)?;

@@ -1031,7 +1031,7 @@ impl Scenario<'_> {
         let fail = |err: herder_protocol::ErrorInfo| anyhow::anyhow!("devbox: {}", err.message);
         let created = daemon
             .sessions
-            .handle_from(user.clone(), command, Some(origin))
+            .handle_from(user.clone(), command, Some(origin), None)
             .await
             .map_err(fail)?;
         let CommandResult::SessionCreated { session_id } = created else {

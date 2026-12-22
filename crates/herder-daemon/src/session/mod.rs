@@ -871,7 +871,7 @@ impl SessionManager {
         by: UserId,
         command: CommandBody,
     ) -> Result<CommandResult, ErrorInfo> {
-        self.handle_from(by, command, None).await
+        self.handle_from(by, command, None, None).await
     }
 
     /// Refuses to promote `session_id` unless it is a helper: a child, on this host, of a
@@ -907,12 +907,13 @@ impl SessionManager {
     }
 
     /// Applies a command as [`Self::handle`] does; a session it creates records that `origin`,
-    /// the bot that started it, did.
+    /// the bot that started it, did, or that it is `schedule_run`'s session.
     pub async fn handle_from(
         &self,
         by: UserId,
         command: CommandBody,
         origin: Option<SessionOrigin>,
+        schedule_run: Option<herder_protocol::RunRef>,
     ) -> Result<CommandResult, ErrorInfo> {
         // Restoring an archived session must not race a login-directory edit.
         let _settings = if matches!(&command, CommandBody::UnarchiveSession { .. }) {
@@ -961,6 +962,7 @@ impl SessionManager {
                     origin,
                     remote: None,
                     personal_agent: None,
+                    schedule_run,
                 };
                 let (session_id, _) = self.create_session(Some(by), request).await?;
                 return Ok(CommandResult::SessionCreated { session_id });
@@ -2902,6 +2904,7 @@ impl SessionManager {
             chat: request.chat,
             origin: request.origin,
             personal_agent: request.personal_agent,
+            schedule_run: request.schedule_run,
         };
         inner
             .journal
@@ -3054,6 +3057,8 @@ struct CreateRequest {
     remote: Option<RemoteSpawn>,
     /// The person whose personal agent the session is.
     personal_agent: Option<herder_protocol::PersonId>,
+    /// The scheduled run whose session this is.
+    schedule_run: Option<herder_protocol::RunRef>,
 }
 
 /// What a child whose primary is on another machine is created with

@@ -850,6 +850,7 @@ impl SessionManager {
                 checkpoint: spawn.checkpoint.clone(),
             }),
             personal_agent: None,
+            schedule_run: None,
         };
         let (_, branch) = self
             .create_session(Some(by), request)

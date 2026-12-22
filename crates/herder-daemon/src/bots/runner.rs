@@ -746,7 +746,7 @@ impl Runner {
         let started = self
             .host
             .sessions
-            .handle_from(by.clone(), command, Some(origin));
+            .handle_from(by.clone(), command, Some(origin), None);
         let session_id = match started.await {
             Ok(CommandResult::SessionCreated { session_id }) => session_id,
             Ok(other) => {

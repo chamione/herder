@@ -416,12 +416,15 @@ impl SessionManager {
             repo: created_repo,
             worktree: created_worktree,
             branch,
+            schedule_run,
             ..
         } = &mut events[0].body
         {
             created_repo.clone_from(&repo);
             *created_worktree = worktree.path.to_string_lossy().into_owned();
             branch.clone_from(&worktree.branch);
+            // A fork is the user's own session, listed as any other, not a run of the job.
+            *schedule_run = None;
         }
         let rerun = open_prompt(&events, by.clone());
         let journal = &inner.journal;

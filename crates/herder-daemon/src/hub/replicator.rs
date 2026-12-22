@@ -1209,6 +1209,7 @@ mod tests {
             chat: false,
             origin: None,
             personal_agent: None,
+            schedule_run: None,
         };
         for i in 0..10_000 {
             summary.session_id = SessionId::new(i.to_string());

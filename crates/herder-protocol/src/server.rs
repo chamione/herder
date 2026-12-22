@@ -502,6 +502,10 @@ pub struct SessionHead {
     /// children are the agent's hidden helpers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personal_agent: Option<crate::PersonId>,
+    /// The scheduled run whose session this is; absent for any other session. The apps list
+    /// it only in its job's run history while it does not need its user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_run: Option<crate::RunRef>,
 }
 
 /// A prompt waiting in a session's queue.

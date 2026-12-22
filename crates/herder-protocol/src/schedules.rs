@@ -242,6 +242,17 @@ pub struct AccountHeadroom {
     pub headroom: Option<u8>,
 }
 
+/// The scheduled run whose session a session is: on `session_created`, its head and the
+/// hub's summary of it. The apps list such a session only in its job's run history, unless it
+/// needs its user.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct RunRef {
+    /// The job.
+    pub schedule_id: ScheduleId,
+    /// The run.
+    pub run_id: RunId,
+}
+
 /// A run the hub offers a host with [`crate::HubMessage::OfferRun`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunOffer {

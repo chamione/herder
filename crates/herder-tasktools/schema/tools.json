@@ -1160,6 +1160,27 @@
                         "description": "Absolute path of the repository on the host.",
                         "type": "string"
                       },
+                      "schedule_run": {
+                        "description": "The scheduled run whose session this is; absent for any other session.",
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "run_id": {
+                            "description": "The run.",
+                            "type": "string"
+                          },
+                          "schedule_id": {
+                            "description": "The job.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "schedule_id",
+                          "run_id"
+                        ]
+                      },
                       "session_id": {
                         "description": "The session.",
                         "type": "string"
@@ -1602,6 +1623,27 @@
                       "images"
                     ]
                   }
+                },
+                "schedule_run": {
+                  "description": "The scheduled run whose session this is; absent for any other session. The apps list\nit only in its job's run history while it does not need its user.",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "run_id": {
+                      "description": "The run.",
+                      "type": "string"
+                    },
+                    "schedule_id": {
+                      "description": "The job.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "schedule_id",
+                    "run_id"
+                  ]
                 },
                 "session_id": {
                   "description": "The session.",

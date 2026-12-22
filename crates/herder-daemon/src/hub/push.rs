@@ -600,6 +600,7 @@ mod tests {
             updated_at: Timestamp::now(),
             origin: None,
             personal_agent: None,
+            schedule_run: None,
         }
     }
 

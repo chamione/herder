@@ -1704,6 +1704,7 @@ mod tests {
                     chat: false,
                     origin: None,
                     personal_agent: None,
+                    schedule_run: None,
                 },
             })
             .unwrap();
@@ -1843,6 +1844,7 @@ mod tests {
             chat: false,
             origin: None,
             personal_agent: None,
+            schedule_run: None,
         };
         let archived = || EventBody::SessionStatusChanged {
             status: SessionStatus::Archived,

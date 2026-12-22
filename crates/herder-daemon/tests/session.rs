@@ -40,7 +40,7 @@ use tokio_util::sync::CancellationToken;
 /// Something the manager published.
 #[derive(Debug)]
 enum Seen {
-    Event(Event),
+    Event(Box<Event>),
     Snapshot(Item),
     Delta(ItemId, String),
     Sessions(Vec<SessionHead>),
@@ -51,7 +51,7 @@ struct Recorder(mpsc::UnboundedSender<Seen>);
 
 impl EventSink for Recorder {
     fn event(&self, event: &Event) {
-        let _ = self.0.send(Seen::Event(event.clone()));
+        let _ = self.0.send(Seen::Event(Box::new(event.clone())));
     }
     fn snapshot(&self, _: &SessionId, item: &Item) {
         let _ = self.0.send(Seen::Snapshot(item.clone()));
@@ -300,7 +300,7 @@ impl Daemon {
                 .unwrap();
             if let Seen::Event(event) = &seen {
                 let stop = done(event);
-                events.push(event.clone());
+                events.push((**event).clone());
                 self.log.push(seen);
                 if stop {
                     return events;
@@ -578,6 +578,7 @@ async fn restart_lists_sessions_and_resumes_seeded_from_the_journal() {
             chat: false,
             origin: None,
             personal_agent: None,
+            schedule_run: None,
         }]
     );
     // Nothing starts until the next prompt.
@@ -3429,6 +3430,7 @@ async fn a_child_switches_to_any_account_like_its_primary() {
         chat: false,
         origin: None,
         personal_agent: None,
+        schedule_run: None,
     };
     let (primary, child) = (SessionId::new("primary"), SessionId::new("child"));
     let daemon = Switching::open(

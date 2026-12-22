@@ -30,6 +30,7 @@ pub fn head(id: &str, project: Option<&str>) -> SessionHead {
         chat: false,
         origin: None,
         personal_agent: None,
+        schedule_run: None,
     }
 }
 
@@ -96,6 +97,7 @@ pub fn created_in(repo: &str, branch: &str, parent: Option<&str>, task: Option<&
         chat: false,
         origin: None,
         personal_agent: None,
+        schedule_run: None,
     }
 }
 
