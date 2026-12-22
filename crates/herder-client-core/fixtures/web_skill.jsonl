@@ -1,0 +1,6 @@
+# The web app's session in a project it added (herder-web's tests/browser.rs): the prompt
+# mentions the skill `review`, picked as it was typed.
+{"expect": {"type": "send_prompt", "turn_id": "turn-1", "text": "$review Check the web app."}}
+{"emit": {"type": "turn_started", "turn_id": "turn-1"}}
+{"emit": {"type": "item_completed", "item": {"id": "item-1", "turn_id": "turn-1", "body": {"type": "assistant_message", "text": "Reviewed: no bugs found."}}}}
+{"emit": {"type": "turn_completed", "turn_id": "turn-1"}}

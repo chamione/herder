@@ -27,7 +27,7 @@ enum Step {
 /// The page a browser with no machine opens on: what herder is here, and the form to sign in.
 // screen: welcome
 #[component]
-pub fn Welcome(ctx: Ctx) -> impl IntoView {
+pub fn Welcome(ctx: Ctx, demo: Callback<()>) -> impl IntoView {
     view! {
         <main class="welcome">
             <div class="welcome-card">
@@ -44,6 +44,12 @@ pub fn Welcome(ctx: Ctx) -> impl IntoView {
                 <p class="footnote">
                     "Its keys stay in this browser. Each machine lists it under your devices, \
                      where you can sign it out."
+                </p>
+                <p class="footnote">
+                    "No machine yet? "
+                    <button class="link" data-action="explore-demo" on:click=move |_| demo.run(())>
+                        "Explore the demo"
+                    </button>
                 </p>
             </div>
         </main>

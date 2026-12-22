@@ -1,18 +1,23 @@
 //! The window once signed in: the sidebar beside the content, as the Mac's. A narrow window,
 //! a phone's, folds the panes: the content alone, with Back to the sidebar.
 
-use herder_protocol::{AccountId, HostId, ScheduleId};
+use herder_protocol::{AccountId, HostId, ProjectId, ScheduleId, Timestamp};
 use leptos::prelude::*;
 
 use crate::app::Ctx;
 use crate::board::{Board, TaskRow};
 use crate::fleet::{self, Kind, Place, Reach, Target};
+use crate::folder_browser::AddProject;
 use crate::hub;
 use crate::hub_page_view::HubPage;
 use crate::hub_view::{Hub, HubLinks};
 use crate::integrations::shows_integrations;
 use crate::integrations_view::IntegrationsPage;
 use crate::jobs_view::{JobPage, JobsCtx, JobsPage, ScheduledJobsHubs};
+use crate::lists::{self, List, Recency, Sort};
+use crate::lists_view::{
+    self, BOARD_SORT, DemoBanner, ProjectSessions, SESSIONS_SORT, StalledWork,
+};
 use crate::machine_view::MachinePage;
 use crate::new_session::{DraftSession, NewSession};
 use crate::providers_view::{AccountPage, Providers};
@@ -27,6 +32,10 @@ use crate::welcome::AddMachine;
 enum Page {
     /// Every task of the fleet.
     Board,
+    /// The sessions about no project.
+    Chats,
+    /// One project's tasks.
+    Project(ProjectId),
     /// Every machine with its sessions.
     Fleet,
     /// One machine with its sessions.
@@ -35,6 +44,8 @@ enum Page {
     Add,
     /// Where a new session runs.
     New,
+    /// Adding a project, from a machine's folders, to start a session in.
+    AddProject,
     /// A new session's draft.
     Draft(Target),
     /// A session.
@@ -59,10 +70,11 @@ enum Page {
     Job(HostId, ScheduleId),
 }
 
-/// The window: sidebar and content.
+/// The window: sidebar and content, under the demo's band in the demo, which `leave_demo`
+/// leaves.
 // screen: shell
 #[component]
-pub fn Shell(ctx: Ctx) -> impl IntoView {
+pub fn Shell(ctx: Ctx, #[prop(optional)] leave_demo: Option<Callback<()>>) -> impl IntoView {
     let page = RwSignal::new(Page::Board);
     // In a narrow window, whether the content shows rather than the sidebar.
     let content = RwSignal::new(true);
@@ -89,10 +101,66 @@ pub fn Shell(ctx: Ctx) -> impl IntoView {
         Shortcut::Integrations => open.run(Page::Integrations),
         Shortcut::Skills => open.run(Page::Skills),
     }));
+
+    // The lists: their sorts, kept in this browser, and when each session was seen working.
+    let board_sort = RwSignal::new(lists_view::kept_sort(BOARD_SORT));
+    let sessions_sort = RwSignal::new(lists_view::kept_sort(SESSIONS_SORT));
+    Effect::new(move |_| lists_view::keep_sort(BOARD_SORT, board_sort.get()));
+    Effect::new(move |_| lists_view::keep_sort(SESSIONS_SORT, sessions_sort.get()));
+    let recency = RwSignal::new(Recency::default());
+    Effect::new(move |_| {
+        places.with(|places| recency.update(|recency| recency.observe(places, Timestamp::now())));
+    });
+    let listed = move |list: List, sort: RwSignal<Sort>| {
+        Memo::new(move |_| {
+            places.with(|places| {
+                recency.with(|recency| {
+                    lists::list(places, &list, sort.get(), recency, lists_view::day)
+                })
+            })
+        })
+    };
+    let board = listed(List::Board, board_sort);
+    let chats = listed(List::Chats, sessions_sort);
+    let project = Memo::new(move |_| match page.get() {
+        Page::Project(id) => Some(id),
+        _ => None,
+    });
+    let project_list = Memo::new(move |_| {
+        let Some(id) = project.get() else {
+            return lists::Listed::default();
+        };
+        places.with(|places| {
+            recency.with(|recency| {
+                lists::list(
+                    places,
+                    &List::Project(id),
+                    sessions_sort.get(),
+                    recency,
+                    lists_view::day,
+                )
+            })
+        })
+    });
+    let projects = Memo::new(move |_| {
+        machines.with(|machines| places.with(|places| lists::projects(machines, places)))
+    });
+    let agent_session =
+        Memo::new(move |_| board.with(|b| b.agent.as_ref().map(|(row, _)| row.id.clone())));
+    let agent = Signal::from(lists_view::follow_agent(&ctx, agent_session));
+
     let title = move || match page.get() {
         Page::Board => "Board".to_owned(),
+        Page::Chats => "Chats".to_owned(),
+        Page::Project(id) => projects.with(|projects| {
+            projects
+                .iter()
+                .find(|project| project.project_id == id)
+                .map_or_else(|| id.to_string(), |project| project.name.clone())
+        }),
         Page::Fleet => "Machines".to_owned(),
         Page::New | Page::Draft(_) => "New session".to_owned(),
+        Page::AddProject => "Add a project".to_owned(),
         Page::Session(_) => String::new(),
         Page::Add => "Add a machine".to_owned(),
         Page::Providers => "Providers".to_owned(),
@@ -118,7 +186,21 @@ pub fn Shell(ctx: Ctx) -> impl IntoView {
             </div>
         }
         .into_any(),
-        Page::Board => view! { <Board places=places open=open_session /> }.into_any(),
+        Page::Board => view! { <Board listed=board sort=board_sort agent=agent open=open_session /> }.into_any(),
+        Page::Chats => view! {
+            <ProjectSessions listed=chats sort=sessions_sort agent=agent open=open_session chats=true />
+        }
+        .into_any(),
+        Page::Project(_) => view! {
+            <ProjectSessions
+                listed=project_list
+                sort=sessions_sort
+                agent=Signal::stored(None)
+                open=open_session
+                chats=false
+            />
+        }
+        .into_any(),
         Page::Fleet => view! { <FleetPage places=places only=None open=open_session /> }.into_any(),
         Page::Machine(host) => view! {
             <FleetPage places=places only=Some(host.clone()) open=open_session />
@@ -180,7 +262,15 @@ pub fn Shell(ctx: Ctx) -> impl IntoView {
             .into_any()
         }
         Page::New => view! {
-            <NewSession ctx=ctx.clone() pick=Callback::new(move |target| page.set(Page::Draft(target))) />
+            <NewSession
+                ctx=ctx.clone()
+                pick=Callback::new(move |target| page.set(Page::Draft(target)))
+                add_project=Callback::new(move |()| page.set(Page::AddProject))
+            />
+        }
+        .into_any(),
+        Page::AddProject => view! {
+            <AddProject ctx=ctx.clone() added=Callback::new(move |target| page.set(Page::Draft(target))) />
         }
         .into_any(),
         Page::Integrations => view! { <IntegrationsPage ctx=ctx.clone() /> }.into_any(),
@@ -222,10 +312,23 @@ pub fn Shell(ctx: Ctx) -> impl IntoView {
         })
     };
     let owner = Signal::derive(move || machines.with(|m| shows_integrations(m)));
+    let stalled = Callback::new(move |host: Option<HostId>| {
+        open.run(host.map_or(Page::Fleet, Page::Machine));
+    });
     view! {
         {cheat}
-        <div class="shell" class:content-open=move || content.get()>
-            <Sidebar ctx=ctx_sidebar.clone() places=places page=page open=open owner=owner cheat_sheet=cheat_sheet />
+        {leave_demo.map(|leave| view! { <DemoBanner leave=leave /> })}
+        <div class="shell" class:content-open=move || content.get() class:demo=leave_demo.is_some()>
+            <Sidebar
+                ctx=ctx_sidebar.clone()
+                places=places
+                projects=projects
+                page=page
+                open=open
+                owner=owner
+                cheat_sheet=cheat_sheet
+                stalled=stalled
+            />
             <main class="content">
                 <Show when=headed>
                     <header class="pane-header">
@@ -244,17 +347,19 @@ pub fn Shell(ctx: Ctx) -> impl IntoView {
     }
 }
 
-/// The sidebar: the fleet, each machine with what waits for the person and what runs, and
-/// Add machine at the foot.
+/// The sidebar: the lists, each project with what waits for the person and what runs, the
+/// fleet's machines likewise, and at the foot the line on stalled work and Add machine.
 // screen: sidebar
 #[component]
 fn Sidebar(
     ctx: Ctx,
     places: Memo<Vec<Place>>,
+    projects: Memo<Vec<lists::ProjectEntry>>,
     page: RwSignal<Page>,
     open: Callback<Page>,
     owner: Signal<bool>,
     cheat_sheet: RwSignal<bool>,
+    stalled: Callback<Option<HostId>>,
 ) -> impl IntoView {
     let machines = ctx.machines;
     // Scheduled jobs live on hubs: one hub's opens at once, several are listed first.
@@ -266,6 +371,36 @@ fn Sidebar(
                 .collect::<Vec<_>>()
         })
     });
+    let project_rows = move || {
+        projects
+            .get()
+            .into_iter()
+            .map(|project| {
+                let id = project.project_id.clone();
+                let selected = {
+                    let id = id.clone();
+                    move || page.get() == Page::Project(id.clone())
+                };
+                view! {
+                    <li>
+                        <button
+                            class="row"
+                            class:selected=selected
+                            data-project=id.to_string()
+                            on:click=move |_| open.run(Page::Project(id.clone()))
+                        >
+                            <span class="row-icon" aria-hidden="true">"▤"</span>
+                            <span class="row-name">{project.name.clone()}</span>
+                            {(project.waiting > 0)
+                                .then(|| view! { <span class="badge needs-you">{project.waiting}</span> })}
+                            {(project.running > 0)
+                                .then(|| view! { <span class="badge running">{project.running}</span> })}
+                        </button>
+                    </li>
+                }
+            })
+            .collect_view()
+    };
     let rows = move || {
         places
             .get()
@@ -307,7 +442,7 @@ fn Sidebar(
                 <li>
                     <button
                         class="row"
-                        class:selected=move || matches!(page.get(), Page::New | Page::Draft(_))
+                        class:selected=move || matches!(page.get(), Page::New | Page::AddProject | Page::Draft(_))
                         data-action="new-session"
                         on:click=move |_| open.run(Page::New)
                     >
@@ -324,6 +459,17 @@ fn Sidebar(
                     >
                         <span class="row-icon" aria-hidden="true">"☰"</span>
                         <span class="row-name">"Board"</span>
+                    </button>
+                </li>
+                <li>
+                    <button
+                        class="row"
+                        class:selected=move || page.get() == Page::Chats
+                        data-action="chats"
+                        on:click=move |_| open.run(Page::Chats)
+                    >
+                        <span class="row-icon" aria-hidden="true">"◌"</span>
+                        <span class="row-name">"Chats"</span>
                     </button>
                 </li>
                 <li>
@@ -399,9 +545,14 @@ fn Sidebar(
                     </li>
                 </Show>
             </ul>
+            <Show when=move || projects.with(|projects| !projects.is_empty())>
+                <h2 class="section-heading">"Projects"</h2>
+                <ul class="rows projects">{project_rows}</ul>
+            </Show>
             <h2 class="section-heading">"Machines"</h2>
             <ul class="rows machines">{rows}</ul>
             <div class="sidebar-foot">
+                <StalledWork ctx=ctx.clone() open=stalled />
                 <button
                     class="row add"
                     class:selected=move || page.get() == Page::Add

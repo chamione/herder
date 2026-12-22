@@ -3,39 +3,27 @@
 
 use leptos::prelude::*;
 
-use crate::fleet::{self, Place, SessionRow};
+use crate::fleet::{self, SessionRow};
+use crate::lists::{Listed, Sort};
+use crate::lists_view::{AgentInfo, SortMenu, Tasks};
 use crate::session_view::Opened;
 
-/// The Board (`BoardView`): every task of the fleet in three sections, waiting for you,
-/// working, and the rest. A task opens its session.
+/// The Board (`BoardView`): every task of the fleet but the chats, what waits for the person
+/// first, then the rest in the sections its sort makes; the person's own agent pinned on top.
+/// A task opens its session.
 // screen: board
 #[component]
-pub fn Board(places: Memo<Vec<Place>>, open: Callback<Opened>) -> impl IntoView {
-    move || {
-        let sections = places.with(|places| fleet::board(places));
-        if sections.is_empty() {
-            return view! {
-                <p class="empty">"No tasks yet. Start one with New session."</p>
-            }
-            .into_any();
-        }
-        sections
-            .into_iter()
-            .map(|section| {
-                let rows = section
-                    .tasks
-                    .into_iter()
-                    .map(|(row, machine)| view! { <TaskRow row=row machine=machine open=open /> })
-                    .collect_view();
-                view! {
-                    <section class="board-section">
-                        <h2 class="section-heading">{section.heading}</h2>
-                        <ul class="sessions card">{rows}</ul>
-                    </section>
-                }
-            })
-            .collect_view()
-            .into_any()
+pub fn Board(
+    listed: Memo<Listed>,
+    sort: RwSignal<Sort>,
+    agent: Signal<Option<AgentInfo>>,
+    open: Callback<Opened>,
+) -> impl IntoView {
+    view! {
+        <div class="list-tools">
+            <SortMenu sort=sort choices=Sort::BOARD />
+        </div>
+        <Tasks listed=listed agent=agent open=open empty="No tasks yet. Start one with New session." />
     }
 }
 

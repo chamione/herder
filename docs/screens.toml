@@ -59,7 +59,7 @@ id = "project-sessions"
 name = "A project's tasks, and Chats"
 apple = "ProjectSessions"
 linux = "linux/src/window.rs:show_lists"
-web = { todo = "P40.14" }
+web = "crates/herder-web/src/lists_view.rs:ProjectSessions"
 
 [[screen]]
 id = "task-row"
@@ -73,7 +73,7 @@ id = "personal-agent-row"
 name = "The personal agent's row, pinned at the top of the Board and the chats"
 apple = "PersonalAgentRow"
 linux = "linux/src/personal_agent.rs:row"
-web = { todo = "P40.14" }
+web = "crates/herder-web/src/lists_view.rs:PersonalAgentRow"
 
 [[screen]]
 id = "request-card"
@@ -87,14 +87,14 @@ id = "board-sort"
 name = "Sort menu"
 apple = "BoardSortMenu"
 linux = "linux/src/window.rs:show_sort"
-web = { todo = "P40.14" }
+web = "crates/herder-web/src/lists_view.rs:SortMenu"
 
 [[screen]]
 id = "stalled-work"
 name = "Stalled work line"
 apple = "StalledWork"
 linux = "linux/src/window.rs:show_stalled_work"
-web = { todo = "P40.14" }
+web = "crates/herder-web/src/lists_view.rs:StalledWork"
 
 [[screen]]
 id = "acts-for"
@@ -108,14 +108,14 @@ id = "demo-banner"
 name = "Demo banner"
 apple = "DemoBanner"
 linux = "linux/src/window.rs:set_demo"
-web = { todo = "P40.14" }
+web = "crates/herder-web/src/lists_view.rs:DemoBanner"
 
 [[screen]]
 id = "splash"
 name = "Launch splash"
 apple = "Splash"
 linux = "linux/src/splash.rs:Splash"
-web = { todo = "P40.14" }
+web = "crates/herder-web/src/splash.rs:Splash"
 
 [[screen]]
 id = "welcome"
@@ -152,14 +152,14 @@ id = "folder-browser"
 name = "Folder browser"
 apple = "FolderBrowser"
 linux = "linux/src/folders.rs:FolderBrowser"
-web = { todo = "P40.14" }
+web = "crates/herder-web/src/folder_browser.rs:FolderBrowser"
 
 [[screen]]
 id = "skill-picker"
 name = "Skill mentions in the prompt"
 apple = "SkillPicker"
 linux = "linux/src/skill_picker.rs:SkillPicker"
-web = { todo = "P40.14" }
+web = "crates/herder-web/src/skill_picker.rs:SkillPicker"
 
 # A session
 

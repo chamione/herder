@@ -10,12 +10,14 @@ use crate::app::Ctx;
 use crate::composer::{Attached, Composer, ModelPicker};
 use crate::fleet::{self, Target};
 use crate::session_view::Opened;
+use crate::starting;
 
 /// New session: one row per project of each connected machine, then a chat on each, with a
-/// search once there are many. A row opens its draft.
+/// search once there are many, and Add project for a folder that is none yet. A row opens its
+/// draft.
 // screen: new-session
 #[component]
-pub fn NewSession(ctx: Ctx, pick: Callback<Target>) -> impl IntoView {
+pub fn NewSession(ctx: Ctx, pick: Callback<Target>, add_project: Callback<()>) -> impl IntoView {
     let search = RwSignal::new(String::new());
     let machines = ctx.machines;
     let targets = Memo::new(move |_| machines.with(|machines| fleet::targets(machines)));
@@ -72,6 +74,17 @@ pub fn NewSession(ctx: Ctx, pick: Callback<Target>) -> impl IntoView {
                 />
             </Show>
             {rows}
+            <ul class="sessions card">
+                <li class="session">
+                    <button class="task-row" data-action="new-project" on:click=move |_| add_project.run(())>
+                        <span class="row-icon" aria-hidden="true">"+"</span>
+                        <span class="task-text">
+                            <span class="session-title">"Add project…"</span>
+                            <span class="task-line secondary-text">"A repository or folder on a machine"</span>
+                        </span>
+                    </button>
+                </li>
+            </ul>
         </div>
     }
 }
@@ -115,6 +128,19 @@ pub fn DraftSession(ctx: Ctx, target: Target, opened: Callback<Opened>) -> impl 
             .unwrap_or(PermissionMode::Ask),
     );
     let model = RwSignal::new(String::new());
+    let skills = {
+        let host_id = host_id.clone();
+        Signal::derive(move || {
+            let account = account.get();
+            ctx.machines.with(|machines| {
+                machines
+                    .iter()
+                    .find(|m| m.host_id == host_id)
+                    .map(|m| starting::for_draft(m, account.as_ref()))
+                    .unwrap_or_default()
+            })
+        })
+    };
     let text = RwSignal::new(String::new());
     let images = RwSignal::new(Vec::<Attached>::new());
     let error = RwSignal::new(None::<String>);
@@ -219,6 +245,7 @@ pub fn DraftSession(ctx: Ctx, target: Target, opened: Callback<Opened>) -> impl 
                     placeholder=Signal::stored("Message".to_owned())
                     send=send
                     stop=Callback::new(|()| ())
+                    skills=skills
                 >
                     <ModelPicker
                         accounts=Signal::derive(move || machine.get())

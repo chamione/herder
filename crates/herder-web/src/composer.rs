@@ -5,12 +5,15 @@
 use herder_client_core::catalog_entry;
 use herder_protocol::{
     Account, AccountId, IMAGE_MEDIA_TYPES, Image, MAX_IMAGE_BYTES, PermissionMode, Provider,
+    SessionSkill,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 
 use crate::session::{MODES, mode_description, mode_label};
+use crate::skill_picker::{self, SkillPicker};
+use crate::starting;
 
 /// An image attached to the prompt, with its file's name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,8 +23,8 @@ pub struct Attached {
 }
 
 /// The composer: `text` and `images` are the prompt, which `send` takes; `error` shows above
-/// it. While `running`, an empty prompt's button is stop, which runs `stop`. The model menu
-/// goes in as its children.
+/// it. While `running`, an empty prompt's button is stop, which runs `stop`. Typing `$` offers
+/// `skills`. The model menu goes in as its children.
 // screen: composer
 #[component]
 pub fn Composer(
@@ -33,8 +36,18 @@ pub fn Composer(
     #[prop(into)] placeholder: Signal<String>,
     send: Callback<()>,
     stop: Callback<()>,
+    #[prop(optional, into)] skills: Option<Signal<Vec<SessionSkill>>>,
     children: Children,
 ) -> impl IntoView {
+    let closed = RwSignal::new(None::<String>);
+    let offered = skill_picker::shown(text, skills.unwrap_or_default(), closed);
+    let prompt = NodeRef::<leptos::html::Textarea>::new();
+    let choose = Callback::new(move |name: String| {
+        text.update(|text| *text = starting::complete(text, &name));
+        if let Some(prompt) = prompt.get_untracked() {
+            let _ = prompt.focus();
+        }
+    });
     let empty = move || text.with(|text| text.trim().is_empty()) && images.with(Vec::is_empty);
     let stops = move || running.get() && empty();
     let submit = move || {
@@ -48,6 +61,23 @@ pub fn Composer(
         }
     };
     let keydown = move |ev: web_sys::KeyboardEvent| {
+        // While skills are offered, Return or Tab takes the first and Escape closes the list.
+        let first = offered.with_untracked(|offered| offered.first().map(|s| s.name.clone()));
+        if let Some(first) = first {
+            match ev.key().as_str() {
+                "Enter" | "Tab" if !ev.shift_key() && !ev.is_composing() => {
+                    ev.prevent_default();
+                    choose.run(first);
+                    return;
+                }
+                "Escape" => {
+                    ev.prevent_default();
+                    closed.set(Some(text.get_untracked()));
+                    return;
+                }
+                _ => {}
+            }
+        }
         // Return sends; Shift-Return, or Return while an input method composes, is a newline.
         if ev.key() == "Enter" && !ev.shift_key() && !ev.is_composing() {
             ev.prevent_default();
@@ -114,7 +144,9 @@ pub fn Composer(
             <Show when=move || images.with(|images| !images.is_empty())>
                 <div class="attachments">{chips}</div>
             </Show>
+            <SkillPicker shown=offered choose=choose />
             <textarea
+                node_ref=prompt
                 class="prompt"
                 rows="1"
                 placeholder=move || placeholder.get()
