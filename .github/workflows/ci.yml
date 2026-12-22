@@ -68,18 +68,22 @@ jobs:
       - run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo nextest run --workspace
       - run: cargo test --workspace --doc
       # herder-client-core runs in a browser too (docs/specs/web-app.md): it builds for wasm32,
-      # and in a headless Chrome it signs in to a daemon through its tunnel listener and lists
-      # its sessions.
+      # and in a headless Chrome it, and the web app on it, sign in to a daemon through its
+      # tunnel listener and list its sessions.
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo build -p herder-client-core --target wasm32-unknown-unknown
       - run: cargo clippy -p herder-client-core --target wasm32-unknown-unknown --lib --test browser -- -D warnings
+      # The web app (crates/herder-web) is Leptos on that client core, built into a page by trunk.
+      - run: cargo clippy -p herder-web --target wasm32-unknown-unknown --all-targets -- -D warnings
       - name: Find the wasm-bindgen the lock file pins
         id: wasm-bindgen
         run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@v2
         with:
-          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
-      - name: Test herder-client-core in a headless browser
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }},trunk
+      - run: trunk build
+        working-directory: crates/herder-web
+      - name: Test herder-client-core and the web app in a headless browser
         run: |
           # A browser cannot start a daemon: the example does, and prints what the test needs.
           cargo build -p herder-client-core --example browser_daemon
@@ -94,6 +98,10 @@ jobs:
           CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" \
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
             cargo test -p herder-client-core --target wasm32-unknown-unknown --test browser
+          # The web app signs in to the same daemon with a passkey and shows its machine.
+          CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" \
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+            cargo test -p herder-web --target wasm32-unknown-unknown --test browser
       - name: Lint install.sh
         run: shellcheck --shell=sh install.sh
 

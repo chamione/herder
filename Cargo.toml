@@ -56,6 +56,8 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 infer = { version = "0.22", default-features = false }
 insta = "1"
 jiff = { version = "1.0", features = ["serde", "tzdb-bundle-always"] }
+# The web app's UI (crates/herder-web), rendered in the browser.
+leptos = { version = "0.8", features = ["csr"] }
 # Rewrites published HTML pages: lucide placeholders to SVG, Tailwind CSS into the head.
 lol_html = "3"
 js-sys = "0.3"

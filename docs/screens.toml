@@ -31,7 +31,7 @@ id = "shell"
 name = "Window: sidebar, list and session side by side"
 apple = "DesktopShell"
 linux = "linux/src/window.rs:MainWindow"
-web = { todo = "P40.3" }
+web = "crates/herder-web/src/shell.rs:Shell"
 
 [[screen]]
 id = "phone-tabs"
@@ -45,7 +45,7 @@ id = "sidebar"
 name = "Sidebar"
 apple = "Sidebar"
 linux = "linux/src/window.rs:show_sidebar"
-web = { todo = "P40.3" }
+web = "crates/herder-web/src/shell.rs:Sidebar"
 
 [[screen]]
 id = "board"
@@ -122,7 +122,7 @@ id = "welcome"
 name = "Welcome and sign-in"
 apple = "WelcomeView"
 linux = "linux/src/window.rs:welcome_page"
-web = { todo = "P40.5" }
+web = "crates/herder-web/src/welcome.rs:Welcome"
 
 [[screen]]
 id = "pair-scanner"
@@ -503,7 +503,7 @@ id = "add-machine"
 name = "Add machine"
 apple = "AddMachineSheet"
 linux = "linux/src/machines.rs:add_machine"
-web = { todo = "P40.7" }
+web = "crates/herder-web/src/welcome.rs:AddMachine"
 
 [[screen]]
 id = "join-fleet"
@@ -591,7 +591,7 @@ id = "join-invite"
 name = "Accept an invite"
 apple = "JoinInviteSheet"
 linux = { todo = "P26.50" }
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/welcome.rs:JoinInvite"
 
 [[screen]]
 id = "you"
@@ -675,7 +675,7 @@ id = "claim"
 name = "Claim your machines"
 apple = "ClaimSheet"
 linux = { todo = "P26.51" }
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/welcome.rs:Claim"
 
 # Integrations and bots
 
