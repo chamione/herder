@@ -15,6 +15,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::app::Ctx;
+use crate::bots_view::{DetailSheets, Details, Knowledge};
 use crate::integrations::{
     self, BotRole, BotSetup, CATALOG, InstalledBot, MachineBots, Summary, bot_machines, kind_label,
     kind_logo, state_action, state_fix, state_label,
@@ -35,8 +36,8 @@ enum At {
 /// Each machine's bots as it last listed them, and how to ask again: what every page here
 /// reads.
 #[derive(Clone)]
-struct Bots {
-    ctx: Ctx,
+pub(crate) struct Bots {
+    pub(crate) ctx: Ctx,
     by_host: RwSignal<HashMap<HostId, MachineBots>>,
     /// The latest refusal of a change made on a bot's page.
     error: RwSignal<Option<String>>,
@@ -47,7 +48,7 @@ impl Bots {
         self.by_host.with(|all| all.get(host_id).cloned())
     }
 
-    fn bot(&self, host_id: &HostId, bot_id: &BotId) -> Option<Bot> {
+    pub(crate) fn bot(&self, host_id: &HostId, bot_id: &BotId) -> Option<Bot> {
         self.by_host
             .with(|all| all.get(host_id).and_then(|b| b.bot(bot_id)).cloned())
     }
@@ -90,7 +91,7 @@ impl Bots {
 
     /// Applies `change` to the bot as the machine has it, shows it at once, puts it, then
     /// lists the bots again.
-    fn change(&self, host_id: &HostId, bot_id: &BotId, change: impl FnOnce(&mut Bot)) {
+    pub(crate) fn change(&self, host_id: &HostId, bot_id: &BotId, change: impl FnOnce(&mut Bot)) {
         let Some(mut bot) = self.bot(host_id, bot_id) else {
             return;
         };
@@ -126,7 +127,11 @@ impl Bots {
 }
 
 /// Sends `command` to `host_id`, with why it failed in words.
-async fn send(ctx: &Ctx, host_id: &HostId, command: CommandBody) -> Result<CommandResult, String> {
+pub(crate) async fn send(
+    ctx: &Ctx,
+    host_id: &HostId,
+    command: CommandBody,
+) -> Result<CommandResult, String> {
     ctx.client
         .send(host_id.clone(), command)
         .await
@@ -355,6 +360,8 @@ fn BotList(
 #[component]
 fn BotPage(bots: Bots, host_id: HostId, bot_id: BotId, at: RwSignal<At>) -> impl IntoView {
     let removing = RwSignal::new(false);
+    // The bot's sheets, kept while the page redraws as the machine lists the bot again.
+    let details = Details::new(&bots, &host_id, &bot_id);
     let machines = bots.ctx.machines;
     let page = {
         let bots = bots.clone();
@@ -440,7 +447,8 @@ fn BotPage(bots: Bots, host_id: HostId, bot_id: BotId, at: RwSignal<At>) -> impl
                         <div class="list-row error" role="alert">{error}</div>
                     })}
                 </div>
-                <People bots=bots.clone() host_id=host_id.clone() bot=bot.clone() />
+                <People bots=bots.clone() host_id=host_id.clone() bot=bot.clone() opened=details.person />
+                <Knowledge bot=bot.clone() details=details />
                 {threads}
                 <section class="group">
                     <h2 class="group-title">"About"</h2>
@@ -468,6 +476,7 @@ fn BotPage(bots: Bots, host_id: HostId, bot_id: BotId, at: RwSignal<At>) -> impl
     let kind = bots
         .bot(&host_id, &bot_id)
         .map_or(BotKind::Unknown, |bot| bot.kind);
+    let (sheets_bots, sheets_host, sheets_bot) = (bots.clone(), host_id.clone(), bot_id.clone());
     let confirm = {
         let bots = bots.clone();
         move || {
@@ -513,13 +522,19 @@ fn BotPage(bots: Bots, host_id: HostId, bot_id: BotId, at: RwSignal<At>) -> impl
             {format!("‹ {}", kind_label(kind))}
         </button>
         <div class="bot-page">{page}</div>
+        <DetailSheets bots=sheets_bots host_id=sheets_host bot_id=sheets_bot details=details />
         {confirm}
     }
 }
 
 /// The bot's people, each with their role, and adding one by their member ID.
 #[component]
-fn People(bots: Bots, host_id: HostId, bot: Bot) -> impl IntoView {
+fn People(
+    bots: Bots,
+    host_id: HostId,
+    bot: Bot,
+    opened: RwSignal<Option<String>>,
+) -> impl IntoView {
     let member = RwSignal::new(String::new());
     let name = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
@@ -578,14 +593,15 @@ fn People(bots: Bots, host_id: HostId, bot: Bot) -> impl IntoView {
                 });
             };
             let label = format!("Role of {}", user.display_name);
+            let id = user.external_user_id.clone();
             view! {
                 <div class="list-row" data-person=user.external_user_id.clone()>
-                    <span class="list-row-text">
+                    <button class="list-row-text plain" data-action="open-person" on:click=move |_| opened.set(Some(id.clone()))>
                         <span class="list-row-title">{user.display_name.clone()}</span>
                         {(role == BotRole::Custom).then(|| view! {
                             <span class="list-row-detail">{integrations::abilities(user)}</span>
                         })}
-                    </span>
+                    </button>
                     <select aria-label=label title=integrations::LEGEND on:change=pick>{options}</select>
                 </div>
             }

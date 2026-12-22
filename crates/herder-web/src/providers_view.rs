@@ -9,14 +9,13 @@
 
 use std::rc::Rc;
 
-use futures_util::FutureExt as _;
-use futures_util::future::{AbortHandle, Abortable};
-use herder_client_core::{ConnectionState, NewAccount, TerminalEvent, TerminalStream};
-use herder_protocol::{AccountId, CommandBody, HostId, Provider, Role, TerminalId};
+use herder_client_core::{Client, ConnectionState, NewAccount, TerminalEvent, TerminalStream};
+use herder_protocol::{AccountId, CommandBody, HostId, Provider, Role};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::accounts::{self, Draft, Gap, Kind, Login};
+use crate::activity::{self, Job, Phase, Standing};
 use crate::app::Ctx;
 use crate::composer::provider_name;
 
@@ -24,14 +23,19 @@ use crate::composer::provider_name;
 const COLS: u16 = 200;
 const ROWS: u16 = 40;
 
-/// A login, or an install, to run in a terminal on a machine.
-#[derive(Clone, Debug, PartialEq)]
+/// A login, or an install, running in a terminal on a machine: what it printed and where it
+/// stands, kept while the page is open, whichever page shows it.
+#[derive(Clone)]
 pub struct Run {
     /// Tells runs apart while they are listed.
     pub key: u64,
     pub host_id: HostId,
     pub machine: String,
     pub what: What,
+    pub output: RwSignal<Vec<u8>>,
+    pub phase: RwSignal<Phase>,
+    /// The stream, once open, which the person's typing goes to.
+    stream: StoredValue<Option<Rc<TerminalStream>>, LocalStorage>,
 }
 
 /// What a [`Run`] does.
@@ -49,7 +53,34 @@ pub enum What {
 }
 
 impl Run {
-    fn title(&self) -> String {
+    /// What the job is, for Activity.
+    pub fn job(&self) -> Job {
+        match self.what {
+            What::Add(_) => Job::Login { adds: true },
+            What::Again { .. } => Job::Login { adds: false },
+            What::Install(_) => Job::Install,
+        }
+    }
+
+    /// Whether `machines` list the account this run adds.
+    pub fn added(&self, machines: &[herder_client_core::Machine]) -> bool {
+        let What::Add(account) = &self.what else {
+            return false;
+        };
+        machines.iter().any(|m| {
+            m.host_id == self.host_id
+                && m.accounts
+                    .iter()
+                    .any(|a| a.account_id == account.account_id)
+        })
+    }
+
+    /// How it stands, for Activity, as `machines` list the account it adds.
+    pub fn standing(&self, machines: &[herder_client_core::Machine]) -> Standing {
+        activity::standing(self.job(), &self.phase.get(), self.added(machines))
+    }
+
+    pub fn title(&self) -> String {
         match &self.what {
             What::Add(account) => format!(
                 "Signing in {} on {}",
@@ -67,37 +98,99 @@ impl Run {
     }
 }
 
-/// The logins and installs this page started, and a key for the next.
+/// The logins and installs this browser started, oldest first, and a key for the next: the
+/// jobs Activity lists.
 #[derive(Clone, Copy)]
 pub struct Runs {
-    list: RwSignal<Vec<Run>>,
+    pub list: RwSignal<Vec<Run>>,
     next: RwSignal<u64>,
+    client: StoredValue<Client, LocalStorage>,
+    /// The app's, which owns each run's signals: a run outlives the page or sheet that
+    /// started it.
+    owner: StoredValue<Owner, LocalStorage>,
 }
 
 impl Runs {
-    pub fn new() -> Self {
+    pub fn new(client: Client) -> Self {
         Self {
             list: RwSignal::new(Vec::new()),
             next: RwSignal::new(0),
+            client: StoredValue::new_local(client),
+            owner: StoredValue::new_local(Owner::current().unwrap_or_default()),
         }
     }
 
-    /// Starts a run of `what` on `host_id`.
+    /// Starts a run of `what` on `host_id`, in a terminal there that runs on whichever page is
+    /// shown.
     pub fn start(&self, host_id: HostId, machine: String, what: What) {
         let key = self.next.get_untracked();
         self.next.set(key + 1);
-        self.list.update(|list| {
-            list.push(Run {
-                key,
-                host_id,
-                machine,
-                what,
-            })
+        let run = self.owner.get_value().with(|| Run {
+            key,
+            host_id,
+            machine,
+            what,
+            output: RwSignal::new(Vec::new()),
+            phase: RwSignal::new(Phase::Starting),
+            stream: StoredValue::new_local(None),
+        });
+        self.list.update(|list| list.push(run.clone()));
+        let client = self.client.get_value();
+        spawn_local(async move {
+            let (host_id, output, phase) = (run.host_id.clone(), run.output, run.phase);
+            let stream = match run.what.clone() {
+                What::Add(account) => client.add_account(host_id, account, COLS, ROWS).await,
+                What::Again { account_id, .. } => {
+                    client.log_in_account(host_id, account_id, COLS, ROWS).await
+                }
+                What::Install(provider) => {
+                    client.install_provider(host_id, provider, COLS, ROWS).await
+                }
+            };
+            let stream = match stream {
+                Ok(stream) => Rc::new(stream),
+                Err(err) => return phase.set(Phase::Failed(err.to_string())),
+            };
+            phase.set(Phase::Running);
+            run.stream.set_value(Some(Rc::clone(&stream)));
+            let ended = loop {
+                match stream.next().await {
+                    Some(TerminalEvent::Output { data }) => output.update(|out| out.extend(data)),
+                    Some(TerminalEvent::Reattached) => output.set(Vec::new()),
+                    Some(TerminalEvent::Closed { exit_code }) => break exit_code,
+                    None => break None,
+                }
+            };
+            run.stream.set_value(None);
+            phase.set(Phase::Ended(ended));
         });
     }
 
-    fn end(&self, key: u64) {
-        self.list.update(|list| list.retain(|run| run.key != key));
+    /// Hangs up the run `key` while it runs, which ends it; forgets it once it has ended.
+    pub fn close(&self, key: u64) {
+        let Some(run) = self
+            .list
+            .with_untracked(|list| list.iter().find(|run| run.key == key).cloned())
+        else {
+            return;
+        };
+        match run.stream.get_value() {
+            Some(stream) => {
+                let (client, host_id) = (self.client.get_value(), run.host_id.clone());
+                let terminal_id = stream.terminal_id();
+                spawn_local(async move {
+                    let _ = client.close_terminal(host_id, terminal_id).await;
+                });
+            }
+            None => self.list.update(|list| list.retain(|run| run.key != key)),
+        }
+    }
+
+    /// Forgets every run that has ended.
+    pub fn clear_finished(&self) {
+        self.list.update(|list| {
+            list.retain(|run| matches!(run.phase.get_untracked(), Phase::Starting | Phase::Running))
+        });
     }
 }
 
@@ -115,7 +208,7 @@ enum Sheet {
 #[component]
 pub fn Providers(ctx: Ctx, open: Callback<(HostId, AccountId)>) -> impl IntoView {
     let machines = ctx.machines;
-    let runs = Runs::new();
+    let runs = ctx.runs;
     let sheet = RwSignal::new(Sheet::None);
     let groups = Memo::new(move |_| machines.with(|m| accounts::groups(m)));
     let gaps = Memo::new(move |_| machines.with(|m| accounts::gaps(m)));
@@ -245,7 +338,7 @@ pub fn Providers(ctx: Ctx, open: Callback<(HostId, AccountId)>) -> impl IntoView
                 </Show>
             </div>
             {shown_sheet}
-            <RunList ctx=ctx.clone() runs=runs />
+            <RunList ctx=ctx.clone() runs=runs only=None />
             {signed_out}
             {list}
             <CliVersions ctx=ctx.clone() runs=runs />
@@ -365,73 +458,37 @@ fn CliVersions(ctx: Ctx, runs: Runs) -> impl IntoView {
     }
 }
 
-/// The logins and installs running, each a panel.
+/// The logins and installs running, each a panel: every one, or only those of the account
+/// `only` names.
 #[component]
-fn RunList(ctx: Ctx, runs: Runs) -> impl IntoView {
+fn RunList(ctx: Ctx, runs: Runs, only: Option<(HostId, AccountId)>) -> impl IntoView {
+    let shown = move || {
+        runs.list.with(|list| {
+            list.iter()
+                .filter(|run| {
+                    only.as_ref().is_none_or(|(host, account)| {
+                        &run.host_id == host
+                            && matches!(&run.what, What::Again { account_id, .. } if account_id == account)
+                    })
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    };
     view! {
-        <For each=move || runs.list.get() key=|run| run.key let(run)>
+        <For each=shown key=|run| run.key let(run)>
             <LoginPanel ctx=ctx.clone() run=run runs=runs />
         </For>
     }
 }
 
-/// Where a login stands.
-#[derive(Clone, Debug, PartialEq)]
-enum Stage {
-    Starting,
-    Running(TerminalId),
-    Ended(Option<i32>),
-    Failed(String),
-}
-
 /// A login running in the vendor's CLI on the machine: what it printed, its links to open,
 /// a field to type the code it asks for, and Cancel, which hangs it up and adds nothing.
 #[component]
-fn LoginPanel(ctx: Ctx, run: Run, runs: Runs) -> impl IntoView {
-    let output = RwSignal::new(Vec::<u8>::new());
-    let stage = RwSignal::new(Stage::Starting);
+pub fn LoginPanel(ctx: Ctx, run: Run, runs: Runs) -> impl IntoView {
+    let (output, stage) = (run.output, run.phase);
     let typed = RwSignal::new(String::new());
-    // The stream, once open, which the person's typing goes to.
-    let slot = StoredValue::new_local(None::<Rc<TerminalStream>>);
-    let client = ctx.client.clone();
-    let (host_id, what) = (run.host_id.clone(), run.what.clone());
-    let (abort, registration) = AbortHandle::new_pair();
-    on_cleanup(move || abort.abort());
-    spawn_local(
-        Abortable::new(
-            async move {
-                let stream = match what {
-                    What::Add(account) => client.add_account(host_id, account, COLS, ROWS).await,
-                    What::Again { account_id, .. } => {
-                        client.log_in_account(host_id, account_id, COLS, ROWS).await
-                    }
-                    What::Install(provider) => {
-                        client.install_provider(host_id, provider, COLS, ROWS).await
-                    }
-                };
-                let stream = match stream {
-                    Ok(stream) => Rc::new(stream),
-                    Err(err) => return stage.set(Stage::Failed(err.to_string())),
-                };
-                stage.set(Stage::Running(stream.terminal_id()));
-                slot.set_value(Some(Rc::clone(&stream)));
-                let ended = loop {
-                    match stream.next().await {
-                        Some(TerminalEvent::Output { data }) => {
-                            output.update(|out| out.extend(data))
-                        }
-                        Some(TerminalEvent::Reattached) => output.set(Vec::new()),
-                        Some(TerminalEvent::Closed { exit_code }) => break exit_code,
-                        None => break None,
-                    }
-                };
-                slot.set_value(None);
-                stage.set(Stage::Ended(ended));
-            },
-            registration,
-        )
-        .map(drop),
-    );
+    let slot = run.stream;
     let send = move || {
         let text = typed.get_untracked();
         typed.set(String::new());
@@ -443,17 +500,8 @@ fn LoginPanel(ctx: Ctx, run: Run, runs: Runs) -> impl IntoView {
             }
         });
     };
-    let cancel_client = ctx.client.clone();
-    let cancel_host = run.host_id.clone();
-    let cancel = move |_| match stage.get_untracked() {
-        Stage::Running(terminal_id) => {
-            let (client, host_id) = (cancel_client.clone(), cancel_host.clone());
-            spawn_local(async move {
-                let _ = client.close_terminal(host_id, terminal_id).await;
-            });
-        }
-        _ => runs.end(run.key),
-    };
+    let key = run.key;
+    let cancel = move |_| runs.close(key);
     let text = move || output.with(|out| accounts::login_text(out));
     let links = move || {
         accounts::links(&text())
@@ -468,19 +516,8 @@ fn LoginPanel(ctx: Ctx, run: Run, runs: Runs) -> impl IntoView {
     // An added account is ready once the machine lists it: herder adds it only when the
     // provider's own check says the login took, which the output says otherwise.
     let machines = ctx.machines;
-    let adding = match &run.what {
-        What::Add(account) => Some(account.account_id.clone()),
-        _ => None,
-    };
-    let host = run.host_id.clone();
-    let added = Memo::new(move |_| {
-        adding.as_ref().is_some_and(|id| {
-            machines.with(|m| {
-                m.iter()
-                    .any(|m| m.host_id == host && m.accounts.iter().any(|a| &a.account_id == id))
-            })
-        })
-    });
+    let adds_run = run.clone();
+    let added = Memo::new(move |_| machines.with(|m| adds_run.added(m)));
     let adds = matches!(run.what, What::Add(_));
     let done = move |text: &'static str| {
         Some(view! { <p class="status success" data-state="done">{text}</p> }.into_any())
@@ -490,17 +527,17 @@ fn LoginPanel(ctx: Ctx, run: Run, runs: Runs) -> impl IntoView {
     };
     let ended = move || match stage.get() {
         _ if added.get() => done("Signed in. The account is ready."),
-        Stage::Starting => Some(view! { <p class="status">"Starting…"</p> }.into_any()),
-        Stage::Running(_) => None,
-        Stage::Ended(Some(0)) if adds => {
+        Phase::Starting => Some(view! { <p class="status">"Starting…"</p> }.into_any()),
+        Phase::Running => None,
+        Phase::Ended(Some(0)) if adds => {
             failed("The login ended, but the account wasn’t added: the output says why.".to_owned())
         }
-        Stage::Ended(Some(0)) => done("Done."),
-        Stage::Ended(Some(code)) => failed(format!("It exited with {code}; nothing changed.")),
-        Stage::Ended(None) => failed("It ended; nothing changed.".to_owned()),
-        Stage::Failed(err) => Some(view! { <p class="error" role="alert">{err}</p> }.into_any()),
+        Phase::Ended(Some(0)) => done("Done."),
+        Phase::Ended(Some(code)) => failed(format!("It exited with {code}; nothing changed.")),
+        Phase::Ended(None) => failed("It ended; nothing changed.".to_owned()),
+        Phase::Failed(err) => Some(view! { <p class="error" role="alert">{err}</p> }.into_any()),
     };
-    let running = move || matches!(stage.get(), Stage::Running(_));
+    let running = move || matches!(stage.get(), Phase::Running);
     view! {
         <section class="card padded login-panel" data-run=run.key.to_string()>
             <div class="section-head">
@@ -861,7 +898,8 @@ pub fn AccountPage(
     back: Callback<()>,
 ) -> impl IntoView {
     let machines = ctx.machines;
-    let runs = Runs::new();
+    let runs = ctx.runs;
+    let only = Some((host_id.clone(), account_id.clone()));
     let found = {
         let (host_id, account_id) = (host_id.clone(), account_id.clone());
         Memo::new(move |_| {
@@ -1086,7 +1124,7 @@ pub fn AccountPage(
     };
     view! {
         <div class="account-page" data-account=account_id.to_string()>
-            <RunList ctx=ctx.clone() runs=runs />
+            <RunList ctx=ctx.clone() runs=runs only=only />
             {body}
             {move || error.get().map(|e| view! { <p class="error" role="alert">{e}</p> })}
         </div>

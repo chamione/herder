@@ -30,7 +30,7 @@ send_wrapper.workspace = true
 serde.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
-web-sys = { workspace = true, features = ["Blob", "BlobPropertyBag", "Clipboard", "ClipboardEvent", "CompositionEvent", "CredentialCreationOptions", "CredentialRequestOptions", "CredentialsContainer", "CssStyleDeclaration", "DataTransfer", "DomRect", "DomTokenList", "Element", "File", "FileList", "HtmlElement", "HtmlImageElement", "HtmlInputElement", "HtmlTextAreaElement", "InputEvent", "KeyboardEvent", "Navigator", "NodeList", "ResizeObserver", "Storage", "Url", "WheelEvent"] }
+web-sys = { workspace = true, features = ["Blob", "BlobPropertyBag", "Clipboard", "ClipboardEvent", "CompositionEvent", "CredentialCreationOptions", "CredentialRequestOptions", "CredentialsContainer", "CssStyleDeclaration", "DataTransfer", "DomRect", "DomTokenList", "Element", "File", "FileList", "HtmlElement", "HtmlImageElement", "HtmlInputElement", "HtmlTextAreaElement", "InputEvent", "KeyboardEvent", "Navigator", "Node", "NodeList", "Range", "ResizeObserver", "Selection", "Storage", "Url", "WheelEvent"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 ring = { workspace = true, features = ["wasm32_unknown_unknown_js"] }

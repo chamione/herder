@@ -1,0 +1,216 @@
+/* A bot's details, project settings, Activity and commenting on a passage, in the settings
+   pattern of settings.css. */
+
+/* A person's name on a bot's page opens their sheet. */
+button.list-row-text.plain {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.list-row-text.plain:hover .list-row-title {
+  text-decoration: underline;
+}
+
+.list-row.field input:not([type]),
+.list-row.field input[name] {
+  min-width: 0;
+  flex: 0 1 220px;
+}
+
+.list-row.field input[type="checkbox"] {
+  flex: none;
+}
+
+.list.memory .list-row {
+  flex-wrap: wrap;
+}
+
+form.add-fact {
+  display: flex;
+  gap: 8px;
+}
+
+form.add-fact input {
+  flex: 1;
+  min-width: 0;
+}
+
+textarea.instructions {
+  width: 100%;
+  min-height: 110px;
+  max-height: 280px;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--card-foreground);
+  font: inherit;
+}
+
+.field-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.field-foot .caption {
+  flex: 1;
+  margin: 0;
+  font-size: 12px;
+}
+
+.caption.error {
+  color: var(--destructive);
+}
+
+.sheet .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.sheet .actions .destructive {
+  margin-right: auto;
+}
+
+.board-section .count {
+  margin-left: 8px;
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
+/* Project settings. */
+
+.project-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.project-tile {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  font-weight: 600;
+  font-size: 18px;
+}
+
+.project-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.project-head h2 {
+  flex: none;
+}
+
+.group.read-only .list {
+  opacity: 0.7;
+}
+
+.callout.info {
+  border: 1px solid var(--info);
+  border-radius: var(--radius);
+}
+
+.callout.danger {
+  border: 1px solid var(--destructive);
+  border-radius: var(--radius);
+  color: var(--destructive);
+}
+
+.callout p {
+  margin: 0;
+}
+
+label.file-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 550;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  cursor: pointer;
+}
+
+label.file-button.disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+label.file-button input[type="file"] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  cursor: inherit;
+}
+
+.projects-card .list {
+  margin-top: 8px;
+}
+
+/* Activity: amber while a job waits on the person. */
+
+.sidebar .row.needs-you .row-icon,
+.sidebar .row.needs-you .row-name {
+  color: var(--warning);
+}
+
+/* Commenting on a passage. */
+
+.passage-comment-button {
+  position: fixed;
+  z-index: 20;
+  transform: translateX(-50%);
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--popover, var(--card));
+  color: var(--popover-foreground, var(--card-foreground));
+  font-weight: 550;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+}
+
+.passage-quote {
+  margin: 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--border);
+  color: var(--muted-foreground);
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.passage-quote.code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  .list-row.field {
+    flex-wrap: wrap;
+  }
+
+  .list-row.field input:not([type]),
+  .list-row.field input[name] {
+    flex: 1 1 100%;
+  }
+}

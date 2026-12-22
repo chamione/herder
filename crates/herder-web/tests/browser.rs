@@ -7,8 +7,10 @@
 //! on the machine, and remove it again from its page. An owner opens a terminal in the session,
 //! types in it, resizes it and detaches from it; a member sees none, and is refused one.
 //! With the daemon's hub added too, they add a Slack bot, whose tokens the app keeps on the
-//! hub; and they write a skill and edit it. On the hub, its owner adds a provider login
-//! through the hub's proxy, and turns Scheduled jobs on and adds a job. And they tour a session
+//! hub, then open a person's switches and add a fact to the bot's memory; they write a skill
+//! and edit it; and they rename a project and give it a setup command on its settings page. On
+//! the hub, its owner adds a provider login through the hub's proxy, and turns Scheduled jobs
+//! on and adds a job. And they tour a session
 //! with every part: its pull request, artifact, child and its report, sub-agent, checkpoints,
 //! find, inspector, a message they queue and take back, and the secret its agent requests,
 //! which they store on the hub. A person adds a project from the machine's folders, starts a
@@ -436,13 +438,15 @@ async fn an_owner_adds_an_account_through_the_providers_own_login() {
         .click();
     find_text(&root, ".account-page .kv-row", "Provider login").await;
 
-    // Removed from its page, it leaves the list.
+    // Removed from its page, it leaves the list; its login stays in Activity until cleared.
     click(&root, "button[data-action=remove-account]").await;
     click(&root, "button[data-action=confirm-remove]").await;
     find(&root, ".providers").await;
     let started = js_sys::Date::now();
     while root
-        .text_content()
+        .query_selector(".provider[data-provider=codex]")
+        .unwrap()
+        .and_then(|list| list.text_content())
         .unwrap_or_default()
         .contains("Web login")
     {
@@ -1458,6 +1462,171 @@ async fn a_terminal_signs_in_once_the_web_app_approves_its_code() {
         assert!(
             js_sys::Date::now() - started < TIMEOUT.as_millis() as f64,
             "not signed in"
+        );
+        gloo_timers::future::sleep(Duration::from_millis(50)).await;
+    }
+    drop(handle);
+    root.remove();
+}
+
+/// Adds the daemon's hub, then a Telegram bot named after `now` on the daemon, and opens its
+/// page: the bot's id. Telegram, so that Slack has no bot until the test that adds one.
+async fn add_telegram_bot(root: &Element, daemon: &Daemon, now: u64) -> String {
+    click(root, "button[data-action=add-machine]").await;
+    paste(root, daemon.hub_tunnel, daemon.hub_fingerprint).await;
+    find(
+        root,
+        "nav.sidebar .machines button[data-host=\"browser-hub\"] .reach.online",
+    )
+    .await;
+    click(root, "button[data-action=integrations]").await;
+    click(root, "button[data-integration=telegram]").await;
+    // Telegram opens its bots once it has one, else the sheet that adds one.
+    let started = js_sys::Date::now();
+    loop {
+        if root
+            .query_selector("[data-sheet=add-bot]")
+            .unwrap()
+            .is_some()
+        {
+            break;
+        }
+        if let Some(add) = root.query_selector("button[data-action=add-bot]").unwrap() {
+            add.unchecked_into::<HtmlElement>().click();
+            break;
+        }
+        assert!(js_sys::Date::now() - started < TIMEOUT.as_millis() as f64);
+        gloo_timers::future::sleep(Duration::from_millis(50)).await;
+    }
+    let sheet = find(root, "[data-sheet=add-bot]").await;
+    select(&sheet, "select#bot-machine", "browser-host").await;
+    select(&sheet, "select#bot-chat", "telegram").await;
+    type_into(
+        &find(&sheet, "input#bot-name").await,
+        &format!("Memo {now}"),
+    );
+    type_into(&find(&sheet, "input#bot-token").await, "123:telegram-test");
+    click(&sheet, "button[data-action=save-bot]:enabled").await;
+    let bot_id = format!("memo-{now}");
+    // Saved, the sheet closes; from the catalog, Telegram's row opens its bots.
+    let started = js_sys::Date::now();
+    while root
+        .query_selector("[data-sheet=add-bot]")
+        .unwrap()
+        .is_some()
+    {
+        assert!(
+            js_sys::Date::now() - started < TIMEOUT.as_millis() as f64,
+            "the bot was not added: {}",
+            root.inner_html()
+        );
+        gloo_timers::future::sleep(Duration::from_millis(50)).await;
+    }
+    if let Some(row) = root
+        .query_selector("button[data-integration=telegram]")
+        .unwrap()
+    {
+        row.unchecked_into::<HtmlElement>().click();
+    }
+    click(root, &format!("button[data-bot=\"{bot_id}\"]")).await;
+    find_text(root, ".bot-page", "Telegram bot on browser-test").await;
+    bot_id
+}
+
+#[wasm_bindgen_test]
+async fn an_owner_sets_a_persons_switches_and_adds_a_fact_to_a_bots_memory() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let now = js_sys::Date::now() as u64;
+    let profile = format!("herder-web-memory-{now}");
+    let (root, handle) = mount(&profile, passkeys(daemon.passkey));
+    sign_in(&root, &daemon).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+    add_telegram_bot(&root, &daemon, now).await;
+
+    // A person, then their sheet: turning on Get notified makes their role a custom one.
+    type_into(
+        &find(&root, ".add-person input[name=member]").await,
+        "u0kim",
+    );
+    type_into(&find(&root, ".add-person input[name=person]").await, "Kim");
+    click(&root, ".add-person button[data-action=add-person]").await;
+    click(&root, "[data-person=U0KIM] button[data-action=open-person]").await;
+    let sheet = find(&root, "[data-sheet=bot-person]").await;
+    click(&sheet, "[data-switch=notify] input").await;
+    find_text(&root, "[data-sheet=bot-person] [data-role]", "Role: Custom").await;
+    click(&root, "[data-sheet=bot-person] button[data-action=done]").await;
+
+    // The bot remembers nothing yet; a fact added stays, and the page counts it.
+    find_text(&root, "button[data-action=open-memory]", "Nothing yet").await;
+    click(&root, "button[data-action=open-memory]").await;
+    let sheet = find(&root, "[data-sheet=bot-knowledge]").await;
+    type_into(
+        &find(&sheet, "input[name=fact]").await,
+        "Ada leads the payments team",
+    );
+    click(&sheet, "button[data-action=add-fact]").await;
+    let fact = find_text(&sheet, "[data-fact]", "Ada leads the payments team").await;
+    assert!(
+        fact.text_content()
+            .unwrap_or_default()
+            .contains("Added by an owner")
+    );
+    click(&sheet, "button[data-action=done]").await;
+    find_text(&root, "button[data-action=open-memory]", "1 fact").await;
+    drop(handle);
+    root.remove();
+}
+
+#[wasm_bindgen_test]
+async fn an_owner_renames_a_project_and_sets_its_setup_command() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let now = js_sys::Date::now() as u64;
+    let profile = format!("herder-web-project-{now}");
+    let (root, handle) = mount(&profile, passkeys(daemon.passkey));
+    sign_in(&root, &daemon).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+
+    // The machine's page lists its project, which opens its settings.
+    click(
+        &root,
+        "nav.sidebar .machines button[data-host=\"browser-host\"]",
+    )
+    .await;
+    click(&root, ".projects-card button[data-project]").await;
+    let page = find(&root, ".project-settings").await;
+    find_text(&page, ".project-head", "On 1 machine").await;
+
+    // Renamed, the machine lists it by its new name.
+    let name = format!("App {now}");
+    type_into(&find(&page, "input[name=project-name]").await, &name);
+    click(&page, "button[data-action=save-name]").await;
+    find_text(&root, ".project-head h2", &name).await;
+
+    // A setup command saved is what the machine has next.
+    type_into(
+        &find(&root, ".project-settings input[name=setup-command]").await,
+        "make setup",
+    );
+    click(&root, ".project-settings button[data-action=save-setup]").await;
+    let started = js_sys::Date::now();
+    loop {
+        let field = find(&root, ".project-settings input[name=setup-command]").await;
+        // The form is drawn afresh from what the machine lists once it took the change.
+        if field.unchecked_ref::<HtmlInputElement>().value() == "make setup"
+            && field.get_attribute("data-saved").as_deref() == Some("make setup")
+        {
+            break;
+        }
+        assert!(
+            js_sys::Date::now() - started < TIMEOUT.as_millis() as f64,
+            "the setup command was not saved: {}",
+            root.inner_html()
         );
         gloo_timers::future::sleep(Duration::from_millis(50)).await;
     }

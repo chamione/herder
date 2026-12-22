@@ -564,7 +564,8 @@ fn PublicAddresses(ctx: Ctx, host_id: HostId) -> impl IntoView {
                     error.set(None);
                     typed.set(String::new());
                 }
-                Err(err) if matches!(asked.get_untracked(), Asked::Answered(_)) => {
+                // The page may have closed meanwhile.
+                Err(err) if matches!(asked.try_get_untracked(), Some(Asked::Answered(_))) => {
                     error.set(Some(err))
                 }
                 Err(err) => asked.set(Asked::Failed(err)),
@@ -666,7 +667,8 @@ fn HubWork(ctx: Ctx, host_id: HostId) -> impl IntoView {
                     error.set(None);
                 }
                 Ok(_) => error.set(Some("the machine did not send its hub work".to_owned())),
-                Err(err) if matches!(asked.get_untracked(), Asked::Answered(_)) => {
+                // The page may have closed meanwhile.
+                Err(err) if matches!(asked.try_get_untracked(), Some(Asked::Answered(_))) => {
                     error.set(Some(err.to_string()))
                 }
                 Err(err) => asked.set(Asked::Failed(err.to_string())),

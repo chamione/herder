@@ -146,37 +146,42 @@ fn rows<'a>(heads: impl Iterator<Item = &'a SessionHead>, machine: &Machine) -> 
     let mut rows: Vec<SessionRow> = heads
         .filter(|head| head.parent.is_none())
         .filter(|head| !matches!(head.status, SessionStatus::Archived | SessionStatus::Moved))
-        .map(|head| SessionRow {
-            id: head.session_id.to_string(),
-            via: machine.host_id.clone(),
-            title: head
-                .title
-                .clone()
-                .or_else(|| head.task.clone())
-                .filter(|title| !title.trim().is_empty())
-                .unwrap_or_else(|| "Untitled session".to_owned()),
-            status: head.status,
-            project: head.project_id.as_ref().map(|id| {
-                let name = machine
-                    .projects
-                    .iter()
-                    .find(|project| project.project_id == *id)
-                    .map_or_else(|| id.to_string(), |project| project.name.clone());
-                (id.clone(), name)
-            }),
-            chat: head.chat,
-            agent: head.personal_agent.is_some() && head.personal_agent == machine.person_id,
-            summary: head
-                .summary
-                .clone()
-                .filter(|summary| !summary.trim().is_empty()),
-            created: created(&head.session_id),
-            head_seq: head.head_seq,
-        })
+        .map(|head| row(head, machine))
         .collect();
     // Session ids are ULIDs: newest sorts last.
     rows.sort_by(|a, b| rank(a.status).cmp(&rank(b.status)).then(b.id.cmp(&a.id)));
     rows
+}
+
+/// `head` as `machine` lists it.
+pub fn row(head: &SessionHead, machine: &Machine) -> SessionRow {
+    SessionRow {
+        id: head.session_id.to_string(),
+        via: machine.host_id.clone(),
+        title: head
+            .title
+            .clone()
+            .or_else(|| head.task.clone())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| "Untitled session".to_owned()),
+        status: head.status,
+        project: head.project_id.as_ref().map(|id| {
+            let name = machine
+                .projects
+                .iter()
+                .find(|project| project.project_id == *id)
+                .map_or_else(|| id.to_string(), |project| project.name.clone());
+            (id.clone(), name)
+        }),
+        chat: head.chat,
+        agent: head.personal_agent.is_some() && head.personal_agent == machine.person_id,
+        summary: head
+            .summary
+            .clone()
+            .filter(|summary| !summary.trim().is_empty()),
+        created: created(&head.session_id),
+        head_seq: head.head_seq,
+    }
 }
 
 fn rank(status: SessionStatus) -> u8 {

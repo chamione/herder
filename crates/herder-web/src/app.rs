@@ -8,6 +8,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::passkey::Passkeys;
+use crate::providers_view::Runs;
 use crate::shell::Shell;
 use crate::splash::Splash;
 use crate::welcome::Welcome;
@@ -27,6 +28,8 @@ pub struct Ctx {
     pub passkeys: Passkeys,
     /// Every machine this browser is signed in to, as the client last listed them.
     pub machines: RwSignal<Vec<Machine>>,
+    /// The logins and installs this browser started, which Activity lists.
+    pub runs: Runs,
 }
 
 /// Mounts the app on the page, with the browser's profile and passkeys, which also sign
@@ -73,6 +76,7 @@ fn ctx(client: Client, passkeys: Passkeys) -> Ctx {
         }
     });
     Ctx {
+        runs: Runs::new(client.clone()),
         client,
         passkeys,
         machines,

@@ -398,35 +398,35 @@ id = "tracker-hubs"
 name = "Basecamp's or Jira's hubs, from Integrations with several: how it stands on each"
 apple = "TrackerHubsPage"
 linux = "linux/src/integrations.rs:open_tracker"
-web = { todo = "P40.13" }
+web = { todo = "P40.15" }
 
 [[screen]]
 id = "tracker"
 name = "Basecamp or Jira on a hub: on and off, your connection, the project connection, the OAuth app, status and last error"
 apple = "TrackerPage"
 linux = "linux/src/trackers.rs:TrackerPage"
-web = { todo = "P40.13" }
+web = { todo = "P40.15" }
 
 [[screen]]
 id = "tracker-api-token"
 name = "Connect Jira's project connection with an API token"
 apple = "JiraTokenSheet"
 linux = "linux/src/trackers.rs:api_token"
-web = { todo = "P40.13" }
+web = { todo = "P40.15" }
 
 [[screen]]
 id = "project-tasks"
 name = "A project's tasks on a hub: sources, prompt, At once, provider, model, account and permission"
 apple = "ProjectTasksPage"
 linux = "linux/src/trackers.rs:ProjectTasks"
-web = { todo = "P40.13" }
+web = { todo = "P40.15" }
 
 [[screen]]
 id = "task-source"
 name = "Add a source to a project's tasks: a tracker project, with its to-do list or JQL"
 apple = "TaskSourceSheet"
 linux = "linux/src/trackers.rs:source_editor"
-web = { todo = "P40.13" }
+web = { todo = "P40.15" }
 
 [[screen]]
 id = "tasks"
@@ -761,14 +761,14 @@ id = "web-artifact-hubs"
 name = "Web artifacts with several hubs, from Integrations: one row per owned hub"
 apple = "WebArtifactHubsPage"
 linux = "linux/src/integrations.rs:open_web"
-web = { todo = "P40.13" }
+web = { todo = "P40.15" }
 
 [[screen]]
 id = "web-artifacts"
 name = "A hub's web artifacts, from Integrations or Web artifacts: links, storage, check and what it publishes"
 apple = "WebArtifactsPage"
 linux = "linux/src/web_artifacts.rs:WebArtifactsPage"
-web = { todo = "P40.13" }
+web = { todo = "P40.15" }
 
 [[screen]]
 id = "bot-page"
@@ -789,21 +789,21 @@ id = "bot-person"
 name = "A bot person's details"
 apple = "BotPersonSheet"
 linux = "linux/src/bots.rs:person_sheet"
-web = { todo = "P40.13" }
+web = "crates/herder-web/src/bots_view.rs:PersonSheet"
 
 [[screen]]
 id = "bot-knowledge"
 name = "Bot knowledge"
 apple = "BotKnowledgeSheet"
 linux = "linux/src/bots.rs:KnowledgeSheet"
-web = { todo = "P40.13" }
+web = "crates/herder-web/src/bots_view.rs:KnowledgeSheet"
 
 [[screen]]
 id = "bot-sessions"
 name = "Bots' conversations"
 apple = "BotSessions"
 linux = "linux/src/lists.rs:bot_view"
-web = { todo = "P40.13" }
+web = "crates/herder-web/src/bots_view.rs:BotSessions"
 
 # Projects, skills, activity and shortcuts
 
@@ -812,7 +812,7 @@ id = "project-settings"
 name = "Project settings"
 apple = "ProjectSettingsPage"
 linux = "linux/src/project_settings.rs:ProjectSettings"
-web = { todo = "P40.13" }
+web = "crates/herder-web/src/project_settings_view.rs:ProjectSettingsPage"
 
 [[screen]]
 id = "skills"
@@ -840,7 +840,7 @@ id = "activity"
 name = "Activity (jobs)"
 apple = "ActivityPanel"
 linux = { todo = "P26.54" }
-web = { todo = "P40.13" }
+web = "crates/herder-web/src/activity_view.rs:ActivityPanel"
 
 [[screen]]
 id = "cheat-sheet"
@@ -875,4 +875,4 @@ id = "passage-comment"
 name = "Comment on a selected assistant passage"
 apple = "PassageCommentField"
 linux = "linux/src/passage_comment.rs:show_editor"
-web = { todo = "P40.13" }
+web = "crates/herder-web/src/passage_view.rs:PassageComment"

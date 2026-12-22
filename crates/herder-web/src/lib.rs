@@ -14,6 +14,8 @@
 //! which unit tests cover.
 
 pub mod accounts;
+pub mod activity;
+pub mod bots;
 pub mod fleet;
 pub mod hub;
 pub mod integrations;
@@ -21,8 +23,10 @@ pub mod jobs;
 pub mod lists;
 pub mod machine;
 pub mod markdown;
+pub mod passage;
 pub mod paste;
 pub mod people;
+pub mod project_settings;
 pub mod session;
 pub mod shortcuts;
 pub mod skills;
@@ -31,6 +35,8 @@ pub mod term;
 pub mod transcript;
 
 #[cfg(target_arch = "wasm32")]
+mod activity_view;
+#[cfg(target_arch = "wasm32")]
 mod app;
 #[cfg(target_arch = "wasm32")]
 mod approve;
@@ -38,6 +44,8 @@ mod approve;
 mod artifacts;
 #[cfg(target_arch = "wasm32")]
 mod board;
+#[cfg(target_arch = "wasm32")]
+mod bots_view;
 #[cfg(target_arch = "wasm32")]
 mod composer;
 #[cfg(target_arch = "wasm32")]
@@ -63,9 +71,13 @@ mod machine_view;
 #[cfg(target_arch = "wasm32")]
 mod new_session;
 #[cfg(target_arch = "wasm32")]
+mod passage_view;
+#[cfg(target_arch = "wasm32")]
 mod passkey;
 #[cfg(target_arch = "wasm32")]
 mod people_view;
+#[cfg(target_arch = "wasm32")]
+mod project_settings_view;
 #[cfg(target_arch = "wasm32")]
 mod providers_view;
 #[cfg(target_arch = "wasm32")]
