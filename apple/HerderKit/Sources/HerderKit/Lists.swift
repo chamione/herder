@@ -100,6 +100,9 @@ struct Lists: Equatable {
     /// The models each machine's sessions run, by provider, newest session first: the ones the
     /// model menu offers as used there.
     var usedModels: [HostId: [Provider: [String]]] = [:]
+    /// The signed-in person's personal agent, pinned at the top of the Board and the chats; its
+    /// helpers are its children, which no list shows (`docs/specs/personal-agent.md`).
+    var agent: SessionSummary?
 
     init() {}
 
@@ -145,7 +148,18 @@ struct Lists: Equatable {
             usedModels[entry.key.hostId, default: [:]][provider] = used
         }
         let origins = Self.origins(entries)
-        let own = entries.filter { origins[$0.key] == nil }
+        // The person's agent and its helpers are kept out of the lists: the agent is pinned.
+        let agentEntry = Self.agent(entries)
+        var helpers: Set<SessionKey> = []
+        if let agentEntry {
+            var next = [agentEntry.key]
+            while let key = next.popLast() {
+                guard helpers.insert(key).inserted else { continue }
+                next += (children[key] ?? []).map(\.key)
+            }
+        }
+        agent = agentEntry?.summary(now: now, children: children)
+        let own = entries.filter { origins[$0.key] == nil && !helpers.contains($0.key) }
         projects = Self.projects(own.filter { !$0.head.chat }, machines: machines, now: now)
         (chats, archivedChats) = Self.split(own.filter(\.head.chat), now: now)
         let flat = entries.map { $0.summary(now: now, children: children) }
@@ -240,6 +254,17 @@ struct Lists: Equatable {
             }
         }
         return (live, archived)
+    }
+
+    /// The person's agent: the newest live session a machine lists as the agent of the person
+    /// this device is there.
+    static func agent(_ entries: [Entry]) -> Entry? {
+        entries
+            .filter { entry in
+                entry.head.personalAgent != nil && entry.head.personalAgent == entry.machine.personId
+                    && entry.model.state != .archived
+            }
+            .max { $0.key.sessionId < $1.key.sessionId }
     }
 
     /// The bot that started each session of a bot's task tree, with the host that holds the bot:
@@ -472,7 +497,7 @@ struct Lists: Equatable {
                 age: Timestamp.age(model.updatedAt, now: now), updatedAt: model.updatedAt, prs: model.prs,
                 children: kids.count, childrenNeedYou: kids.filter(\.model.needsUser).count,
                 agents: NativeAgent.listed(in: model), threads: head.threads, origin: head.origin,
-                catchingUp: model.catchingUp(to: head.headSeq))
+                catchingUp: model.catchingUp(to: head.headSeq), summary: head.summary)
         }
     }
 }
@@ -548,6 +573,7 @@ final class ShownLists {
     private(set) var machines: [MachineSummary] = []
     private(set) var children: [SessionKey: [SessionKey]] = [:]
     private(set) var usedModels: [HostId: [Provider: [String]]] = [:]
+    private(set) var agent: SessionSummary?
 
     /// Every list; a view that reads it redraws when any of them changes.
     var all: Lists {
@@ -561,6 +587,7 @@ final class ShownLists {
         lists.machines = machines
         lists.children = children
         lists.usedModels = usedModels
+        lists.agent = agent
         return lists
     }
 
@@ -599,5 +626,6 @@ final class ShownLists {
         if lists.machines != machines { machines = lists.machines }
         if lists.children != children { children = lists.children }
         if lists.usedModels != usedModels { usedModels = lists.usedModels }
+        if lists.agent != agent { agent = lists.agent }
     }
 }

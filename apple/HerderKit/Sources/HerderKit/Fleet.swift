@@ -136,6 +136,12 @@ public final class Fleet {
     /// What each hub last said of its remote access (`remoteAccess(of:)`), so Hub's Needs you
     /// knows a hub that runs no way in from outside.
     var remoteOffers: [HostId: Herder.RemoteAccess] = [:]
+    /// What the person's hub last said of their personal agent: its name, the hub's defaults and
+    /// why none runs; see `askPersonalAgent`.
+    var personalAgent: PersonalAgent?
+    /// The hub and the agent session listed when the agent was last asked for, so a change asks
+    /// again.
+    @ObservationIgnored var personalAgentAsked: String?
     /// The rebuild of `lists` waiting to run; see `listsChanged`.
     @ObservationIgnored private var listsRefresh: Task<Void, Never>?
     /// The sessions shown on screen now, whose turns ending are seen.
@@ -306,6 +312,7 @@ public final class Fleet {
             if let standIn = copies.standIns[key] { done.insert(standIn) }
         }
         lists.show(Lists(machines: current, sessions: sessions, done: done, archiving: archiving, copies: copies))
+        askPersonalAgent()
     }
 
     /// The copy whose state a view of `key` shows. A session a hub replicates is listed from

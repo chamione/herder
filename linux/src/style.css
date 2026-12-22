@@ -749,6 +749,17 @@ button.request-session {
   opacity: 0.6;
 }
 
+/* The person's agent, pinned above the day's cards. */
+.task-card.personal-agent {
+  margin-bottom: 14px;
+  border: 1px solid alpha(@herder_primary, 0.35);
+}
+
+/* A session's summary, under its title. */
+.task-row .summary {
+  font-size: 0.92em;
+}
+
 .task-row {
   padding: 10px 14px;
 }

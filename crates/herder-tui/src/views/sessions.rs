@@ -70,7 +70,13 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App, hits: &mut Hits
     // The tree takes what it needs and a blank row; attention the rest. When both do not
     // fit, attention gets up to half.
     let archived = u16::from(app.archived_count() > 0);
-    let tree_need = u16::try_from(rows.len() + 2).unwrap_or(u16::MAX) + archived;
+    let roomy = area.width >= ROOMY;
+    // Rows with a summary take a second line.
+    let summaries = rows
+        .iter()
+        .filter(|row| row_summary(app, row).is_some())
+        .count();
+    let tree_need = u16::try_from(rows.len() + summaries + 2).unwrap_or(u16::MAX) + archived;
     let attention_need = match attention.len() {
         0 => 0,
         n => u16::try_from(n + 2).unwrap_or(u16::MAX),
@@ -87,7 +93,6 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App, hits: &mut Hits
     };
     let [tree, attention_area] =
         Layout::vertical([Constraint::Length(tree_height), Constraint::Fill(1)]).areas(middle);
-    let roomy = area.width >= ROOMY;
     project_tree(frame, tree, app, &rows, roomy, hits);
     let ui = app.ui();
     if !attention.is_empty() && attention_area.height > 1 {
@@ -394,9 +399,18 @@ fn tree_items(app: &App, rows: &[Row], roomy: bool, prs: bool) -> Vec<Item<'stat
             ended[*level] = *last;
             spans.push(state::dot(ui, app.row_state(row)));
             spans.push(Span::raw(" "));
+            // The summary lines up under the name.
+            let indent = " ".repeat(Line::from(spans.clone()).width());
             let (name, right) = row_text(app, row, roomy, prs, machines);
             spans.push(name);
-            Item::item(Line::from(spans)).right(right)
+            let item = Item::item(Line::from(spans)).right(right);
+            match row_summary(app, row) {
+                Some(summary) => item.body(vec![Line::from(vec![
+                    Span::raw(indent),
+                    Span::styled(summary, ui.muted()),
+                ])]),
+                None => item,
+            }
         })
         .collect()
 }
@@ -411,6 +425,7 @@ fn levels(rows: &[Row]) -> Vec<usize> {
                 base = 1;
                 0
             }
+            Row::Agent => 0,
             Row::Host { .. } => {
                 base = 2;
                 1
@@ -434,6 +449,18 @@ fn lasts(levels: &[usize]) -> Vec<bool> {
         .collect()
 }
 
+/// The line under a tree row's name: why the person's agent waits, else a top-level
+/// session's summary.
+fn row_summary(app: &App, row: &Row) -> Option<String> {
+    match row {
+        Row::Agent => app
+            .agent_waiting()
+            .map(|waiting| format!("waiting: {waiting}")),
+        Row::Session { key, depth: 0 } => app.head(key)?.summary.clone(),
+        _ => None,
+    }
+}
+
 /// A tree row's name, and the meta at its right end; `machine` names a top-level session's
 /// machine.
 fn row_text(
@@ -449,6 +476,10 @@ fn row_text(
         n => vec![Span::styled(n.to_string(), ui.secondary())],
     };
     match row {
+        Row::Agent => (
+            Span::styled(app.agent_name().unwrap_or("agent").to_owned(), ui.text()),
+            Line::default(),
+        ),
         Row::Project(_) | Row::Chats => {
             let name = match row {
                 Row::Project(Some(project)) => app.project_name(project),
@@ -525,7 +556,10 @@ fn session_text(
         .head(key)
         .filter(|_| !session.loaded)
         .and_then(|head| head.title.clone().or_else(|| head.task.clone()));
+    let agent = app.agent_key().as_ref() == Some(key);
     let name = match (listed, app.grouping) {
+        // The person's agent goes by its name.
+        _ if agent => app.agent_name().unwrap_or("agent").to_owned(),
         (Some(title), _) => title,
         (None, Grouping::Projects) => super::projects::session_name(session, true),
         (None, Grouping::Machines) => session.short_title(),

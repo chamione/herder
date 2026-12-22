@@ -799,9 +799,14 @@ struct ProjectSessions: View {
         let sections = BoardSection.sections(open, by: sort, now: .now)
         let rows = sections.flatMap(\.trees) + (showsArchived ? archived : [])
         let machines = Self.spansMachines(live + self.archived)
+        let agent = chats && query.isEmpty && PersonalAgentRow.shows(fleet)
         List {
+            // The person's agent, a chat, pinned above the chats.
+            if agent {
+                PersonalAgentRow(fleet: fleet, selection: selection).taskListRow()
+            }
             ForEach(starting) { StartingCard(start: $0, fleet: fleet).taskListRow() }
-            if open.isEmpty && archived.isEmpty && starting.isEmpty {
+            if open.isEmpty && archived.isEmpty && starting.isEmpty && !agent {
                 Group {
                     if query.isEmpty {
                         if chats {

@@ -2166,3 +2166,110 @@ pub fn web_artifacts() -> App {
     answer(&mut app, effects);
     app
 }
+
+/// The person `p1`'s personal agent, Juniper, on the hub `v`, running on `devbox`: the agent
+/// `a1`, a chat, with its helper `h1` spawned from it, and the person's own session `s1`, each
+/// with a summary. The hub has answered `get_personal_agent`.
+pub fn personal_agent() -> App {
+    use herder_protocol::{CommandResult, LedgerSession, PersonId, PersonalAgent};
+    let mut app = App {
+        clock: Some(Timestamp::UNIX_EPOCH),
+        ..App::default()
+    };
+    let mut hub = machine("v", "hub", &[]);
+    hub.person_id = Some(PersonId::new("p1"));
+    hub.hosts = vec![FleetHost {
+        addresses: Vec::new(),
+        fingerprint: None,
+        host_id: HostId::new("devbox"),
+        host_name: "devbox".into(),
+        online: true,
+        last_seen: Timestamp::UNIX_EPOCH,
+        usage: None,
+        relay: false,
+    }];
+    let on_devbox = |head: SessionHead| SessionHead {
+        host_id: Some(HostId::new("devbox")),
+        ..head
+    };
+    hub.sessions = vec![
+        on_devbox(SessionHead {
+            chat: true,
+            personal_agent: Some(PersonId::new("p1")),
+            summary: Some("Runs Ann's work: the padding fix and the dark theme.".into()),
+            ..head("a1", None)
+        }),
+        on_devbox(SessionHead {
+            parent: Some(SessionId::new("a1")),
+            summary: Some("Fixes the settings page's padding on narrow windows.".into()),
+            ..head("h1", Some("github.com/acme/app"))
+        }),
+        on_devbox(SessionHead {
+            summary: Some("Adds a dark theme to the settings page.".into()),
+            ..head("s1", Some("github.com/acme/app"))
+        }),
+    ];
+    app.update(Msg::Machines(vec![hub]));
+    let mut agent = created("main", None, None);
+    if let EventBody::SessionCreated {
+        chat,
+        personal_agent,
+        ..
+    } = &mut agent
+    {
+        *chat = true;
+        *personal_agent = Some(PersonId::new("p1"));
+    }
+    let bodies = vec![
+        agent,
+        added(
+            "i1",
+            ItemBody::UserMessage {
+                text: "The settings page's padding is off on narrow windows.".into(),
+                attachments: Vec::new(),
+            },
+        ),
+        EventBody::ChildSpawned {
+            child_session_id: SessionId::new("h1"),
+            host_id: None,
+            task: "Fix the settings padding".into(),
+        },
+        added(
+            "i2",
+            assistant("A helper is on it; I'll tell you when the fix is merged."),
+        ),
+        status(SessionStatus::Idle),
+    ];
+    feed(&mut app, "v", "a1", update("a1", 1, bodies, Vec::new()));
+    let bodies = vec![
+        created(
+            "herder/padding",
+            Some("a1"),
+            Some("Fix the settings padding"),
+        ),
+        status(SessionStatus::Running),
+    ];
+    feed(&mut app, "v", "h1", update("h1", 1, bodies, Vec::new()));
+    let bodies = vec![
+        created("herder/dark-theme", None, None),
+        status(SessionStatus::Idle),
+    ];
+    feed(&mut app, "v", "s1", update("s1", 1, bodies, Vec::new()));
+    app.update(Msg::Sent {
+        origin: crate::compose::Origin::Agent(crate::personal_agent::Sent::Get),
+        result: Ok(CommandResult::PersonalAgent {
+            agent: PersonalAgent {
+                name: "Juniper".into(),
+                named: true,
+                default_name: "Collie".into(),
+                prompt: String::new(),
+                session: Some(LedgerSession {
+                    session_id: SessionId::new("a1"),
+                    host_id: HostId::new("devbox"),
+                }),
+                waiting: None,
+            },
+        }),
+    });
+    app
+}

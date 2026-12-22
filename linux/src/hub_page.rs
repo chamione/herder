@@ -293,6 +293,8 @@ enum Tab {
 pub struct HubPage {
     root: gtk::Box,
     state: Rc<RefCell<PageState>>,
+    /// The person's agent's settings, under the overview.
+    agent: crate::personal_agent::Settings,
 }
 
 struct PageState {
@@ -311,11 +313,17 @@ struct PageState {
 }
 
 impl HubPage {
-    pub fn new(hub: HostId, sender: Option<Sender>, remote: Rc<dyn Fn() -> gtk::Widget>) -> Self {
+    pub fn new(
+        hub: HostId,
+        sender: Option<Sender>,
+        remote: Rc<dyn Fn() -> gtk::Widget>,
+        on_agent: Option<Rc<dyn Fn(herder_protocol::PersonalAgent)>>,
+    ) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 18);
         root.set_margin_top(18);
         root.set_margin_bottom(24);
         Self {
+            agent: crate::personal_agent::Settings::new(hub.clone(), sender.clone(), on_agent),
             root,
             state: Rc::new(RefCell::new(PageState {
                 hub,
@@ -343,6 +351,10 @@ impl HubPage {
     /// Takes the hub as it is now, and what its Remote access card says, redrawing when what
     /// is drawn changed.
     pub fn show(&self, machine: &Machine, card: &str) {
+        // The agent is asked for once the page first has its hub.
+        if self.state.borrow().machine.is_none() && machine.person_id.is_some() {
+            self.agent.load(machine.role);
+        }
         {
             let mut state = self.state.borrow_mut();
             state.machine = Some(machine.clone());
@@ -462,6 +474,16 @@ impl HubPage {
             hosts.add(&host_row(host, stats.now));
         }
         let mut widgets: Vec<gtk::Widget> = vec![chips.upcast(), hosts.upcast()];
+        // A person's own agent; a device the hub does not know as a person has none.
+        if self
+            .state
+            .borrow()
+            .machine
+            .as_ref()
+            .is_some_and(|machine| machine.person_id.is_some())
+        {
+            widgets.push(self.agent.widget().clone().upcast());
+        }
         if stats.owned
             && let Some(remote) = self.state.borrow().remote.clone()
         {

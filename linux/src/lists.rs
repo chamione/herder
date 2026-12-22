@@ -158,6 +158,8 @@ pub struct Task {
     pub origin: Option<String>,
     pub branch: String,
     pub machine: String,
+    /// What it is about, in a sentence or two, once its daemon wrote it.
+    pub summary: Option<String>,
     /// Its last event, for its age and its day.
     pub at: Option<Timestamp>,
     /// When it was created, as its id says.
@@ -193,6 +195,9 @@ pub struct View {
     /// a project each, by name; or one untitled.
     pub days: Vec<(String, Vec<Task>)>,
     pub archived: Vec<Task>,
+    /// The person's personal agent, pinned at the top of the Board and the chats; its helpers
+    /// are its children, which no list shows.
+    pub agent: Option<Task>,
 }
 
 /// The listed sessions, without the copies a hub keeps of a machine this device is paired
@@ -488,10 +493,14 @@ impl<'a> Lists<'a> {
     ) -> View {
         let query = query.trim().to_lowercase();
         let listed = keys(self.machines);
+        let agent = self.agent();
         let mut tasks: Vec<Task> = Vec::new();
         for (machine, head) in self.heads() {
             let key = key(machine, head);
-            if !listed.contains(&key) || !self.in_section(machine, head, section) {
+            if !listed.contains(&key)
+                || !self.in_section(machine, head, section)
+                || agent.as_ref().is_some_and(|agent| agent.key == key)
+            {
                 continue;
             }
             // A child shows under its parent when its parent is listed.
@@ -551,11 +560,30 @@ impl<'a> Lists<'a> {
                     .iter()
                     .any(|text| text.to_lowercase().contains(&query))
         });
+        let agent = agent.filter(|agent| {
+            matches!(section, Section::Board | Section::Chats)
+                && (query.is_empty() || matches(agent, &query))
+        });
         View {
             requests,
             days,
             archived,
+            agent,
         }
+    }
+
+    /// The person's personal agent: the newest live session a machine lists as the agent of
+    /// the person this device is there, with its helpers as its children.
+    pub fn agent(&self) -> Option<Task> {
+        let (machine, head) = self
+            .heads()
+            .filter(|(machine, head)| {
+                head.personal_agent.is_some()
+                    && head.personal_agent == machine.person_id
+                    && head.status != SessionStatus::Archived
+            })
+            .max_by(|(_, a), (_, b)| a.session_id.cmp(&b.session_id))?;
+        Some(self.task(machine, head))
     }
 
     /// The bots' conversations of `section` a search finds, a section a bot named by `name`,
@@ -612,6 +640,7 @@ impl<'a> Lists<'a> {
             requests: Vec::new(),
             days,
             archived,
+            agent: None,
         }
     }
 
@@ -662,6 +691,7 @@ impl<'a> Lists<'a> {
                 .map(|(_, origin)| crate::bots::origin_line(&origin)),
             branch: session.map(|s| s.branch.clone()).unwrap_or_default(),
             machine: self.place(machine, head),
+            summary: head.summary.clone(),
             at: session.and_then(|session| session.last_at),
             created: created(&key.session_id),
             children,

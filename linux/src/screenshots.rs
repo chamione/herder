@@ -3015,3 +3015,165 @@ fn jobs_screenshots() {
     settle(Duration::from_millis(1000));
     capture(&window.root(), &dir.join("jobs-member.png"));
 }
+
+/// The person `p1`'s personal agent, Juniper (P39.7): on `box` (h1), paired here and backing
+/// up to the hub `hub`, the agent `s-agent`, a chat, with its helper `s-helper`, and the
+/// person's own session `s-theme`; each with a summary. Returns the machines and each
+/// session's events.
+pub fn agent_fleet() -> (Vec<Machine>, Vec<(SessionKey, SessionUpdate)>) {
+    use herder_protocol::{FleetHost, HostId, PersonId};
+    let person = Some(PersonId::new("p1"));
+    let agent = SessionHead {
+        chat: true,
+        title: Some("Juniper".into()),
+        personal_agent: person.clone(),
+        summary: Some("Runs your work: the padding fix and the dark theme.".into()),
+        ..head("s-agent", None)
+    };
+    let helper = SessionHead {
+        status: SessionStatus::Running,
+        parent: Some(SessionId::new("s-agent")),
+        title: Some("Fix the settings padding".into()),
+        summary: Some("Fixes the settings page's padding on narrow windows.".into()),
+        ..head("s-helper", Some("github.com/acme/app"))
+    };
+    let theme = SessionHead {
+        title: Some("Dark theme for settings".into()),
+        summary: Some("Adds a dark theme to the settings page, following the system.".into()),
+        ..head("s-theme", Some("github.com/acme/app"))
+    };
+    let sessions = vec![agent, helper, theme];
+    let mut paired = machine("h1", "box", sessions.clone());
+    paired.person_id.clone_from(&person);
+    let mut hub = machine(
+        "hub",
+        "hub",
+        sessions
+            .into_iter()
+            .map(|head| SessionHead {
+                host_id: Some(HostId::new("h1")),
+                ..head
+            })
+            .collect(),
+    );
+    hub.person_id = person;
+    hub.hosts = vec![FleetHost {
+        addresses: Vec::new(),
+        fingerprint: None,
+        host_id: HostId::new("h1"),
+        host_name: "box".into(),
+        online: true,
+        last_seen: Timestamp::now(),
+        usage: None,
+        relay: false,
+    }];
+    let key = |id: &str| SessionKey {
+        host_id: herder_protocol::HostId::new("h1"),
+        session_id: SessionId::new(id),
+    };
+    let mut agent_created = created("/home/ann/src/app", "main");
+    if let EventBody::SessionCreated { chat, branch, .. } = &mut agent_created {
+        *chat = true;
+        *branch = None;
+    }
+    let updates = vec![
+        (
+            key("s-agent"),
+            crate::lists::tests::update(
+                "s-agent",
+                vec![
+                    agent_created,
+                    item(
+                        "a1",
+                        "t1",
+                        ItemBody::UserMessage {
+                            text: "The settings page's padding is off on narrow windows.".into(),
+                            attachments: Vec::new(),
+                        },
+                    ),
+                    EventBody::ChildSpawned {
+                        child_session_id: SessionId::new("s-helper"),
+                        host_id: None,
+                        task: "Fix the settings padding".into(),
+                    },
+                    item(
+                        "a2",
+                        "t1",
+                        ItemBody::AssistantMessage {
+                            text: "A helper is on it. I'll tell you when the fix is merged.".into(),
+                        },
+                    ),
+                ],
+            ),
+        ),
+        (
+            key("s-helper"),
+            crate::lists::tests::update(
+                "s-helper",
+                vec![created("/home/ann/src/app", "herder/padding")],
+            ),
+        ),
+        (
+            key("s-theme"),
+            crate::lists::tests::update(
+                "s-theme",
+                vec![created("/home/ann/src/app", "herder/dark-theme")],
+            ),
+        ),
+    ];
+    (vec![paired, hub], updates)
+}
+
+/// The personal agent (P39.7): pinned at the top of the Board with the sessions' summaries,
+/// its transcript with a helper card, and its settings on the hub's page:
+/// `cargo test -p herder-gtk personal_agent_screenshots -- --ignored` writes them to
+/// `docs/screenshots/p39-7/`.
+#[gtk::test]
+#[ignore = "writes the PR's screenshots; needs a display"]
+fn personal_agent_screenshots() {
+    use herder_protocol::{CommandBody, CommandResult, HostId, PersonalAgent};
+    adw::init().expect("libadwaita initializes");
+    crate::theme::load();
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
+    let dir = out_dir("p39-7");
+    let sender: crate::session_view::Sender = std::rc::Rc::new(|_, command| {
+        Box::pin(async move {
+            Ok(match command {
+                CommandBody::GetPersonalAgent => CommandResult::PersonalAgent {
+                    agent: PersonalAgent {
+                        name: "Juniper".into(),
+                        named: true,
+                        default_name: "Collie".into(),
+                        prompt: "Merge once CI is green. Ask me before anything touches billing."
+                            .into(),
+                        session: None,
+                        waiting: None,
+                    },
+                },
+                _ => CommandResult::Applied,
+            })
+        })
+    });
+    let window = MainWindow::new(None);
+    window.set_sender(std::rc::Rc::clone(&sender));
+    let (fleet, updates) = agent_fleet();
+    window.show_machines(&fleet);
+    for (key, update) in &updates {
+        window.apply(key, update);
+    }
+    window.present();
+    window.set_size(1400, 720);
+    window.open(&updates[0].0);
+    settle(Duration::from_millis(1000));
+    capture(&window.root(), &dir.join("linux-personal-agent.png"));
+    window.open_hub_for_test(&HostId::new("hub"));
+    settle(Duration::from_millis(1000));
+    window.hub_scroll_to(10_000.0);
+    settle(Duration::from_millis(500));
+    capture(
+        &window.root(),
+        &dir.join("linux-personal-agent-settings.png"),
+    );
+}

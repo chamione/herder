@@ -767,7 +767,18 @@ impl SessionView {
             artifacts,
             open_agent,
             show_agents,
+            agent: state.heads.iter().any(|head| {
+                state.key.as_ref().map(|key| &key.session_id) == Some(&head.session_id)
+                    && head.personal_agent.is_some()
+            }),
+            promote: self.promoter(),
         }
+    }
+
+    /// Promotes a helper of the open agent, on the agent's machine.
+    fn promoter(&self) -> Rc<dyn Fn(SessionId)> {
+        let view = self.clone();
+        Rc::new(move |session_id| view.send(CommandBody::PromoteSession { session_id }))
     }
 
     /// What a failure's card asks: to close it, wait for the limit's reset, continue on
@@ -988,7 +999,12 @@ impl SessionView {
             let signature = format!(
                 "{}{}{}{}",
                 transcript::signature(cx.session, entry),
-                crate::children::signature(&cx.session.entries, at, cx.heads),
+                match &cx.session.entries[at] {
+                    crate::session::Entry::Child { session_id, .. } if cx.agent => {
+                        crate::personal_agent::helper_signature(session_id, cx.heads)
+                    }
+                    _ => crate::children::signature(&cx.session.entries, at, cx.heads),
+                },
                 crate::children::report_signature(&cx.session.entries, at, cx.heads),
                 failure_signature(&cx, at),
             );

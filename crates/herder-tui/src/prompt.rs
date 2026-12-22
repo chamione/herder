@@ -84,6 +84,17 @@ pub const COMMANDS: &[Command] = &[
     command("people", "", "who is on a machine"),
     command("role", "<name> <role>", "make someone an owner or a member"),
     command("remove", "<name>", "remove someone and their devices"),
+    command(
+        "agent",
+        "[name …]",
+        "your agent's name [name]; owners: default <name>, prompt <text>",
+    ),
+    command("helper", "<n>", "open your agent's helper n"),
+    command(
+        "promote",
+        "[n]",
+        "make your agent's helper a session of its own",
+    ),
     command("group", "", "group sessions by project or by machine"),
     command("help", "", "every key and command"),
     command("quit", "", "leave herder"),
@@ -574,6 +585,12 @@ impl App {
                 let op = PersonOp::Remove(args.join(" "));
                 Ok(vec![person(self.person_host(target)?, op)])
             }
+            ("agent", _) => self.agent_command(line),
+            ("helper", [n]) => self.open_helper(n),
+            ("helper", _) => Err("usage: /helper <n>".to_owned()),
+            ("promote", []) => self.promote(None),
+            ("promote", [n]) => self.promote(Some(n)),
+            ("promote", _) => Err("usage: /promote [n]".to_owned()),
             ("stop", []) => self.session_command(session()?, "interrupt", &[]),
             ("model" | "mode" | "archive" | "unarchive" | "down", args) => {
                 self.session_command(session()?, name, args)

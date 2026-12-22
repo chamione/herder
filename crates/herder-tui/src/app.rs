@@ -263,6 +263,8 @@ pub enum Row {
     Project(Option<ProjectId>),
     /// The heading of the chats, the sessions about no project, of every machine.
     Chats,
+    /// The person's personal agent, pinned at the top while none runs: it says why.
+    Agent,
     /// A session, `depth` levels into its task tree (0 for a top-level session).
     Session {
         /// The session.
@@ -275,7 +277,7 @@ pub enum Row {
 impl Row {
     pub(crate) fn session(&self) -> Option<&SessionKey> {
         match self {
-            Row::Machine(_) | Row::Host { .. } | Row::Project(_) | Row::Chats => None,
+            Row::Machine(_) | Row::Host { .. } | Row::Project(_) | Row::Chats | Row::Agent => None,
             Row::Session { key, .. } => Some(key),
         }
     }
@@ -285,7 +287,7 @@ impl Row {
             (Row::Machine(a), Row::Machine(b)) => a == b,
             (Row::Host { hub: a, host: x }, Row::Host { hub: b, host: y }) => a == b && x == y,
             (Row::Project(a), Row::Project(b)) => a == b,
-            (Row::Chats, Row::Chats) => true,
+            (Row::Chats, Row::Chats) | (Row::Agent, Row::Agent) => true,
             (Row::Session { key: a, .. }, Row::Session { key: b, .. }) => a == b,
             _ => false,
         }
@@ -405,6 +407,8 @@ pub struct App {
     pub(crate) resizing: bool,
     /// The open transcript's item cursor and folds.
     pub chat: Chat,
+    /// The person's personal agent on their hub.
+    pub agent: crate::personal_agent::Agent,
     /// The time the screen shows; `None` is the clock's. Tests fix it.
     pub clock: Option<Timestamp>,
     /// Counts the inputs that may change what a transcript shows: all but those that only
@@ -469,6 +473,7 @@ impl Default for App {
             tree_offset: 0,
             resizing: false,
             chat: Chat::default(),
+            agent: Default::default(),
             clock: None,
             revision: 0,
             transcript: crate::views::TranscriptCache::default(),
@@ -582,7 +587,7 @@ impl App {
                 if asked.is_some() {
                     self.notice = asked;
                 }
-                Vec::new()
+                self.ask_agent()
             }
             Msg::PersonDone(Ok((said, link))) => {
                 self.notice = Some(said);
@@ -905,11 +910,12 @@ impl App {
     }
 
     fn tree(&self, fold: bool) -> Vec<Row> {
+        let mut rows = self.pinned();
         if self.grouping == Grouping::Projects {
-            return self.project_rows(fold);
+            rows.extend(self.project_rows(fold));
+            return rows;
         }
         let hidden = self.hidden();
-        let mut rows = Vec::new();
         for machine in &self.machines {
             rows.push(Row::Machine(machine.host_id.clone()));
             // The daemon lists sessions oldest first.
@@ -944,9 +950,12 @@ impl App {
     /// The sessions the session list leaves out: none while archived sessions are shown, else
     /// the archived ones that lead no live session. An archived parent with a live child stays
     /// as its root, so archiving a parent never takes its tree apart.
+    /// The person's personal agent and its helpers are left out too: the agent is pinned at
+    /// the top ([`App::pinned`]), and its helpers show in its transcript.
     pub(crate) fn hidden(&self) -> HashSet<SessionKey> {
+        let mut hidden = self.agent_sessions();
         if self.show_archived {
-            return HashSet::new();
+            return hidden;
         }
         // Every live session and its ancestors; `insert` stops a parent cycle.
         let mut leading = HashSet::new();
@@ -956,11 +965,23 @@ impl App {
                 key = self.primary(&current).map(|(parent, _)| parent);
             }
         }
-        self.sessions
-            .keys()
-            .filter(|key| self.archived(key) && !leading.contains(*key))
-            .cloned()
-            .collect()
+        hidden.extend(
+            self.sessions
+                .keys()
+                .filter(|key| self.archived(key) && !leading.contains(*key))
+                .cloned(),
+        );
+        hidden
+    }
+
+    /// The rows pinned at the top of the session list: the person's agent's session, or, while
+    /// none runs, why.
+    fn pinned(&self) -> Vec<Row> {
+        match self.agent_key() {
+            Some(key) => vec![Row::Session { key, depth: 0 }],
+            None if self.agent_waiting().is_some() => vec![Row::Agent],
+            None => Vec::new(),
+        }
     }
 
     /// How `key`'s machine lists its session.

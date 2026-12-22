@@ -37,6 +37,7 @@ mod new_session;
 mod pace;
 mod palette;
 pub mod passkey;
+mod personal_agent;
 mod projects;
 mod prompt;
 mod prs;
