@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use herder_adapters::codex;
+use herder_adapters::{codex, price};
 use herder_adapters::fixture::{Fixture, Record};
 use herder_adapters::transport::Transport;
 use herder_adapters::{
@@ -252,6 +252,59 @@ async fn turn_streams_the_answer_on_the_switched_model_and_mode() {
             },
         ]
     );
+    shutdown(session).await;
+}
+
+#[tokio::test]
+async fn each_model_call_is_priced_on_its_own_prompt_length() {
+    let rates = |input: f64| price::Rates {
+        input,
+        output: 0.0,
+        cache_read: 0.0,
+        cache_write: 0.0,
+    };
+    // Its own id, so no other test in this process prices with it.
+    price::set_live(HashMap::from([(
+        "tiered-test-model".to_owned(),
+        price::Price {
+            rates: rates(1.0),
+            tiers: vec![(15_000, rates(10.0))],
+        },
+    )]));
+    // The recording's one model call of 19,423 prompt tokens, made twice.
+    let recorded = std::fs::read_to_string(path("turn"))
+        .unwrap()
+        .replace("gpt-6-luna", "tiered-test-model");
+    let call = recorded
+        .lines()
+        .find(|line| line.contains("thread/tokenUsage/updated"))
+        .unwrap()
+        .to_owned();
+    let twice = recorded.replace(&call, &format!("{call}\n{call}"));
+    let fixture = Fixture::parse("tiered", &twice).unwrap();
+    let mut session = start_with(fixture, request(Vec::new())).await;
+    for command in [
+        AdapterCommand::SetModel {
+            model: "tiered-test-model".into(),
+        },
+        AdapterCommand::SetPermissionMode {
+            mode: PermissionMode::ReadOnly,
+        },
+        prompt("Reply with the word ok."),
+    ] {
+        session.commands.send(command).unwrap();
+    }
+    let events = until(&mut session, is_turn_end).await;
+    let Some(AdapterEvent::TurnCompleted {
+        usage: Some(usage), ..
+    }) = events.last()
+    else {
+        panic!("{events:?}");
+    };
+    // Each call's prompt is over the tier, so 2 × 7,391 uncached input tokens at $10.
+    let cost = usage.cost_usd.unwrap();
+    assert!((cost - 0.147_82).abs() < 1e-9, "{cost}");
+    assert!(usage.cost_estimated);
     shutdown(session).await;
 }
 

@@ -735,18 +735,31 @@ impl Session {
         self.emit(AdapterEvent::TurnStarted { turn_id }).await;
     }
 
-    /// Adds a model call's tokens to the open turn it belongs to.
+    /// Adds a model call's tokens to the open turn it belongs to, with their estimated cost:
+    /// priced per call, a long prompt takes its model's long-context rates.
     fn tokens_used(&mut self, update: wire::TokenUsageUpdated) {
+        let model = self.model.as_deref().or(self.thread_model.as_deref());
         let Some(turn) = &mut self.turn else { return };
         if turn.codex_id.as_deref() != Some(update.turn_id.as_str()) {
             return;
         }
-        let call = update.token_usage.last;
+        let last = update.token_usage.last;
+        let call = TurnUsage {
+            input: last.input_tokens.saturating_sub(last.cached_input_tokens),
+            output: last.output_tokens,
+            cache_read: last.cached_input_tokens,
+            cache_write: last.cache_write_input_tokens,
+            ..TurnUsage::default()
+        };
         let usage = turn.usage.get_or_insert_with(TurnUsage::default);
-        usage.input += call.input_tokens.saturating_sub(call.cached_input_tokens);
-        usage.output += call.output_tokens;
-        usage.cache_read += call.cached_input_tokens;
-        usage.cache_write += call.cache_write_input_tokens;
+        usage.input += call.input;
+        usage.output += call.output;
+        usage.cache_read += call.cache_read;
+        usage.cache_write += call.cache_write;
+        if let Some(cost) = model.and_then(|model| price::estimate(model, &call)) {
+            usage.cost_usd = Some(usage.cost_usd.unwrap_or(0.0) + cost);
+            usage.cost_estimated = true;
+        }
     }
 
     async fn turn_completed(&mut self, turn: wire::Turn) {
@@ -803,7 +816,8 @@ impl Session {
         self.approvals.clear();
         let turn_id = turn.id;
         let model = self.model.as_deref().or(self.thread_model.as_deref());
-        // Codex reports no cost, so the price table estimates it.
+        // Codex reports no cost: the price table estimated it per call, or estimates it now
+        // for a model it learned only at the end.
         let usage = turn.usage.map(|usage| price::fill(usage, model));
         self.emit(match end {
             TurnEnd::Completed => AdapterEvent::TurnCompleted { turn_id, usage },
