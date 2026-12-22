@@ -6,9 +6,10 @@ use std::collections::HashMap;
 
 use herder_client_core::SessionUpdate;
 use herder_protocol::{
-    AccountId, Answer, Answerer, ApprovalId, ApprovalOutcome, ErrorClass, EscalationReason, Event,
-    EventBody, Item, ItemBody, ItemId, PermissionMode, Provider, PullRequest, QuestionId, Route,
-    SecretRequest, SecretStoreRequest, SessionId, SessionStatus, Timestamp, TurnId, UserId,
+    AccountId, Answer, Answerer, ApprovalId, ApprovalOutcome, Attachment, ErrorClass,
+    EscalationReason, Event, EventBody, Item, ItemBody, ItemId, PermissionMode, Provider,
+    PullRequest, QuestionId, Route, SecretRequest, SecretStoreRequest, SessionId, SessionStatus,
+    Timestamp, TurnId, UserId,
 };
 
 /// One session as built from its events.
@@ -131,6 +132,8 @@ pub struct Artifact {
     pub title: String,
     /// Its file's name.
     pub name: String,
+    /// The file, kept on the session's machine.
+    pub attachment: Attachment,
     /// The public link; `None` when the project keeps its artifacts private.
     pub url: Option<String>,
     /// When `url` stops working; `None` when it never does.
@@ -598,6 +601,7 @@ impl Session {
                     .name
                     .clone()
                     .unwrap_or_else(|| "artifact".to_owned()),
+                attachment: attachment.clone(),
                 url: url.clone(),
                 expires_at: *expires_at,
             })),

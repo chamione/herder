@@ -1,0 +1,6 @@
+# The child the web app's tour starts (herder-web's tests/browser.rs), which reports back; the
+# fixture daemon puts its primary's id for PRIMARY.
+{"expect": {"type": "send_prompt", "agent_sender": "PRIMARY", "turn_id": "turn-1", "text": "Read the docs."}}
+{"emit": {"type": "turn_started", "turn_id": "turn-1"}}
+{"emit": {"type": "item_completed", "item": {"id": "child-1", "turn_id": "turn-1", "body": {"type": "assistant_message", "text": "## Docs\nThe docs are up to date."}}}}
+{"emit": {"type": "turn_completed", "turn_id": "turn-1"}}

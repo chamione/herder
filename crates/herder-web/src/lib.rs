@@ -22,17 +22,24 @@ pub mod session;
 pub mod shortcuts;
 pub mod skills;
 pub mod term;
+pub mod transcript;
 
 #[cfg(target_arch = "wasm32")]
 mod app;
+#[cfg(target_arch = "wasm32")]
+mod artifacts;
 #[cfg(target_arch = "wasm32")]
 mod board;
 #[cfg(target_arch = "wasm32")]
 mod composer;
 #[cfg(target_arch = "wasm32")]
+mod fetch;
+#[cfg(target_arch = "wasm32")]
 mod hub_page_view;
 #[cfg(target_arch = "wasm32")]
 mod hub_view;
+#[cfg(target_arch = "wasm32")]
+mod inspector;
 #[cfg(target_arch = "wasm32")]
 mod integrations_view;
 #[cfg(target_arch = "wasm32")]
@@ -45,6 +52,10 @@ mod new_session;
 mod passkey;
 #[cfg(target_arch = "wasm32")]
 mod providers_view;
+#[cfg(target_arch = "wasm32")]
+mod secrets;
+#[cfg(target_arch = "wasm32")]
+mod session_parts;
 #[cfg(target_arch = "wasm32")]
 mod session_view;
 #[cfg(target_arch = "wasm32")]

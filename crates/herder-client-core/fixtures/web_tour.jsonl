@@ -1,0 +1,12 @@
+# The web app's tour (herder-web's tests/browser.rs): a sub-agent's run and a reply; then a
+# second turn that stays open while the agent waits on a secret it requested.
+{"expect": {"type": "send_prompt", "turn_id": "turn-1", "text": "Show me around."}}
+{"emit": {"type": "turn_started", "turn_id": "turn-1"}}
+{"emit": {"type": "item_completed", "item": {"id": "tour-1", "turn_id": "turn-1", "body": {"type": "tool_call", "name": "Agent", "input": {"description": "Survey the repository", "subagent_type": "Explore", "prompt": "List the crates and what each does."}}}}}
+{"emit": {"type": "item_completed", "item": {"id": "tour-2", "turn_id": "turn-1", "parent_call_id": "tour-1", "body": {"type": "assistant_message", "text": "Three crates: web, core and daemon."}}}}
+{"emit": {"type": "item_completed", "item": {"id": "tour-3", "turn_id": "turn-1", "body": {"type": "tool_result", "call_id": "tour-1", "output": "web, core, daemon", "is_error": false}}}}
+{"emit": {"type": "item_completed", "item": {"id": "tour-4", "turn_id": "turn-1", "body": {"type": "assistant_message", "text": "Here is the tour."}}}}
+{"emit": {"type": "turn_completed", "turn_id": "turn-1"}}
+{"expect": {"type": "send_prompt", "turn_id": "turn-1", "text": "Now ask me for a secret."}}
+{"emit": {"type": "turn_started", "turn_id": "turn-1"}}
+{"sleep_ms": 86400000}
