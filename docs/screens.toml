@@ -380,6 +380,41 @@ linux = "linux/src/integrations.rs:open_scheduled_jobs"
 web = { todo = "P40.12" }
 
 [[screen]]
+id = "tracker-hubs"
+name = "Basecamp's or Jira's hubs, from Integrations with several: how it stands on each"
+apple = "TrackerHubsPage"
+linux = "linux/src/integrations.rs:open_tracker"
+web = { todo = "P40.9" }
+
+[[screen]]
+id = "tracker"
+name = "Basecamp or Jira on a hub: on and off, your connection, the project connection, the OAuth app, status and last error"
+apple = "TrackerPage"
+linux = "linux/src/trackers.rs:TrackerPage"
+web = { todo = "P40.9" }
+
+[[screen]]
+id = "tracker-api-token"
+name = "Connect Jira's project connection with an API token"
+apple = "JiraTokenSheet"
+linux = "linux/src/trackers.rs:api_token"
+web = { todo = "P40.9" }
+
+[[screen]]
+id = "project-tasks"
+name = "A project's tasks on a hub: sources, prompt, At once, provider, model, account and permission"
+apple = "ProjectTasksPage"
+linux = "linux/src/trackers.rs:ProjectTasks"
+web = { todo = "P40.9" }
+
+[[screen]]
+id = "task-source"
+name = "Add a source to a project's tasks: a tracker project, with its to-do list or JQL"
+apple = "TaskSourceSheet"
+linux = "linux/src/trackers.rs:source_editor"
+web = { todo = "P40.9" }
+
+[[screen]]
 id = "job-page"
 name = "A job's page: Run now, Pause, Edit, Delete, its runs and its schedule"
 apple = "JobPage"

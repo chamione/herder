@@ -1297,8 +1297,8 @@ fn integrations_lists_the_machines_bots_then_the_catalog() {
     until("the bots", || {
         has(&window.integrations_texts(), "1 workspace · Connected")
     });
-    // One row each for Slack, Telegram, web artifacts and Scheduled jobs, whatever number of
-    // bots; the nine others are named on one coming-soon line.
+    // One row each for Slack, Telegram, web artifacts, Scheduled jobs, Basecamp and Jira,
+    // whatever number of bots; the eight others are named on one coming-soon line.
     let texts = window.integrations_texts();
     for wanted in [
         "Slack",
@@ -1321,7 +1321,7 @@ fn integrations_lists_the_machines_bots_then_the_catalog() {
     );
     assert!(texts.iter().any(|text| text.starts_with("GitHub, Linear")));
     let rows = window.integrations_rows();
-    assert_eq!(rows.len(), 4, "one row per integration");
+    assert_eq!(rows.len(), 6, "one row per integration");
     assert!(window.integrations_row("GitHub").is_none());
 
     // Telegram's page lists the bot this device can't manage, which does not open.
@@ -5378,4 +5378,488 @@ fn a_member_sees_no_defaults_to_change() {
             .iter()
             .any(|group| group.title() == "Personal agent" && group.is_visible())
     );
+}
+
+/// The addresses the app opened in the browser.
+pub(crate) type Opened = Rc<RefCell<Vec<String>>>;
+
+/// The window over `jobs_fleet` on Integrations, answering the hubs' tracker commands from the
+/// fake trackers (`trackers::fixtures`), with both on at first: Basecamp connected, Jira with
+/// a failed check and no project connection. Returns the commands it sent and the addresses it
+/// opened.
+pub(crate) fn trackers_window() -> (MainWindow, Sent, Opened) {
+    use herder_protocol::{ConnectionMethod, ConnectionScope, Tracker, TrackerAuth};
+    adw::init().expect("libadwaita initializes");
+    let window = MainWindow::new(None);
+    let sent: Sent = Rc::new(RefCell::new(Vec::new()));
+    let opened: Opened = Rc::default();
+    let log = Rc::clone(&sent);
+    let trackers = Rc::new(RefCell::new(
+        crate::trackers::TRACKERS.map(|t| crate::trackers::fixtures::integration(t, true)),
+    ));
+    let settings = Rc::new(RefCell::new(crate::trackers::fixtures::settings(
+        &herder_protocol::ProjectId::new(crate::jobs::fixtures::PROJECT),
+    )));
+    window.set_sender(Rc::new(move |host_id: HostId, command| {
+        let index = |tracker: Tracker| usize::from(tracker == Tracker::Jira);
+        let integration = |tracker: Tracker| CommandResult::TrackerIntegration {
+            integration: trackers.borrow()[index(tracker)].clone(),
+        };
+        let answer: Result<CommandResult, String> = match &command {
+            CommandBody::GetTrackerIntegration { tracker } => Ok(integration(*tracker)),
+            CommandBody::SetTrackerIntegration { tracker, enabled } => {
+                trackers.borrow_mut()[index(*tracker)].enabled = *enabled;
+                Ok(integration(*tracker))
+            }
+            CommandBody::ConnectTracker {
+                tracker,
+                auth: TrackerAuth::Oauth,
+                ..
+            } => Ok(CommandResult::TrackerAuthorize {
+                url: format!(
+                    "https://{}.example.com/authorize?state=s1",
+                    tracker.as_str()
+                ),
+            }),
+            CommandBody::ConnectTracker {
+                tracker,
+                scope: ConnectionScope::Project,
+                auth: TrackerAuth::ApiToken { site, .. },
+            } => {
+                trackers.borrow_mut()[index(*tracker)].project_connection =
+                    Some(crate::trackers::fixtures::connection(
+                        "herder",
+                        site,
+                        ConnectionMethod::ApiToken,
+                    ));
+                Ok(integration(*tracker))
+            }
+            CommandBody::DisconnectTracker { tracker, scope } => {
+                let mut all = trackers.borrow_mut();
+                let one = &mut all[index(*tracker)];
+                match scope {
+                    ConnectionScope::Yours => one.your_connection = None,
+                    ConnectionScope::Project => one.project_connection = None,
+                }
+                drop(all);
+                Ok(integration(*tracker))
+            }
+            CommandBody::ListTrackerProjects { tracker } => Ok(CommandResult::TrackerProjects {
+                projects: crate::trackers::fixtures::projects(*tracker),
+            }),
+            CommandBody::GetTaskSettings { .. } => Ok(CommandResult::TaskSettings {
+                settings: settings.borrow().clone(),
+            }),
+            CommandBody::SetTaskSettings { settings: set } => {
+                *settings.borrow_mut() = set.clone();
+                Ok(CommandResult::TaskSettings {
+                    settings: set.clone(),
+                })
+            }
+            CommandBody::ListSecrets => Ok(CommandResult::Secrets {
+                sets: Vec::new(),
+                secrets: Vec::new(),
+            }),
+            CommandBody::CreateSecretSet { .. } | CommandBody::PutSecret { .. } => {
+                Ok(CommandResult::Applied)
+            }
+            CommandBody::GetWebArtifacts => Ok(CommandResult::WebArtifacts {
+                web_artifacts: Box::new(herder_protocol::WebArtifacts {
+                    settings: herder_protocol::WebArtifactSettings {
+                        enabled: true,
+                        public_url: Some("https://hub.example.com".to_owned()),
+                        ..Default::default()
+                    },
+                    deployment: false,
+                    storage_keys: true,
+                }),
+            }),
+            CommandBody::ListBots => Ok(CommandResult::Bots { bots: Vec::new() }),
+            CommandBody::GetBotStatus => Ok(CommandResult::BotStatus { bots: Vec::new() }),
+            _ => crate::jobs::fixtures::answer(&command).ok_or_else(|| "unsupported".to_owned()),
+        };
+        if !matches!(
+            command,
+            CommandBody::GetTrackerIntegration { .. }
+                | CommandBody::ListBots
+                | CommandBody::GetBotStatus
+                | CommandBody::GetWebArtifacts
+                | CommandBody::GetScheduledJobs
+        ) {
+            log.borrow_mut().push((host_id, command));
+        }
+        Box::pin(async move { answer })
+    }));
+    let urls = Rc::clone(&opened);
+    window.set_open_url_for_test(Rc::new(move |url: &str| {
+        urls.borrow_mut().push(url.to_owned());
+    }));
+    window.set_ops(Rc::new(FakeOps(Rc::default(), Rc::default())));
+    window.show_machines(&jobs_fleet());
+    window.pick_for_test(crate::lists::Section::Integrations);
+    window.root().present();
+    (window, sent, opened)
+}
+
+/// The commands `sent` holds, without their hosts.
+fn commands(sent: &Sent) -> Vec<CommandBody> {
+    sent.borrow().iter().map(|(_, c)| c.clone()).collect()
+}
+
+#[gtk::test]
+fn basecamp_and_jira_are_rows_of_integrations_each_opening_its_hubs() {
+    let (window, _, _) = trackers_window();
+    until("the rows", || {
+        settle(Duration::from_millis(10));
+        window.integrations_row("Basecamp").is_some() && window.integrations_row("Jira").is_some()
+    });
+    until("how they stand", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "On for 2 hubs")
+    });
+    // Jira is no longer coming soon.
+    let texts = window.integrations_texts();
+    let soon = texts
+        .iter()
+        .skip_while(|t| *t != "Coming soon")
+        .nth(1)
+        .cloned()
+        .unwrap_or_default();
+    assert!(!soon.contains("Jira"), "{soon}");
+    window
+        .integrations_row("Basecamp")
+        .expect("Basecamp's row")
+        .emit_by_name::<()>("activated", &[]);
+    until("the hubs", || {
+        settle(Duration::from_millis(10));
+        window.integrations_row("office-hub").is_some()
+    });
+    activate_jobs_row(&window, "home-hub");
+    until("the page", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "Ada Admin")
+    });
+    let texts = window.integrations_texts();
+    for wanted in [
+        "On · on home-hub",
+        "Your connection",
+        "Project connection",
+        "herder",
+        "Acme · OAuth · since",
+        "Disconnect",
+        "OAuth app",
+        "https://hub.example.com/trackers/callback",
+        "Turn off",
+    ] {
+        assert!(has(&texts, wanted), "{wanted} in {texts:?}");
+    }
+}
+
+#[gtk::test]
+fn an_owner_turns_a_tracker_off_and_on_and_disconnects() {
+    use herder_protocol::{ConnectionScope, Tracker};
+    let (window, sent, _) = trackers_window();
+    window.open_tracker_for_test(&HostId::new("home-hub"), Tracker::Basecamp);
+    until("the page", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "Ada Admin")
+    });
+    press(&window, "Turn off");
+    until("the setup", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "Off on home-hub")
+    });
+    press(&window, "Turn on");
+    until("the page again", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "Your connection")
+    });
+    // Your connection's Disconnect comes first.
+    press(&window, "Disconnect");
+    until("the connection gone", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "Not connected")
+    });
+    let sent = commands(&sent);
+    assert!(sent.contains(&CommandBody::SetTrackerIntegration {
+        tracker: Tracker::Basecamp,
+        enabled: false
+    }));
+    assert!(sent.contains(&CommandBody::SetTrackerIntegration {
+        tracker: Tracker::Basecamp,
+        enabled: true
+    }));
+    assert!(sent.contains(&CommandBody::DisconnectTracker {
+        tracker: Tracker::Basecamp,
+        scope: ConnectionScope::Yours
+    }));
+}
+
+#[gtk::test]
+fn a_member_sees_a_tracker_but_connects_only_their_own_account() {
+    use herder_protocol::Tracker;
+    let (window, _, _) = trackers_window();
+    window.open_tracker_for_test(&HostId::new("office-hub"), Tracker::Jira);
+    until("the page", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "Project connection")
+    });
+    let texts = window.integrations_texts();
+    assert!(has(&texts, "Only the hub’s owners connect it"), "{texts:?}");
+    for hidden in ["Turn off", "Use an API token…", "OAuth app"] {
+        assert!(!has(&texts, hidden), "{hidden} in {texts:?}");
+    }
+    assert!(has(&texts, "Connect…"), "{texts:?}");
+}
+
+#[gtk::test]
+fn jira_shows_its_last_error_and_connects_with_oauth_in_the_browser() {
+    use herder_protocol::{ConnectionScope, Tracker, TrackerAuth};
+    let (window, sent, opened) = trackers_window();
+    window.open_tracker_for_test(&HostId::new("home-hub"), Tracker::Jira);
+    until("the page", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "Project connection")
+    });
+    let texts = window.integrations_texts();
+    for wanted in [
+        "On · No project connection · on home-hub",
+        "The hub’s last check of Jira failed",
+        "Jira answered 503 Service Unavailable",
+        "read:jira-work",
+    ] {
+        assert!(has(&texts, wanted), "{wanted} in {texts:?}");
+    }
+    // Your connection's Connect comes first.
+    press(&window, "Connect…");
+    until("the browser", || {
+        settle(Duration::from_millis(10));
+        !opened.borrow().is_empty()
+    });
+    assert_eq!(
+        opened.borrow().as_slice(),
+        ["https://jira.example.com/authorize?state=s1"]
+    );
+    until("the note", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "Finish in your browser")
+    });
+    assert!(commands(&sent).contains(&CommandBody::ConnectTracker {
+        tracker: Tracker::Jira,
+        scope: ConnectionScope::Yours,
+        auth: TrackerAuth::Oauth,
+    }));
+}
+
+#[gtk::test]
+fn a_jira_api_token_goes_to_the_hub_as_a_secret_then_is_named() {
+    use herder_protocol::{ConnectionScope, SecretRef, Tracker, TrackerAuth};
+    let (window, sent, _) = trackers_window();
+    window.open_tracker_for_test(&HostId::new("home-hub"), Tracker::Jira);
+    until("the page", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "Use an API token…")
+    });
+    press(&window, "Use an API token…");
+    settle(Duration::from_millis(100));
+    let dialog = window.dialog();
+    let mut entries: Vec<adw::EntryRow> = Vec::new();
+    crate::window::find_all_for_test(dialog.upcast_ref(), &mut entries);
+    for (title, text) in [
+        ("Site, such as example.atlassian.net", "acme.atlassian.net"),
+        ("The herder account’s email", "herder@acme.example"),
+        ("API token", "ATATT-secret"),
+    ] {
+        entries
+            .iter()
+            .find(|row| row.title() == title)
+            .unwrap_or_else(|| panic!("the {title} row"))
+            .set_text(text);
+    }
+    dialog.emit_by_name_with_details::<()>(
+        "response",
+        glib::Quark::from_str("connect"),
+        &[&"connect"],
+    );
+    until("the connection", || {
+        settle(Duration::from_millis(10));
+        has(
+            &window.integrations_texts(),
+            "acme.atlassian.net · API token",
+        )
+    });
+    let sent = commands(&sent);
+    let put = sent
+        .iter()
+        .position(|c| {
+            matches!(c, CommandBody::PutSecret { set, name, value, .. }
+                if set == "trackers" && name == "JIRA_API_TOKEN" && value.expose() == "ATATT-secret")
+        })
+        .expect("the token put on the hub");
+    let connect = sent
+        .iter()
+        .position(|c| {
+            c == &CommandBody::ConnectTracker {
+                tracker: Tracker::Jira,
+                scope: ConnectionScope::Project,
+                auth: TrackerAuth::ApiToken {
+                    site: "acme.atlassian.net".to_owned(),
+                    email: "herder@acme.example".to_owned(),
+                    secret: SecretRef {
+                        set: Some("trackers".to_owned()),
+                        name: "JIRA_API_TOKEN".to_owned(),
+                    },
+                },
+            }
+        })
+        .expect("the token named");
+    assert!(put < connect);
+    // The token itself never travels in a tracker command.
+    assert!(!format!("{sent:?}").contains("ATATT-secret\" }"));
+}
+
+#[gtk::test]
+fn the_oauth_apps_id_and_secret_go_to_the_trackers_set() {
+    use herder_protocol::Tracker;
+    let (window, sent, _) = trackers_window();
+    window.open_tracker_for_test(&HostId::new("home-hub"), Tracker::Basecamp);
+    until("the guide", || {
+        settle(Duration::from_millis(10));
+        has(&window.integrations_texts(), "launchpad.37signals.com")
+    });
+    let page = window.integrations_page_for_test().expect("the page");
+    let mut entries: Vec<adw::EntryRow> = Vec::new();
+    crate::window::find_all_for_test(page.upcast_ref(), &mut entries);
+    for (title, text) in [("Client id", "abc123"), ("Client secret", "s3cret")] {
+        entries
+            .iter()
+            .find(|row| row.title() == title)
+            .unwrap_or_else(|| panic!("the {title} row"))
+            .set_text(text);
+    }
+    press(&window, "Save");
+    until("both saved", || {
+        settle(Duration::from_millis(10));
+        commands(&sent)
+            .iter()
+            .filter(|c| matches!(c, CommandBody::PutSecret { .. }))
+            .count()
+            == 2
+    });
+    let sent = commands(&sent);
+    assert!(sent.contains(&CommandBody::CreateSecretSet {
+        set: "trackers".to_owned(),
+        assertion: None
+    }));
+    for (wanted, value) in [
+        ("BASECAMP_CLIENT_ID", "abc123"),
+        ("BASECAMP_CLIENT_SECRET", "s3cret"),
+    ] {
+        assert!(
+            sent.iter().any(
+                |c| matches!(c, CommandBody::PutSecret { set, name, value: v, .. }
+                if set == "trackers" && name == wanted && v.expose() == value)
+            ),
+            "{wanted}"
+        );
+    }
+}
+
+/// The project `herder`'s settings, then its tasks on `home-hub`, as their rows open them.
+fn open_project_tasks(window: &MainWindow) {
+    window.pick_for_test(crate::lists::Section::Project(
+        herder_protocol::ProjectId::new(crate::jobs::fixtures::PROJECT),
+    ));
+    let settings = window.open_project_settings_for_test();
+    let row = settings
+        .rows()
+        .into_iter()
+        .filter_map(|row| row.downcast::<adw::ActionRow>().ok())
+        .find(|row| {
+            row.title() == "Sources, prompt and how they run"
+                && row.subtitle().as_deref() == Some("On home-hub")
+        })
+        .expect("the tasks row on home-hub");
+    row.emit_by_name::<()>("activated", &[]);
+}
+
+#[gtk::test]
+fn a_projects_tasks_show_its_sources_and_send_each_change() {
+    let (window, sent, _) = trackers_window();
+    open_project_tasks(&window);
+    until("the sources", || {
+        settle(Duration::from_millis(10));
+        has(&window.window_texts(), "Basecamp · Website")
+    });
+    let texts = window.window_texts();
+    for wanted in [
+        "Tasks · herder",
+        "To-dos assigned to herder in Bugs",
+        "Jira · Web platform",
+        "labels = agent",
+        "At once",
+        "Permission",
+    ] {
+        assert!(has(&texts, wanted), "{wanted} in {texts:?}");
+    }
+    // The prompt starts as the hub's default.
+    let mut views: Vec<gtk::TextView> = Vec::new();
+    crate::window::find_all_for_test(window.root().upcast_ref(), &mut views);
+    assert!(views.iter().any(|view| {
+        let buffer = view.buffer();
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false)
+            == herder_protocol::DEFAULT_TASK_TEMPLATE
+    }));
+    let mut spins: Vec<adw::SpinRow> = Vec::new();
+    crate::window::find_all_for_test(window.root().upcast_ref(), &mut spins);
+    spins.last().expect("At once").set_value(4.0);
+    until("the change", || {
+        settle(Duration::from_millis(10));
+        commands(&sent).iter().any(
+            |c| matches!(c, CommandBody::SetTaskSettings { settings } if settings.at_once == 4),
+        )
+    });
+}
+
+#[gtk::test]
+fn a_source_is_picked_from_the_trackers_projects() {
+    let (window, sent, _) = trackers_window();
+    open_project_tasks(&window);
+    until("the sources", || {
+        settle(Duration::from_millis(10));
+        has(&window.window_texts(), "Add source…")
+    });
+    let mut buttons: Vec<gtk::Button> = Vec::new();
+    crate::window::find_all_for_test(window.root().upcast_ref(), &mut buttons);
+    buttons
+        .iter()
+        .rfind(|b| b.label().as_deref() == Some("Add source…"))
+        .expect("Add source")
+        .emit_clicked();
+    settle(Duration::from_millis(100));
+    // Website is taken already: only Mobile app is offered.
+    let dialog = window.dialog();
+    until("the projects", || {
+        settle(Duration::from_millis(10));
+        let mut combos: Vec<adw::ComboRow> = Vec::new();
+        crate::window::find_all_for_test(dialog.upcast_ref(), &mut combos);
+        combos
+            .iter()
+            .find(|row| row.title() == "Project")
+            .and_then(|row| row.model())
+            .is_some_and(|model| model.n_items() == 1)
+    });
+    dialog.emit_by_name_with_details::<()>("response", glib::Quark::from_str("add"), &[&"add"]);
+    until("the source sent", || {
+        settle(Duration::from_millis(10));
+        commands(&sent).iter().any(|c| {
+            matches!(c, CommandBody::SetTaskSettings { settings }
+            if settings.sources.len() == 3
+                && settings.sources[2].tracker_project == "2085958500"
+                && settings.sources[2].filter.is_none())
+        })
+    });
+    assert!(commands(&sent).contains(&CommandBody::ListTrackerProjects {
+        tracker: herder_protocol::Tracker::Basecamp
+    }));
 }

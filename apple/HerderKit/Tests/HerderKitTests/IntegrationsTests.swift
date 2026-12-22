@@ -34,9 +34,11 @@ import Testing
         #expect(Set(catalog.map(\.id)).count == catalog.count)
         #expect(catalog.compactMap(\.installs) == [.slack, .telegram])
         let soon = catalog.filter { $0.installs == nil }.map(\.name)
-        for name in ["GitHub", "Linear", "Jira", "Sentry", "Discord"] {
+        for name in ["GitHub", "Linear", "Sentry", "Discord"] {
             #expect(soon.contains(name), "\(name)")
         }
+        // Basecamp and Jira have rows of their own.
+        #expect(!soon.contains("Jira") && !soon.contains("Basecamp"))
         #expect(Integration.of(.slack)?.name == "Slack")
         #expect(Integration.of(.telegram)?.name == "Telegram")
         #expect(Integration.of(.unknown) == nil)
@@ -44,7 +46,7 @@ import Testing
 
     /// Every integration draws its company's logo on its brand's colour.
     @Test func everyIntegrationHasItsLogo() {
-        for integration in Integration.catalog {
+        for integration in Integration.catalog + Tracker.all.map(\.integration) {
             #expect(IntegrationLogo.picture(integration.logo) != nil, "\(integration.name)")
         }
     }

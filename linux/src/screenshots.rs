@@ -3120,6 +3120,100 @@ fn jobs_screenshots() {
     capture(&window.root(), &dir.join("jobs-member.png"));
 }
 
+/// Basecamp and Jira from Integrations (P42.7), against a hub with fake trackers: their rows,
+/// the list of hubs, Basecamp's page with both connections, Jira's with its last error and the
+/// API token dialog, a member's view, and a project's tasks with the source picker:
+/// `cargo test -p herder-gtk trackers_screenshots -- --ignored` writes them to
+/// `docs/screenshots/linux-trackers/`.
+#[gtk::test]
+#[ignore = "writes the PR's screenshots; needs a display"]
+fn trackers_screenshots() {
+    use herder_protocol::Tracker;
+    crate::theme::load();
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
+    let dir = out_dir("linux-trackers");
+    let style = adw::StyleManager::default();
+    let hub = herder_protocol::HostId::new("home-hub");
+    let (window, _, _) = crate::view_tests::trackers_window();
+    window.set_size(1280, 900);
+    settle(Duration::from_millis(800));
+    for (scheme, name) in [
+        (adw::ColorScheme::ForceDark, "dark"),
+        (adw::ColorScheme::ForceLight, "light"),
+    ] {
+        style.set_color_scheme(scheme);
+        window.integrations_pop_for_test();
+        settle(Duration::from_millis(800));
+        capture(
+            &window.root(),
+            &dir.join(format!("integrations-{name}.png")),
+        );
+        window
+            .integrations_row("Basecamp")
+            .expect("Basecamp's row")
+            .emit_by_name::<()>("activated", &[]);
+        settle(Duration::from_millis(800));
+        capture(
+            &window.root(),
+            &dir.join(format!("basecamp-hubs-{name}.png")),
+        );
+        window.open_tracker_for_test(&hub, Tracker::Basecamp);
+        settle(Duration::from_millis(1000));
+        capture(&window.root(), &dir.join(format!("basecamp-{name}.png")));
+        window.open_tracker_for_test(&hub, Tracker::Jira);
+        settle(Duration::from_millis(1000));
+        capture(&window.root(), &dir.join(format!("jira-{name}.png")));
+    }
+    style.set_color_scheme(adw::ColorScheme::ForceDark);
+    window.open_tracker_for_test(&hub, Tracker::Jira);
+    settle(Duration::from_millis(800));
+    crate::view_tests::press(&window, "Use an API token…");
+    settle(Duration::from_millis(800));
+    capture(&window.root(), &dir.join("jira-api-token.png"));
+    window.dialog().force_close();
+    settle(Duration::from_millis(300));
+    window.open_tracker_for_test(&herder_protocol::HostId::new("office-hub"), Tracker::Jira);
+    settle(Duration::from_millis(1000));
+    capture(&window.root(), &dir.join("jira-member.png"));
+    window.pick_for_test(crate::lists::Section::Project(
+        herder_protocol::ProjectId::new(crate::jobs::fixtures::PROJECT),
+    ));
+    settle(Duration::from_millis(500));
+    let settings = window.open_project_settings_for_test();
+    settle(Duration::from_millis(800));
+    settings
+        .rows()
+        .into_iter()
+        .filter_map(|row| row.downcast::<adw::ActionRow>().ok())
+        .find(|row| row.subtitle().as_deref() == Some("On home-hub"))
+        .expect("the tasks row")
+        .emit_by_name::<()>("activated", &[]);
+    settle(Duration::from_millis(1000));
+    capture(&window.root(), &dir.join("project-tasks.png"));
+    let mut buttons: Vec<gtk::Button> = Vec::new();
+    crate::window::find_all_for_test(window.root().upcast_ref(), &mut buttons);
+    buttons
+        .iter()
+        .rfind(|b| b.label().as_deref() == Some("Add source…"))
+        .expect("Add source")
+        .emit_clicked();
+    let shown = || {
+        let mut dialogs: Vec<adw::AlertDialog> = Vec::new();
+        crate::window::find_all_for_test(window.root().upcast_ref(), &mut dialogs);
+        dialogs.iter().any(|d| d.is_mapped())
+    };
+    for _ in 0..50 {
+        if shown() {
+            break;
+        }
+        settle(Duration::from_millis(100));
+    }
+    settle(Duration::from_millis(1500));
+    capture(&window.root(), &dir.join("task-source.png"));
+}
+
 /// The person `p1`'s personal agent, Juniper (P39.7): on `box` (h1), paired here and backing
 /// up to the hub `hub`, the agent `s-agent`, a chat, with its helper `s-helper`, and the
 /// person's own session `s-theme`; each with a summary. Returns the machines and each

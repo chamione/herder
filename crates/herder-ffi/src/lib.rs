@@ -1004,3 +1004,29 @@ pub fn provider_hints(machine: Machine, all: Vec<Machine>) -> Vec<ProviderHint> 
         })
         .collect()
 }
+
+/// The first prompt of a tracker task's session when its project gives none, as the hub uses
+/// it: the apps prefill a project's template with it.
+#[uniffi::export]
+pub fn default_task_template() -> String {
+    herder_protocol::DEFAULT_TASK_TEMPLATE.to_owned()
+}
+
+/// The JQL a Jira source matches when it gives none, as the hub uses it.
+#[uniffi::export]
+pub fn default_jira_jql() -> String {
+    herder_protocol::DEFAULT_JIRA_JQL.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_apps_get_the_hubs_task_defaults() {
+        assert_eq!(
+            super::default_task_template(),
+            herder_protocol::DEFAULT_TASK_TEMPLATE
+        );
+        assert!(super::default_task_template().contains("{url}"));
+        assert_eq!(super::default_jira_jql(), herder_protocol::DEFAULT_JIRA_JQL);
+    }
+}
