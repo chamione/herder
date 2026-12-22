@@ -3,7 +3,12 @@
 The hub's web viewer (`[hub.web]`) previews a published artifact by the content or the
 extension of its one entry file. Every other text file shows its source under **Code**; any
 other binary file shows "No preview for this file type" with its name and size. Every file
-offers **Download**.
+offers **Download**, saved under its own name. A document (HTML, Markdown, React) offers a
+menu instead: **Download as Markdown** (or its own type) for the file, and **Download as
+PDF**, which opens `?view=print` in a new tab: the preview with `allow-modals` added to its
+sandbox and one script that opens the print dialog, where the browser saves it as a PDF. A
+Markdown print page still runs none of the Markdown's scripts; its policy allows only that
+script, by hash.
 
 | Extension | Preview |
 | --- | --- |

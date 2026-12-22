@@ -15,6 +15,30 @@ pub(super) const SCRIPTED_CSP: &str = "sandbox allow-scripts; default-src 'none'
 /// Markdown and SVG render without scripts, so nothing in them can reach WebRTC either.
 pub(super) const STATIC_CSP: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; form-action 'none'; base-uri 'none'";
 
+/// Opens the browser's print dialog, where Save as PDF makes the PDF, once the page has drawn.
+pub(super) const PRINT_SCRIPT: &str = "addEventListener('load',()=>setTimeout(print,300))";
+
+/// A scripted preview's policy for printing: modals, which `print()` needs, as well.
+const SCRIPTED_PRINT_CSP: &str = "sandbox allow-scripts allow-modals; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'";
+
+/// A Markdown preview's policy for printing: still none of its own scripts, only
+/// [`PRINT_SCRIPT`], by its hash.
+fn static_print_csp() -> &'static str {
+    static CSP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CSP.get_or_init(|| {
+        use base64::Engine;
+        use sha2::Digest;
+
+        let hash = base64::engine::general_purpose::STANDARD
+            .encode(sha2::Sha256::digest(PRINT_SCRIPT.as_bytes()));
+        format!(
+            "sandbox allow-scripts allow-modals; default-src 'none'; script-src 'sha256-{hash}'; \
+             style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; \
+             form-action 'none'; base-uri 'none'"
+        )
+    })
+}
+
 const REACT: &str = include_str!("../../vendor/preview/react.production.min.js");
 const REACT_DOM: &str = include_str!("../../vendor/preview/react-dom.production.min.js");
 const SUCRASE: &str = include_str!("../../vendor/preview/sucrase.min.js");
@@ -80,6 +104,11 @@ impl Format {
         })
     }
 
+    /// Whether it prints as a document, which the viewer offers to save as a PDF.
+    pub(super) fn prints(self) -> bool {
+        matches!(self, Self::Html | Self::Markdown | Self::React { .. })
+    }
+
     /// Whether the file has a source to show as text.
     pub(super) fn has_source(self) -> bool {
         !matches!(self, Self::Image(_) | Self::Video(_) | Self::Audio(_))
@@ -136,6 +165,24 @@ pub(super) fn render(format: Format, title: &str, bytes: Vec<u8>) -> Preview {
         Format::Video(mime) => media(title, mime, &bytes),
         Format::Audio(mime) => media(title, mime, &bytes),
     }
+}
+
+/// The preview of `bytes` in `format`, which [`Format::prints`], that opens the print dialog
+/// once it has drawn; `None` for a format that does not print.
+pub(super) fn print(format: Format, title: &str, bytes: Vec<u8>) -> Option<Preview> {
+    if !format.prints() {
+        return None;
+    }
+    let mut preview = render(format, title, bytes);
+    preview.csp = match format {
+        Format::Markdown => static_print_csp(),
+        _ => SCRIPTED_PRINT_CSP,
+    };
+    // After the closing tags, the parser still adds it to the body.
+    preview
+        .body
+        .extend_from_slice(format!("<script>{PRINT_SCRIPT}</script>").as_bytes());
+    Some(preview)
 }
 
 /// Images, video and audio, centered on a neutral backdrop. The file is inline as a `data:`

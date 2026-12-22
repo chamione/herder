@@ -22,3 +22,4 @@ hr{border:0;border-top:1px solid var(--stroke);margin:2em 0}
 .footnote-definition{font-size:.875em;color:var(--secondary)}
 .footnote-definition p{display:inline}
 @media(max-width:600px){main{padding:20px 16px 48px}h1{font-size:1.65rem}}
+@media print{:root{color-scheme:light;--text:#000;--secondary:#444;--canvas:#fff;--subtle:#f2f2f7;--stroke:#d4d4d4;--link:#0066cc}main{max-width:none;padding:0}pre{white-space:pre-wrap;overflow-wrap:anywhere}table{display:table}h1,h2,h3,h4{break-after:avoid}pre,blockquote,tr,img{break-inside:avoid}}
