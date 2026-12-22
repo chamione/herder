@@ -140,6 +140,22 @@ pub struct Attachment {
     pub url: String,
 }
 
+/// A project the connection's person is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project {
+    pub id: u64,
+    pub name: String,
+    /// Its to-dos tool, which holds its to-do lists; absent when the project has it off.
+    pub todoset: Option<u64>,
+}
+
+/// A to-do list in a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoList {
+    pub id: u64,
+    pub name: String,
+}
+
 /// Basecamp's API for one account, called with a connection's access token.
 pub struct Client {
     /// `<base>/<account id>`, which every call's url and every followed page start with.
@@ -219,6 +235,38 @@ impl Client {
                 lists
                     .as_ref()
                     .is_none_or(|lists| lists.contains(&todo.list))
+            })
+            .collect())
+    }
+
+    /// The active projects the token's person is on.
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        let projects: Vec<RawProject> = self.list("/projects.json", "the projects")?;
+        Ok(projects
+            .into_iter()
+            .map(|project| Project {
+                todoset: project
+                    .dock
+                    .iter()
+                    .find(|tool| tool.name == "todoset" && tool.enabled)
+                    .map(|tool| tool.id),
+                id: project.id,
+                name: project.name,
+            })
+            .collect())
+    }
+
+    /// The active to-do lists of `project`, whose to-dos tool is `todoset`.
+    pub fn todolists(&self, project: u64, todoset: u64) -> Result<Vec<TodoList>> {
+        let lists: Vec<RawTodoList> = self.list(
+            &format!("/buckets/{project}/todosets/{todoset}/todolists.json"),
+            &format!("the to-do lists of project {project}"),
+        )?;
+        Ok(lists
+            .into_iter()
+            .map(|list| TodoList {
+                id: list.id,
+                name: list.title,
             })
             .collect())
     }
@@ -518,6 +566,31 @@ struct RawComment {
     creator: Person,
     #[serde(default)]
     content: String,
+}
+
+/// A project as Basecamp sends it.
+#[derive(Deserialize)]
+struct RawProject {
+    id: u64,
+    name: String,
+    #[serde(default)]
+    dock: Vec<DockTool>,
+}
+
+/// One of a project's tools.
+#[derive(Deserialize)]
+struct DockTool {
+    id: u64,
+    name: String,
+    #[serde(default)]
+    enabled: bool,
+}
+
+/// A to-do list as Basecamp sends it.
+#[derive(Deserialize)]
+struct RawTodoList {
+    id: u64,
+    title: String,
 }
 
 /// Another recording a to-do points at: its project, its list or group.

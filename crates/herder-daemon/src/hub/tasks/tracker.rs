@@ -2,7 +2,7 @@
 //! a task's details, comments and handing a task back. Every call blocks, so callers run them
 //! on a blocking thread.
 
-use herder_protocol::{TaskRef, TaskSource};
+use herder_protocol::{TaskRef, TaskSource, TrackerList, TrackerProject};
 
 use crate::hub::store::TrackerLink;
 use crate::trackers::auth::Credential;
@@ -71,6 +71,48 @@ impl Conn {
                 })
             }
         }
+    }
+
+    /// The projects the connection sees, each Basecamp project with its to-do lists, by
+    /// name.
+    pub(crate) fn projects(&self) -> Result<Vec<TrackerProject>, String> {
+        let mut projects = match self {
+            Self::Basecamp { client, .. } => {
+                let mut projects = Vec::new();
+                for project in client.projects().map_err(|err| err.to_string())? {
+                    let lists = match project.todoset {
+                        Some(todoset) => client
+                            .todolists(project.id, todoset)
+                            .map_err(|err| err.to_string())?
+                            .into_iter()
+                            .map(|list| TrackerList {
+                                id: list.id.to_string(),
+                                name: list.name,
+                            })
+                            .collect(),
+                        None => Vec::new(),
+                    };
+                    projects.push(TrackerProject {
+                        id: project.id.to_string(),
+                        name: project.name,
+                        lists,
+                    });
+                }
+                projects
+            }
+            Self::Jira { client, .. } => client
+                .projects()
+                .map_err(|err| err.to_string())?
+                .into_iter()
+                .map(|(id, name)| TrackerProject {
+                    id,
+                    name,
+                    lists: Vec::new(),
+                })
+                .collect(),
+        };
+        projects.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        Ok(projects)
     }
 
     /// The agent's open tasks in `source`: in Basecamp, the to-dos assigned to the

@@ -300,8 +300,13 @@ The owner has not reviewed these yet. Change them here before they are built:
   `bad_request`, and a tracker project another herder project has with `conflict`; a change
   polls at once), and `list_tasks` with the **For the agent** section: every picked-up task of
   a tracker that is on, by herder project. Members see every project's agent tasks, as the
-  hub shows them every session. **Assigned to me** and `start_task` are P42.6's; until they
-  and `list_tracker_projects` are built, those commands are refused with `unsupported`.
+  hub shows them every session. **Assigned to me** and `start_task` are P42.6's, and refused
+  with `unsupported` until then.
+- **`list_tracker_projects`** lists through the project connection, by name: Basecamp's
+  active projects (`projects.json`), each with the to-do lists of its to-dos tool (none when
+  the tool is off), and every Jira project the account sees (`project/search`), keyed by its
+  key. It is refused with `unsupported` while the integration is off or has no project
+  connection, and with `unavailable` when the tracker cannot be reached or refuses.
 - **Credentials.** Every tracker call takes the project connection's credential from
   `Trackers::credential` (P42.2) at the time. The Basecamp person whose to-dos are the agent's
   is the connection's `account_id`; a Jira issue's page is under the API token's site, or the

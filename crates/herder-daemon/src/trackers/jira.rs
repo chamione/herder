@@ -177,6 +177,30 @@ impl Jira {
         user_of(&answer).ok_or_else(|| Error::Malformed("the account has no accountId".into()))
     }
 
+    /// Every project the connection's account can see, as `(key, name)`.
+    pub fn projects(&self) -> Result<Vec<(String, String)>, Error> {
+        let mut projects = Vec::new();
+        loop {
+            let page = self.call(
+                "GET",
+                &format!(
+                    "/rest/api/3/project/search?startAt={}&maxResults={PAGE_SIZE}",
+                    projects.len()
+                ),
+                None,
+            )?;
+            let found = page["values"]
+                .as_array()
+                .ok_or_else(|| Error::Malformed("a project page has no values".into()))?;
+            for project in found {
+                projects.push((string(project, "key")?, string(project, "name")?));
+            }
+            if found.is_empty() || page["isLast"].as_bool() != Some(false) {
+                return Ok(projects);
+            }
+        }
+    }
+
     /// The open issues assigned to the connection's account, across every project it sees,
     /// most recently updated first.
     pub fn assigned_to_me(&self) -> Result<Vec<Issue>, Error> {

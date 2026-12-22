@@ -660,8 +660,8 @@ impl Tasks {
             .map_err(|why| anyhow::anyhow!(why))
     }
 
-    /// Answers a task settings or task list command, which [`crate::auth::authorize`] let
-    /// through.
+    /// Answers a task settings, task list or tracker project list command, which
+    /// [`crate::auth::authorize`] let through.
     pub(crate) async fn command(&self, command: CommandBody) -> Result<CommandResult, ErrorInfo> {
         match command {
             CommandBody::GetTaskSettings { project_id } => {
@@ -687,6 +687,27 @@ impl Tasks {
                 }
                 self.wake.notify_one();
                 Ok(CommandResult::TaskSettings { settings })
+            }
+            CommandBody::ListTrackerProjects { tracker } => {
+                let connected = self
+                    .connect(tracker)
+                    .await
+                    .map_err(|err| error(ErrorCode::Unavailable, format!("{err:#}")))?;
+                let Some((_, conn)) = connected else {
+                    return Err(error(
+                        ErrorCode::Unsupported,
+                        format!(
+                            "{} is off on this hub, or has no project connection: an owner \
+                             turns it on and connects herder's account in Integrations",
+                            tracker_name(tracker)
+                        ),
+                    ));
+                };
+                let projects = tokio::task::spawn_blocking(move || conn.projects())
+                    .await
+                    .map_err(|_| error(ErrorCode::Internal, "the listing panicked".into()))?
+                    .map_err(|why| error(ErrorCode::Unavailable, why))?;
+                Ok(CommandResult::TrackerProjects { projects })
             }
             CommandBody::ListTasks => {
                 let closed = self.lock().closed.clone();

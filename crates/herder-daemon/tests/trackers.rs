@@ -31,7 +31,7 @@ use herder_protocol::{
     AccountId, CommandBody, CommandResult, ConnectionMethod, ConnectionScope, ErrorCode, HostId,
     PersonId, Project, ProjectId, ProjectTaskSettings, Provider, Role, SecretRef, SecretValue,
     SessionId, SessionStatus, TaskSource, TaskState, Timestamp, Tracker, TrackerIntegration,
-    TrackerTask, TurnId, UserId,
+    TrackerList, TrackerProject, TrackerTask, TurnId, UserId,
 };
 use herder_store::Store;
 use serde_json::{Value, json};
@@ -256,6 +256,20 @@ fn basecamp_route(state: &Mutex<BasecampState>, request: &Request) -> (u16, Stri
         return (404, "{}".into());
     };
     let path = path.split('?').next().unwrap_or_default();
+    if path == "/projects.json" {
+        let projects = json!([
+            {
+                "id": BASECAMP_PROJECT,
+                "name": "Web app",
+                "dock": [
+                    { "id": 76, "name": "message_board", "enabled": true },
+                    { "id": 77, "name": "todoset", "enabled": true },
+                ],
+            },
+            { "id": 5, "name": "Archive site", "dock": [] },
+        ]);
+        return (200, projects.to_string());
+    }
     if let Some(person) = path
         .strip_prefix("/reports/todos/assigned/")
         .and_then(|rest| rest.strip_suffix(".json"))
@@ -273,6 +287,10 @@ fn basecamp_route(state: &Mutex<BasecampState>, request: &Request) -> (u16, Stri
     let Some(rest) = path.strip_prefix(&bucket) else {
         return (404, "{}".into());
     };
+    if rest == "/todosets/77/todolists.json" {
+        let lists = json!([{ "id": 1, "title": "Bugs" }, { "id": 2, "title": "Features" }]);
+        return (200, lists.to_string());
+    }
     if let Some(id) = rest
         .strip_prefix("/recordings/")
         .and_then(|rest| rest.strip_suffix("/comments.json"))
@@ -408,6 +426,16 @@ fn jira_route(state: &Mutex<JiraState>, request: &Request) -> (u16, String) {
             .collect();
         return (200, json!({ "issues": issues, "isLast": true }).to_string());
     }
+    if path == "/rest/api/3/project/search" {
+        let projects = json!({
+            "values": [
+                { "key": "OPS", "name": "Operations" },
+                { "key": "ENG", "name": "Engineering" },
+            ],
+            "isLast": true,
+        });
+        return (200, projects.to_string());
+    }
     let Some(rest) = path.strip_prefix("/rest/api/3/issue/") else {
         return (404, "{}".into());
     };
@@ -534,20 +562,18 @@ impl Hub {
     /// whose tokens' hub secret holds `secret`, as the hub keeps them.
     async fn connect(&self, tracker: Tracker, method: ConnectionMethod, secret: &str, link: Link) {
         let now = Timestamp::now();
+        // Each tracker's project tokens are a secret of their own, as the hub names them.
+        let name = format!("{}_PROJECT_TOKENS", tracker.as_str().to_ascii_uppercase());
         let sealed = self
             .key
-            .seal(
-                "trackers",
-                "PROJECT_TOKENS",
-                &SecretValue::new(secret).unwrap(),
-            )
+            .seal("trackers", &name, &SecretValue::new(secret).unwrap())
             .unwrap();
         {
             let mut store = self.store.lock().unwrap();
             store.create_secret_set("trackers", now).unwrap();
             assert!(
                 store
-                    .put_secret("trackers", "PROJECT_TOKENS", "", &sealed, now)
+                    .put_secret("trackers", &name, "", &sealed, now)
                     .unwrap()
             );
             store
@@ -556,7 +582,7 @@ impl Hub {
                     scope: ConnectionScope::Project,
                     person_id: self.alice.clone(),
                     method,
-                    secret: "trackers/PROJECT_TOKENS".parse::<SecretRef>().unwrap(),
+                    secret: format!("trackers/{name}").parse::<SecretRef>().unwrap(),
                     account_id: link.account_id,
                     account_name: link.account_name,
                     site: link.site,
@@ -1231,5 +1257,77 @@ async fn a_failed_poll_shows_on_the_integration_until_one_succeeds() {
     assert!(
         matches!(&refused, Err(herder_client_core::Error::Rejected { info }) if info.code == ErrorCode::Conflict),
         "{refused:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_lists_the_tracker_projects_to_pick_sources_from() {
+    let tmp = tempfile::tempdir().unwrap();
+    let basecamp = FakeBasecamp::start();
+    let jira = FakeJira::start();
+    let hub = Hub::start(&tmp.path().join("hub"), &basecamp.base).await;
+    let list = |tracker| CommandBody::ListTrackerProjects { tracker };
+
+    let refused = hub
+        .client
+        .send(HostId::new("hub"), list(Tracker::Jira))
+        .await;
+    assert!(
+        matches!(&refused, Err(herder_client_core::Error::Rejected { info }) if info.code == ErrorCode::Unsupported),
+        "no project connection yet: {refused:?}"
+    );
+
+    hub.connect(
+        Tracker::Basecamp,
+        ConnectionMethod::Oauth,
+        &basecamp_secret(),
+        basecamp_link(),
+    )
+    .await;
+    hub.connect(
+        Tracker::Jira,
+        ConnectionMethod::ApiToken,
+        &jira_secret(&jira.base),
+        jira_link(&jira.base),
+    )
+    .await;
+    let projects = |result| match result {
+        CommandResult::TrackerProjects { projects } => projects,
+        other => panic!("not projects: {other:?}"),
+    };
+    let list_of = |id: &str, name: &str| TrackerList {
+        id: id.into(),
+        name: name.into(),
+    };
+    assert_eq!(
+        projects(hub.send(list(Tracker::Basecamp)).await),
+        vec![
+            TrackerProject {
+                id: "5".into(),
+                name: "Archive site".into(),
+                lists: Vec::new(),
+            },
+            TrackerProject {
+                id: BASECAMP_PROJECT.to_string(),
+                name: "Web app".into(),
+                lists: vec![list_of("1", "Bugs"), list_of("2", "Features")],
+            },
+        ],
+        "by name, each with its to-do lists"
+    );
+    assert_eq!(
+        projects(hub.send(list(Tracker::Jira)).await),
+        vec![
+            TrackerProject {
+                id: "ENG".into(),
+                name: "Engineering".into(),
+                lists: Vec::new(),
+            },
+            TrackerProject {
+                id: "OPS".into(),
+                name: "Operations".into(),
+                lists: Vec::new(),
+            },
+        ]
     );
 }
