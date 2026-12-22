@@ -72,15 +72,16 @@ cargo test --workspace --doc
 
 ## Apps
 
-- A change to the apps' screens covers Mac, iPhone and Linux. If the Linux part can't land in
-  the same PR, the PR says so and sets the screen's entry in `docs/screens.toml` to
-  `linux = { todo = "P<n>.<m>" }`, with a Basecamp todo for it.
+- A change to the apps' screens covers Mac, iPhone, Linux and the web app (`crates/herder-web`).
+  If the Linux part can't land in the same PR, the PR says so and sets the screen's entry in
+  `docs/screens.toml` to `linux = { todo = "P<n>.<m>" }`, with a Basecamp todo for it. If the
+  web part can't, likewise `web = { todo = "P<n>.<m>" }`, with a GitHub issue for it.
 - `docs/screens.toml` lists every screen, page, sheet and card, with the Swift view and the
-  Linux item that build it. Both carry a `// screen: <id>` comment on the line above them. A new
-  screen adds its entry and its tags; `scripts/screens.py` (in `ci`) checks they agree.
+  Linux and web items that build it. Each carries a `// screen: <id>` comment on the line above
+  it. A new screen adds its entry and its tags; `scripts/screens.py` (in `ci`) checks they agree.
 - A UI PR shows screenshots of both: the Mac or iPhone, and Linux.
-- Run `scripts/screens.py --todos` (needs the `basecamp` CLI) to find screens whose todo is
-  done but still say `todo`.
+- Run `scripts/screens.py --todos` (needs the `basecamp` and `gh` CLIs) to find screens whose
+  todo is done but still say `todo`.
 
 ## Tests
 
