@@ -5515,7 +5515,7 @@
           ]
         },
         "id": {
-          "description": "The item.",
+          "description": "The item. A `user_message` of the main conversation has the id of the queued prompt it\njournals.",
           "$ref": "#/$defs/ItemId"
         },
         "parent_call_id": {

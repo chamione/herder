@@ -22,6 +22,7 @@ fn prompt() -> AgentPrompt {
         request_id: 5,
         person: person(),
         session_id: None,
+        prompt_id: None,
         thread: thread(),
         question_id: None,
         text: "How is the padding fix going?".into(),
@@ -81,6 +82,7 @@ pub fn hub() -> Vec<HubMessage> {
     let forwarded = AgentPrompt {
         request_id: 9,
         session_id: Some(SessionId::new("01J9AGENT")),
+        prompt_id: Some(PromptId::new("01J9PROMPT")),
         ..prompt()
     };
     let answer = AgentPrompt {

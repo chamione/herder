@@ -713,6 +713,17 @@
           "description": "Who wrote it, as the hub knows them: the agent it goes to is theirs.",
           "$ref": "#/$defs/PersonId"
         },
+        "prompt_id": {
+          "description": "The id the agent's host queues it under, which the `user_message` item that starts its\nturn carries as its id: how the hub finds that turn in the agent's journal. Absent from\nthe bot's host, and chosen by the hub when it forwards the prompt.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PromptId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "question_id": {
           "description": "The question the agent asked its person in that thread, which this answers; set by the\nhub when it forwards a prompt written there while the question is open. The agent's host\nsends it as a prompt instead once the question is no longer open.",
           "anyOf": [
@@ -2752,6 +2763,10 @@
         "name",
         "data"
       ]
+    },
+    "PromptId": {
+      "description": "Identifies a prompt waiting in its session's queue; a ULID string, opaque.",
+      "type": "string"
     },
     "Provider": {
       "description": "Vendor CLI that runs a session. Open set: accept names not listed in `examples`.",
