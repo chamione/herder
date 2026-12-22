@@ -74,6 +74,7 @@ pub(crate) mod personal_agent;
 pub(crate) mod personal_agents;
 pub mod pin;
 pub(crate) mod placements;
+mod presence;
 pub(crate) mod preview;
 mod push;
 mod relay;
