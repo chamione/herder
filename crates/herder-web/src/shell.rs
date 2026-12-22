@@ -198,7 +198,7 @@ pub fn Shell(ctx: Ctx) -> impl IntoView {
             ),
             Page::Session(opened) => Some(
                 view! {
-                    <SessionView ctx=ctx opened=opened back=Callback::new(move |()| content.set(false)) />
+                    <SessionView ctx=ctx opened=opened back=Callback::new(move |()| content.set(false)) open=open_session />
                 }
                 .into_any(),
             ),

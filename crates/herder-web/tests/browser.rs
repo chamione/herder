@@ -7,9 +7,11 @@
 //! on the machine, and remove it again from its page. An owner opens a terminal in the session,
 //! types in it, resizes it and detaches from it; a member sees none, and is refused one.
 //! With the daemon's hub added too, they add a Slack bot, whose tokens the app keeps on the
-//! hub; and they write a skill and edit it.
-//! On the hub, its owner adds a provider login through the hub's proxy, and turns Scheduled
-//! jobs on and adds a job.
+//! hub; and they write a skill and edit it. On the hub, its owner adds a provider login
+//! through the hub's proxy, and turns Scheduled jobs on and adds a job. And they tour a session
+//! with every part: its pull request, artifact, child and its report, sub-agent, checkpoints,
+//! find, inspector, a message they queue and take back, and the secret its agent requests,
+//! which they store on the hub.
 //!
 //! The daemon is herder-client-core's `examples/browser_daemon.rs`, which a browser cannot
 //! start: run it first and build this test with the `HERDER_BROWSER_*` lines it writes in the
@@ -26,8 +28,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use herder_client_core::{Client, Error};
 use herder_protocol::{
-    AssertionResponse, ErrorCode, HostId, PASSKEY_RP_ID, PasskeyAssertion, PasskeyChallenge,
-    SessionId, TerminalId,
+    AssertionResponse, CommandBody, CommandResult, ErrorCode, HostId, PASSKEY_RP_ID,
+    PasskeyAssertion, PasskeyChallenge, SessionId, TerminalId,
 };
 use herder_web::{App, Passkeys};
 use leptos::prelude::*;
@@ -51,6 +53,7 @@ struct Daemon {
     hub_tunnel: &'static str,
     hub_fingerprint: &'static str,
     session: &'static str,
+    tour: &'static str,
 }
 
 fn daemon() -> Option<Daemon> {
@@ -62,6 +65,7 @@ fn daemon() -> Option<Daemon> {
         hub_tunnel: option_env!("HERDER_BROWSER_HUB_TUNNEL")?,
         hub_fingerprint: option_env!("HERDER_BROWSER_HUB_FINGERPRINT")?,
         session: option_env!("HERDER_BROWSER_SESSION")?,
+        tour: option_env!("HERDER_BROWSER_TOUR")?,
     })
 }
 
@@ -466,6 +470,7 @@ fn styled() {
         include_str!("../style.css"),
         include_str!("../session.css"),
         include_str!("../terminal.css"),
+        include_str!("../session-parts.css"),
     ];
     style.set_text_content(Some(&css.concat()));
     document.head().unwrap().append_child(&style).unwrap();
@@ -602,6 +607,149 @@ async fn an_owner_opens_types_in_resizes_and_detaches_a_terminal() {
         ".terminal[data-state=exited] button[data-action=new-shell]",
     )
     .await;
+    drop(handle);
+    root.remove();
+}
+
+#[wasm_bindgen_test]
+async fn a_person_tours_a_session_with_every_part() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let profile = format!("herder-web-tour-{}", js_sys::Date::now());
+    let (root, handle, client) = mount_client(&profile, passkeys(daemon.passkey));
+    sign_in(&root, &daemon).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+    // The secret the tour asks for goes to the machine's hub: the browser adds it too.
+    click(&root, "button[data-action=add-machine]").await;
+    paste(&root, daemon.hub_tunnel, daemon.hub_fingerprint).await;
+    find(
+        &root,
+        "nav.sidebar .machines button[data-host=\"browser-hub\"] .reach.online",
+    )
+    .await;
+    click(&root, "button[data-action=board]").await;
+    click(
+        &root,
+        &format!(".board-section [data-session=\"{}\"] button", daemon.tour),
+    )
+    .await;
+    find(
+        &root,
+        &format!(".session-view[data-session=\"{}\"]", daemon.tour),
+    )
+    .await;
+
+    // Its pull request, live, with its checks.
+    let pr = find_text(
+        &root,
+        ".pr-strip [data-pr=\"7\"]",
+        "Tour the session screens",
+    )
+    .await;
+    assert!(pr.text_content().unwrap().contains("open"));
+    find(&root, ".pr-strip [data-pr=\"7\"] .check.ok").await;
+
+    // The sub-agent the CLI ran: a card, and its page with its own transcript.
+    click(&root, ".sub-agent-card").await;
+    find_text(&root, ".agent-page", "Three crates: web, core and daemon.").await;
+    find_text(&root, ".agent-page .badge", "Completed").await;
+    click(&root, ".agent-page button[aria-label=Close]").await;
+    // Its items are the page's, not the transcript's.
+    assert!(
+        !root
+            .query_selector(".transcript")
+            .unwrap()
+            .unwrap()
+            .text_content()
+            .unwrap()
+            .contains("Three crates")
+    );
+
+    // The artifact it published, in the viewer: no public link, so its machine's file.
+    find_text(&root, ".artifact-card", "No public link").await;
+    click(&root, ".artifact-card").await;
+    find_text(
+        &root,
+        ".artifact-viewer .artifact-text",
+        "<h1>The tour</h1>",
+    )
+    .await;
+    find(
+        &root,
+        ".artifact-viewer a[data-action=download][href^=\"blob:\"]",
+    )
+    .await;
+    click(&root, ".artifact-viewer button[aria-label=Close]").await;
+
+    // The child it started, done, and what it reported, in the inspector.
+    find_text(&root, ".children-card", "Started 1 agent").await;
+    find_text(&root, ".children-card .children-summary", "1 done").await;
+    click(&root, ".agents-reported").await;
+    find_text(
+        &root,
+        ".inspector .agent-report",
+        "The docs are up to date.",
+    )
+    .await;
+    click(&root, ".inspector [data-tab=details]").await;
+    find_text(&root, ".inspector .tiles", "Turns").await;
+    click(&root, ".inspector [data-tab=activity]").await;
+    find_text(&root, ".inspector .moments", "Show me around.").await;
+
+    // A checkpoint per message of theirs.
+    let ticks = root.query_selector_all(".checkpoints .checkpoint").unwrap();
+    assert_eq!(ticks.length(), 2);
+    // Each shows the message and the agent's reply to it.
+    find_text(
+        &root,
+        ".checkpoints [data-checkpoint=\"0\"] .checkpoint-reply",
+        "Here is the tour.",
+    )
+    .await;
+    click(&root, ".checkpoints [data-checkpoint=\"0\"]").await;
+    find(&root, ".checkpoints [data-checkpoint=\"0\"].current").await;
+
+    // Find, from the newest match.
+    click(&root, "button[data-action=find]").await;
+    type_into(&find(&root, ".find-bar input").await, "tour");
+    find_text(&root, ".find-position", " of ").await;
+    find(&root, ".entry.find-current").await;
+    click(&root, "button[data-action=find]").await;
+
+    // A message sent while the turn runs waits in the queue, and is taken back.
+    type_into(
+        &find(&root, "textarea.prompt").await,
+        "And this one, after.",
+    );
+    click(&root, "button.send[data-action=send]:enabled").await;
+    find_text(&root, ".queue-tray .queued", "And this one, after.").await;
+    find_text(&root, ".queue-tray", "Runs after this turn").await;
+    click(&root, ".queue-tray button[data-action=remove-queued]").await;
+    gone(&root, ".queue-tray").await;
+
+    // The secret it requested: the person stores its value on the machine's hub, in the set
+    // the agent asked for, which storing creates; the card goes, and the hub keeps it.
+    let card = find_text(&root, ".request-card.secret-request", "GITHUB_TOKEN").await;
+    assert!(card.text_content().unwrap().contains("→ work"));
+    type_into(&find(&root, "input#secret-value").await, "github_pat_test");
+    click(&root, ".secret-request button[data-action=store]:enabled").await;
+    gone(&root, ".request-card.secret-request").await;
+    let listed = client
+        .send(HostId::new("browser-hub"), CommandBody::ListSecrets)
+        .await
+        .unwrap();
+    let CommandResult::Secrets { secrets, .. } = listed else {
+        panic!("expected the hub's secrets, got {listed:?}");
+    };
+    assert!(
+        secrets
+            .iter()
+            .any(|secret| secret.set == "work" && secret.name == "GITHUB_TOKEN"),
+        "the hub has no work/GITHUB_TOKEN: {secrets:?}"
+    );
+    assert!(!root.inner_html().contains("github_pat_test"));
     drop(handle);
     root.remove();
 }
@@ -833,6 +981,7 @@ fn press(key: &str) {
         .dispatch_event(&event)
         .unwrap();
 }
+
 #[wasm_bindgen_test]
 async fn an_owner_adds_a_login_to_the_hub_through_its_proxy() {
     let Some(daemon) = daemon() else {

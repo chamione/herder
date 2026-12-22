@@ -9,9 +9,18 @@
 //! linked to it and fetches its secrets there, so the web app can keep a bot's tokens on the
 //! hub and put the bot on the daemon. The daemon runs no bot: nothing connects to a chat. Its
 //! skill library is a folder of its own, which the web app writes skills to. The hub's
-//! CLIProxyAPI is a stand-in whose sign-in takes a redirect address with the code `good`. It then writes
-//! what the browser needs as `NAME=value` lines to the file its one argument names, and serves
-//! until killed. The file appears whole, so whoever waits for it reads every line:
+//! CLIProxyAPI is a stand-in whose sign-in takes a redirect address with the code `good`.
+//!
+//! It also leaves a session with every part a session shows, the tour: on `account-3`
+//! (`fixtures/web_tour.jsonl`) it ran a sub-agent and replied, then got a pull request
+//! linked, published an artifact and started a child on `account-4`
+//! (`fixtures/web_child.jsonl`, for the tour as its `PRIMARY`), which reported back, all
+//! through herder's MCP server as its CLI would; its second turn stays open, waiting on the
+//! secret it requested, which the web app stores on the hub.
+//!
+//! It then writes what the browser needs as `NAME=value` lines to the file its one argument
+//! names, and serves until killed. The file appears whole, so whoever waits for it reads every
+//! line:
 //!
 //! - `HERDER_BROWSER_TUNNEL`: the `ws://` address of the daemon's tunnel listener;
 //! - `HERDER_BROWSER_FINGERPRINT`: the daemon's certificate fingerprint;
@@ -19,12 +28,14 @@
 //! - `HERDER_BROWSER_MEMBER_PASSKEY`: bob's;
 //! - `HERDER_BROWSER_SESSION`: the session's id;
 //! - `HERDER_BROWSER_HUB_TUNNEL`: the `ws://` address of the hub's tunnel listener;
-//! - `HERDER_BROWSER_HUB_FINGERPRINT`: the hub's certificate fingerprint.
+//! - `HERDER_BROWSER_HUB_FINGERPRINT`: the hub's certificate fingerprint;
+//! - `HERDER_BROWSER_TOUR`: the tour's id.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use herder_adapters::fake::FakeAdapter;
 use herder_client_core::Client;
@@ -34,9 +45,12 @@ use herder_daemon::bots::Bots;
 use herder_daemon::config::{HubConfig, Retention};
 use herder_daemon::hub::cliproxyapi::Management;
 use herder_daemon::hub::{
-    self, ClientKeys, HubStore, LIVENESS_TIMEOUT, Link, LinkSetup, SecretsKey, WakeOnEvent,
+    self, ClientKeys, HostSecrets, HubStore, LIVENESS_TIMEOUT, Link, LinkSetup, SecretsKey,
+    WakeOnEvent,
 };
 use herder_daemon::login::{LoginProgram, LoginStatus, Logins};
+use herder_daemon::mcp;
+use herder_daemon::prs::{self, Fetched, GetFuture, GitHub, GraphqlFuture};
 use herder_daemon::session::{AccountConfig, Accounts, Adapters, SessionManager, Setup};
 use herder_daemon::settings::Settings;
 use herder_daemon::skills::{Skills, SkillsSink};
@@ -45,10 +59,12 @@ use herder_daemon::worktree::Worktrees;
 use herder_daemon::ws::{Host, Server, Tls};
 use herder_daemon::{Fanout, session};
 use herder_protocol::{
-    AccountId, CommandBody, CommandResult, FailoverSettings, HostId, PermissionMode, Provider,
-    Role, SecretValue, TurnId,
+    AccountId, CommandBody, CommandResult, EventBody, FailoverSettings, HostId, PermissionMode,
+    Provider, Role, SecretValue, SessionId, TurnId,
 };
 use herder_store::Store;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -78,7 +94,7 @@ async fn main() -> anyhow::Result<()> {
     .await?;
     let created = client
         .send(
-            machine.host_id,
+            machine.host_id.clone(),
             CommandBody::CreateSession {
                 repo: Some(repo(&tmp.path().join("app"))?),
                 project_id: None,
@@ -95,6 +111,7 @@ async fn main() -> anyhow::Result<()> {
     let CommandResult::SessionCreated { session_id } = created else {
         anyhow::bail!("expected a session, got {created:?}");
     };
+    let tour = tour(&client, &machine.host_id, &dir, &tmp.path().join("tour")).await?;
     drop(client);
     // A member: the daemon has an owner, so a new person joins as one.
     let member = Client::open(
@@ -119,7 +136,8 @@ async fn main() -> anyhow::Result<()> {
          HERDER_BROWSER_MEMBER_PASSKEY={member_passkey}\n\
          HERDER_BROWSER_SESSION={session_id}\n\
          HERDER_BROWSER_HUB_TUNNEL=ws://{}\n\
-         HERDER_BROWSER_HUB_FINGERPRINT={}\n",
+         HERDER_BROWSER_HUB_FINGERPRINT={}\n\
+         HERDER_BROWSER_TOUR={tour}\n",
         hub.tunnel, hub.fingerprint
     );
     let partial = env_file.with_extension("partial");
@@ -310,7 +328,7 @@ fn fake_cliproxyapi() -> anyhow::Result<String> {
     Ok(url)
 }
 
-/// Starts a daemon in `dir` with two accounts of fake providers, linked to `hub`: its address,
+/// Starts a daemon in `dir` with four accounts of fake providers, linked to `hub`: its address,
 /// its tunnel listener's, its certificate's fingerprint and its auth.
 async fn start(
     dir: &Path,
@@ -330,12 +348,16 @@ async fn start(
     for (n, provider, script) in [
         (1, "fake", "mid_turn.jsonl"),
         (2, "fake-web", "web_turn.jsonl"),
+        (3, "fake-tour", "web_tour.jsonl"),
+        (4, "fake-child", "web_child.jsonl"),
     ] {
         let provider = Provider::Other(provider.into());
-        adapters.register(
-            provider.clone(),
-            Arc::new(FakeAdapter::new(fixtures.join(script))),
-        );
+        // The child's script names its primary, which `tour` writes once it has one.
+        let script = match n {
+            4 => dir.join(script),
+            _ => fixtures.join(script),
+        };
+        adapters.register(provider.clone(), Arc::new(FakeAdapter::new(script)));
         accounts.insert(
             AccountId::new(format!("account-{n}")),
             AccountConfig {
@@ -364,6 +386,23 @@ async fn start(
     };
     let shutdown = CancellationToken::new();
     let sessions = SessionManager::open(setup, shutdown.clone()).await?;
+    // The tour's CLI calls herder's tools; its secrets come from the hub, as the daemon's do.
+    sessions.serve_mcp(mcp::Config {
+        data_dir: dir.to_owned(),
+        herder: PathBuf::from("herder"),
+    })?;
+    let secrets = Arc::new(HostSecrets::default());
+    sessions.use_secrets(Arc::clone(&secrets))?;
+    sessions
+        .track_prs(prs::Config {
+            data_dir: dir.to_owned(),
+            herder: PathBuf::from("herder"),
+            github: Arc::new(FakeGitHub),
+            fast: prs::FAST,
+            slow: prs::SLOW,
+            follow_ups: false,
+        })
+        .await?;
     // The skill library, which the web app writes to.
     let skills = Arc::new(Skills::open(
         dir,
@@ -385,7 +424,7 @@ async fn start(
             data_dir: dir.to_owned(),
             own_vpn: None,
             shutdown: shutdown.clone(),
-            secrets: Arc::default(),
+            secrets,
             local: None,
         },
         Some(HubConfig::new(
@@ -446,12 +485,225 @@ echo "Logged in"
     }
 }
 
-/// A git repository with one commit, for the session to work on.
+/// Leaves the tour on the machine `host`, whose data dir is `dir`, in a repository at `repo`:
+/// see the crate docs. Its id.
+async fn tour(
+    client: &Client,
+    host: &HostId,
+    dir: &Path,
+    repo_dir: &Path,
+) -> anyhow::Result<SessionId> {
+    let created = client
+        .send(
+            host.clone(),
+            CommandBody::CreateSession {
+                repo: Some(repo(repo_dir)?),
+                project_id: None,
+                branch: None,
+                account_id: Some(AccountId::new("account-3")),
+                provider: None,
+                model: None,
+                permission_mode: Some(PermissionMode::FullAccess),
+                failover_pin: None,
+                chat: false,
+            },
+        )
+        .await?;
+    let CommandResult::SessionCreated { session_id: tour } = created else {
+        anyhow::bail!("expected the tour, got {created:?}");
+    };
+    let child = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/web_child.jsonl"),
+    )?;
+    std::fs::write(
+        dir.join("web_child.jsonl"),
+        child.replace("PRIMARY", tour.as_str()),
+    )?;
+    let events = client.subscribe_session(host.clone(), tour.clone())?;
+    let mut seen: Vec<EventBody> = Vec::new();
+    let mut until = async |what: &str, done: &dyn Fn(&[EventBody]) -> bool| {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !done(&seen) {
+                let Some(update) = events.next().await else {
+                    anyhow::bail!("the tour's events ended");
+                };
+                seen.extend(update.events.into_iter().map(|event| event.body));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("the tour never {what}"))?
+    };
+    let prompt = |text: &str| CommandBody::SendPrompt {
+        session_id: tour.clone(),
+        text: text.into(),
+        images: Vec::new(),
+        files: Vec::new(),
+    };
+    let turns = |n: usize| {
+        move |seen: &[EventBody]| {
+            seen.iter()
+                .filter(|body| matches!(body, EventBody::TurnCompleted { .. }))
+                .count()
+                >= n
+        }
+    };
+
+    client.send(host.clone(), prompt("Show me around.")).await?;
+    until("ended its first turn", &turns(1)).await?;
+    client
+        .send(
+            host.clone(),
+            CommandBody::LinkPr {
+                session_id: tour.clone(),
+                number: 7,
+            },
+        )
+        .await?;
+    until("linked its pull request", &|seen| {
+        seen.iter()
+            .any(|body| matches!(body, EventBody::PrLinked { .. }))
+    })
+    .await?;
+    tool(
+        dir,
+        &tour,
+        "publish",
+        json!({ "title": "Tour notes", "html": "<h1>The tour</h1><p>Three crates.</p>" }),
+    )
+    .await?;
+    tool(
+        dir,
+        &tour,
+        "spawn",
+        json!({ "task": "Check the docs", "prompt": "Read the docs.", "provider": "fake-child" }),
+    )
+    .await?;
+    until("heard from its child", &|seen| {
+        seen.iter()
+            .any(|body| matches!(body, EventBody::ChildReported { .. }))
+    })
+    .await?;
+
+    // The second turn stays open on the secret the agent asks for, which the browser answers.
+    client
+        .send(host.clone(), prompt("Now ask me for a secret."))
+        .await?;
+    until("started its second turn", &|seen| {
+        seen.iter()
+            .filter(|body| matches!(body, EventBody::TurnStarted { .. }))
+            .count()
+            >= 2
+    })
+    .await?;
+    let (dir, asking) = (dir.to_owned(), tour.clone());
+    tokio::spawn(async move {
+        let request = json!({
+            "set": "work",
+            "name": "GITHUB_TOKEN",
+            "description": "A token to read the organization's repositories: github.com/settings/tokens → Fine-grained tokens → Generate new token, read-only",
+        });
+        if let Err(err) = tool(&dir, &asking, "request_secret", request).await {
+            eprintln!("request_secret: {err:#}");
+        }
+    });
+    until("asked for its secret", &|seen| {
+        seen.iter().any(|body| {
+            matches!(
+                body,
+                EventBody::ApprovalRequested {
+                    secret_request: Some(_),
+                    ..
+                }
+            )
+        })
+    })
+    .await?;
+    Ok(tour)
+}
+
+/// Calls herder's MCP tool `name` with `arguments` as the session `session`'s CLI would,
+/// through the MCP socket in the data dir `dir`; fails when the tool does.
+async fn tool(dir: &Path, session: &SessionId, name: &str, arguments: Value) -> anyhow::Result<()> {
+    let (mut input, shim_input) = tokio::io::duplex(1 << 16);
+    let (shim_output, output) = tokio::io::duplex(1 << 16);
+    let (dir, session) = (dir.to_owned(), session.clone());
+    let shim =
+        tokio::spawn(async move { mcp::shim(&dir, &session, shim_input, shim_output).await });
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": name, "arguments": arguments },
+    });
+    input.write_all(format!("{request}\n").as_bytes()).await?;
+    let mut line = String::new();
+    BufReader::new(output).read_line(&mut line).await?;
+    drop(input);
+    let response: Value = serde_json::from_str(&line)?;
+    anyhow::ensure!(
+        response["result"]["isError"] != json!(true) && response.get("error").is_none(),
+        "{name} failed: {response}"
+    );
+    shim.await??;
+    Ok(())
+}
+
+/// A GitHub with one pull request, #7 of `acme/app`, open and passing.
+struct FakeGitHub;
+
+impl GitHub for FakeGitHub {
+    fn get<'a>(&'a self, _host: &'a str, path: &'a str, _etag: Option<&'a str>) -> GetFuture<'a> {
+        let body = match path {
+            "repos/acme/app/pulls/7" => Some(json!({
+                "number": 7,
+                "html_url": "https://github.com/acme/app/pull/7",
+                "title": "Tour the session screens",
+                "state": "open",
+                "draft": false,
+                "merged_at": null,
+                "mergeable": true,
+                "created_at": "2026-12-01T08:00:00Z",
+                "head": {"sha": format!("{:040x}", 7), "ref": "herder/tour"},
+            })),
+            _ if path.starts_with("repos/acme/app/commits/") && path.contains("/check-runs") => {
+                Some(json!({
+                    "total_count": 1,
+                    "check_runs": [{"name": "ci", "status": "completed", "conclusion": "success"}],
+                }))
+            }
+            _ if path.starts_with("repos/acme/app/commits/") => {
+                Some(json!({ "state": "success", "total_count": 0, "statuses": [] }))
+            }
+            _ => None,
+        };
+        let fetched = match body {
+            Some(body) => Fetched::Modified { etag: None, body },
+            None => Fetched::NotFound,
+        };
+        Box::pin(async move { Ok(fetched) })
+    }
+
+    fn graphql<'a>(
+        &'a self,
+        _host: &'a str,
+        _query: &'a str,
+        _variables: &'a Value,
+    ) -> GraphqlFuture<'a> {
+        Box::pin(async {
+            Ok(json!({"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}))
+        })
+    }
+}
+
+/// A git repository with one commit whose `origin` is `acme/app` on GitHub, for a session to
+/// work on.
 fn repo(dir: &Path) -> anyhow::Result<String> {
     std::fs::create_dir(dir)?;
     for args in [
         &["init", "--quiet", "--initial-branch=main"][..],
         &["commit", "--quiet", "--allow-empty", "-m", "init"],
+        &["remote", "add", "origin", "https://github.com/acme/app.git"],
     ] {
         let status = std::process::Command::new("git")
             .arg("-C")

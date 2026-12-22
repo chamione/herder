@@ -55,6 +55,11 @@ policy = "; ".join(
         "connect-src 'self' wss: https: ws://localhost:* ws://127.0.0.1:*",
         f"script-src 'self' 'wasm-unsafe-eval' 'sha256-{digest}'",
         "style-src 'self'",
+        # A message's images and an artifact's file are shown from the bytes the machine sent;
+        # an artifact with a public link is shown as the hub's preview page of it.
+        "img-src 'self' blob:",
+        "media-src 'self' blob:",
+        "frame-src https:",
         "base-uri 'none'",
         "form-action 'none'",
     ]
