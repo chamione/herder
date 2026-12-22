@@ -574,13 +574,14 @@ fn summary(output: &str) -> Option<String> {
     };
     let text = undecorate(&text);
     let text = undecorate(text.strip_prefix("Summary:").unwrap_or(&text));
+    let fits = text.chars().nth(MAX_SUMMARY_CHARS).is_none();
     let text = match text.char_indices().nth(MAX_SUMMARY_CHARS - 1) {
-        Some((end, _)) => {
+        Some((end, _)) if !fits => {
             let cut = &text[..end];
             let cut = cut.rsplit_once(' ').map_or(cut, |(words, _)| words);
             format!("{}…", cut.trim_end_matches([',', ';', ':', ' ']))
         }
-        None => text,
+        _ => text,
     };
     clean_summary(&text).map(str::to_owned)
 }
@@ -714,6 +715,11 @@ mod tests {
             long.starts_with("word word") && long.ends_with("word…"),
             "{long}"
         );
+        let full = format!("{}words", "word ".repeat(79));
+        assert_eq!(full.chars().count(), MAX_SUMMARY_CHARS);
+        assert_eq!(summary(&full), Some(full.clone()));
+        let over = format!("{full}!");
+        assert_eq!(summary(&over), Some(format!("{}word…", "word ".repeat(78))));
         for none in ["", " \n \n", "\"\"", "Summary:"] {
             assert_eq!(summary(none), None, "{none:?}");
         }
