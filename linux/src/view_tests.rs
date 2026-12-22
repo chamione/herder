@@ -3724,7 +3724,7 @@ fn a_draft_starts_its_session_with_the_picked_mode_then_sends_the_first_message(
         "What should we build in",
         "box/api",
         "Full access",
-        "claude-opus-5-5",
+        "claude-opus-5-6",
         "box",
         // The Claude account with the most room left.
         "Claude (personal)",
@@ -3796,7 +3796,7 @@ fn a_draft_opened_before_its_machines_accounts_come_starts_on_them() {
     fleet[0].accounts = accounts;
     window.show_machines(&fleet);
     let page = window.draft_page();
-    assert!(has(&page.texts(), "claude-opus-5-5"), "{:?}", page.texts());
+    assert!(has(&page.texts(), "claude-opus-5-6"), "{:?}", page.texts());
     page.start_with("hello");
     until("the session", || !sent.borrow().is_empty());
     assert!(matches!(
