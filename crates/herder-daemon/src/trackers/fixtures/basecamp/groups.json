@@ -1,0 +1,31 @@
+[
+  {
+    "id": 1069479430,
+    "status": "active",
+    "visible_to_clients": false,
+    "created_at": "2026-12-01T09:00:00.000Z",
+    "updated_at": "2026-12-20T10:05:00.000Z",
+    "title": "Design",
+    "inherits_status": true,
+    "type": "Todolist::Group",
+    "url": "https://3.basecampapi.com/999999999/buckets/2085958499/todolists/1069479430.json",
+    "app_url": "https://3.basecamp.com/999999999/buckets/2085958499/todolists/1069479424#__recording_1069479430",
+    "comments_count": 0,
+    "position": 1,
+    "parent": {
+      "id": 1069479424,
+      "title": "Website",
+      "type": "Todolist",
+      "url": "https://3.basecampapi.com/999999999/buckets/2085958499/todolists/1069479424.json",
+      "app_url": "https://3.basecamp.com/999999999/buckets/2085958499/todolists/1069479424"
+    },
+    "bucket": { "id": 2085958499, "name": "Example web app", "type": "Project" },
+    "creator": { "id": 1049715913, "name": "Alex Example" },
+    "name": "Design",
+    "completed": false,
+    "completed_ratio": "0/1",
+    "todos_url": "https://3.basecampapi.com/999999999/buckets/2085958499/todolists/1069479430/todos.json",
+    "group_position_url": "https://3.basecampapi.com/999999999/buckets/2085958499/todolists/groups/1069479430/position.json",
+    "app_todos_url": "https://3.basecamp.com/999999999/buckets/2085958499/todolists/1069479430/todos"
+  }
+]

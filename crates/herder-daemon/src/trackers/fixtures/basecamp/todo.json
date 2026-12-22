@@ -1,0 +1,52 @@
+{
+  "id": 1069479520,
+  "status": "active",
+  "visible_to_clients": false,
+  "created_at": "2026-12-20T10:02:11.000Z",
+  "updated_at": "2026-12-21T08:30:45.000Z",
+  "title": "Fix the login redirect",
+  "inherits_status": true,
+  "type": "Todo",
+  "url": "https://3.basecampapi.com/999999999/buckets/2085958499/todos/1069479520.json",
+  "app_url": "https://3.basecamp.com/999999999/buckets/2085958499/todos/1069479520",
+  "bookmark_url": "https://3.basecampapi.com/999999999/my/bookmarks/BAh7CEkiCGdpZAY6BkVU--a1.json",
+  "subscription_url": "https://3.basecampapi.com/999999999/buckets/2085958499/recordings/1069479520/subscription.json",
+  "comments_count": 2,
+  "comments_url": "https://3.basecampapi.com/999999999/buckets/2085958499/recordings/1069479520/comments.json",
+  "position": 1,
+  "parent": {
+    "id": 1069479424,
+    "title": "Website",
+    "type": "Todolist",
+    "url": "https://3.basecampapi.com/999999999/buckets/2085958499/todolists/1069479424.json",
+    "app_url": "https://3.basecamp.com/999999999/buckets/2085958499/todolists/1069479424"
+  },
+  "bucket": { "id": 2085958499, "name": "Example web app", "type": "Project" },
+  "creator": {
+    "id": 1049715913,
+    "attachable_sgid": "BAh7CEkiCGdpZAY6BkVU--c1",
+    "name": "Alex Example",
+    "email_address": "alex@example.com",
+    "personable_type": "User",
+    "title": "Developer",
+    "admin": true,
+    "owner": true,
+    "client": false,
+    "employee": true,
+    "time_zone": "Etc/UTC",
+    "company": { "id": 1033447817, "name": "Example Co" }
+  },
+  "description": "<div>After signing in, the redirect drops the <strong>next</strong> parameter &amp; lands on the home page.<br>Steps:</div><ol><li>Open <a href=\"https://app.example.com/settings\">the settings page</a></li><li>Sign in again</li></ol><div><bc-attachment sgid=\"BAh7CEkiCGdpZAY6BkVU--m1\" content-type=\"application/vnd.basecamp.mention\"><figure><img src=\"https://bc3-production-assets-cdn.basecamp-static.com/999999999/people/BAhpBMkTkD4=/avatar\" width=\"16\" height=\"16\"><figcaption>Sam Example</figcaption></figure></bc-attachment> saw it first.</div><div><bc-attachment sgid=\"BAh7CEkiCGdpZAY6BkVU--f1\" content-type=\"image/png\" width=\"1280\" height=\"720\" url=\"https://preview.3.basecamp.com/999999999/blobs/0f2c/previews/full/redirect.png\" href=\"https://storage.3.basecamp.com/999999999/blobs/0f2c/download/redirect.png\" filename=\"redirect.png\" caption=\"\" presentation=\"gallery\"></bc-attachment></div><pre>GET /login?next=/settings\n  302 -&gt; /</pre>",
+  "completed": false,
+  "content": "Fix the login redirect",
+  "starts_on": null,
+  "due_on": "2026-12-31",
+  "assignees": [
+    { "id": 1049715915, "name": "herder" },
+    { "id": 1049715914, "name": "Sam Example" }
+  ],
+  "completion_subscribers": [
+    { "id": 1049715913, "name": "Alex Example" }
+  ],
+  "completion_url": "https://3.basecampapi.com/999999999/buckets/2085958499/todos/1069479520/completion.json"
+}

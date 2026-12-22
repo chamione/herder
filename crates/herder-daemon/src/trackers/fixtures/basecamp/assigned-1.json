@@ -1,0 +1,113 @@
+{
+  "person": {
+    "id": 1049715915,
+    "name": "herder",
+    "email_address": "herder@example.com",
+    "personable_type": "User"
+  },
+  "grouped_by": "bucket",
+  "todos": [
+    {
+      "id": 1069479520,
+      "status": "active",
+      "visible_to_clients": false,
+      "created_at": "2026-12-20T10:02:11.000Z",
+      "updated_at": "2026-12-21T08:30:45.000Z",
+      "title": "Fix the login redirect",
+      "inherits_status": true,
+      "type": "Todo",
+      "url": "https://3.basecampapi.com/999999999/buckets/2085958499/todos/1069479520.json",
+      "app_url": "https://3.basecamp.com/999999999/buckets/2085958499/todos/1069479520",
+      "bookmark_url": "https://3.basecampapi.com/999999999/my/bookmarks/BAh7CEkiCGdpZAY6BkVU--a1.json",
+      "subscription_url": "https://3.basecampapi.com/999999999/buckets/2085958499/recordings/1069479520/subscription.json",
+      "comments_count": 2,
+      "comments_url": "https://3.basecampapi.com/999999999/buckets/2085958499/recordings/1069479520/comments.json",
+      "position": 1,
+      "parent": {
+        "id": 1069479424,
+        "title": "Website",
+        "type": "Todolist",
+        "url": "https://3.basecampapi.com/999999999/buckets/2085958499/todolists/1069479424.json",
+        "app_url": "https://3.basecamp.com/999999999/buckets/2085958499/todolists/1069479424"
+      },
+      "bucket": { "id": 2085958499, "name": "Example web app", "type": "Project" },
+      "creator": { "id": 1049715913, "name": "Alex Example" },
+      "description": "<div>The redirect drops the <strong>next</strong> parameter.</div>",
+      "completed": false,
+      "content": "Fix the login redirect",
+      "starts_on": null,
+      "due_on": "2026-12-31",
+      "assignees": [
+        { "id": 1049715915, "name": "herder" }
+      ],
+      "completion_subscribers": []
+    },
+    {
+      "id": 1069479521,
+      "status": "active",
+      "visible_to_clients": false,
+      "created_at": "2026-12-20T10:05:00.000Z",
+      "updated_at": "2026-12-20T10:05:00.000Z",
+      "title": "Add a dark theme",
+      "inherits_status": true,
+      "type": "Todo",
+      "url": "https://3.basecampapi.com/999999999/buckets/2085958499/todos/1069479521.json",
+      "app_url": "https://3.basecamp.com/999999999/buckets/2085958499/todos/1069479521",
+      "comments_count": 0,
+      "comments_url": "https://3.basecampapi.com/999999999/buckets/2085958499/recordings/1069479521/comments.json",
+      "position": 1,
+      "parent": {
+        "id": 1069479430,
+        "title": "Design",
+        "type": "Todolist",
+        "url": "https://3.basecampapi.com/999999999/buckets/2085958499/todolists/1069479430.json",
+        "app_url": "https://3.basecamp.com/999999999/buckets/2085958499/todolists/1069479430"
+      },
+      "bucket": { "id": 2085958499, "name": "Example web app", "type": "Project" },
+      "creator": { "id": 1049715914, "name": "Sam Example" },
+      "description": "",
+      "completed": false,
+      "content": "Add a dark theme",
+      "starts_on": null,
+      "due_on": null,
+      "assignees": [
+        { "id": 1049715915, "name": "herder" },
+        { "id": 1049715914, "name": "Sam Example" }
+      ],
+      "completion_subscribers": []
+    },
+    {
+      "id": 1069479600,
+      "status": "active",
+      "visible_to_clients": false,
+      "created_at": "2026-12-19T15:40:00.000Z",
+      "updated_at": "2026-12-19T15:40:00.000Z",
+      "title": "Update the API docs",
+      "inherits_status": true,
+      "type": "Todo",
+      "url": "https://3.basecampapi.com/999999999/buckets/2085958600/todos/1069479600.json",
+      "app_url": "https://3.basecamp.com/999999999/buckets/2085958600/todos/1069479600",
+      "comments_count": 0,
+      "comments_url": "https://3.basecampapi.com/999999999/buckets/2085958600/recordings/1069479600/comments.json",
+      "position": 3,
+      "parent": {
+        "id": 1069479590,
+        "title": "Docs",
+        "type": "Todolist",
+        "url": "https://3.basecampapi.com/999999999/buckets/2085958600/todolists/1069479590.json",
+        "app_url": "https://3.basecamp.com/999999999/buckets/2085958600/todolists/1069479590"
+      },
+      "bucket": { "id": 2085958600, "name": "Example API", "type": "Project" },
+      "creator": { "id": 1049715913, "name": "Alex Example" },
+      "description": "",
+      "completed": false,
+      "content": "Update the API docs",
+      "starts_on": null,
+      "due_on": null,
+      "assignees": [
+        { "id": 1049715915, "name": "herder" }
+      ],
+      "completion_subscribers": []
+    }
+  ]
+}

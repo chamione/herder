@@ -1,0 +1,44 @@
+{
+  "person": {
+    "id": 1049715915,
+    "name": "herder",
+    "email_address": "herder@example.com",
+    "personable_type": "User"
+  },
+  "grouped_by": "bucket",
+  "todos": [
+    {
+      "id": 1069479530,
+      "status": "active",
+      "visible_to_clients": false,
+      "created_at": "2026-12-21T12:00:00.000Z",
+      "updated_at": "2026-12-21T12:00:00.000Z",
+      "title": "Rotate the staging certificates",
+      "inherits_status": true,
+      "type": "Todo",
+      "url": "https://3.basecampapi.com/999999999/buckets/2085958499/todos/1069479530.json",
+      "app_url": "https://3.basecamp.com/999999999/buckets/2085958499/todos/1069479530",
+      "comments_count": 0,
+      "comments_url": "https://3.basecampapi.com/999999999/buckets/2085958499/recordings/1069479530/comments.json",
+      "position": 2,
+      "parent": {
+        "id": 1069479440,
+        "title": "Operations",
+        "type": "Todolist",
+        "url": "https://3.basecampapi.com/999999999/buckets/2085958499/todolists/1069479440.json",
+        "app_url": "https://3.basecamp.com/999999999/buckets/2085958499/todolists/1069479440"
+      },
+      "bucket": { "id": 2085958499, "name": "Example web app", "type": "Project" },
+      "creator": { "id": 1049715913, "name": "Alex Example" },
+      "description": "",
+      "completed": false,
+      "content": "Rotate the staging certificates",
+      "starts_on": null,
+      "due_on": null,
+      "assignees": [
+        { "id": 1049715915, "name": "herder" }
+      ],
+      "completion_subscribers": []
+    }
+  ]
+}
