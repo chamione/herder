@@ -351,6 +351,48 @@
       ]
     },
     {
+      "description": "A person's message to a bot on another machine, for their personal agent, whose session\nis on this host; answered with [`HostMessage::AgentPromptResult`].",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent_prompt"
+        }
+      },
+      "$ref": "#/$defs/AgentPrompt",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "How a [`HostMessage::AgentPrompt`] went.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent_prompt_result"
+        }
+      },
+      "$ref": "#/$defs/AgentPromptResult",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "What a person's agent says in a thread of one of this host's bots. Sent only to the\nhost whose bot took a prompt in that thread.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent_post"
+        }
+      },
+      "$ref": "#/$defs/AgentPost",
+      "required": [
+        "type"
+      ]
+    },
+    {
       "description": "Create a session on this host for a person who asked for one on the best machine, and\nsend its first prompt; answered with [`HostMessage::PlacedSessionStarted`]. Sent only to\na host the hub would send a scheduled run, whose latest facts name the person among\nits owners or members. A host that does not answer in a few seconds is passed over\nfor a minute.",
       "type": "object",
       "properties": {
@@ -578,6 +620,148 @@
         "message_id",
         "hop_count",
         "permission_ceiling"
+      ]
+    },
+    "AgentPost": {
+      "description": "What a person's agent says in a bot's thread.",
+      "type": "object",
+      "properties": {
+        "person": {
+          "description": "Whose agent says it.",
+          "$ref": "#/$defs/PersonId"
+        },
+        "reply": {
+          "description": "Whether it ends the turn a prompt from this thread started; false for what the agent\nsays on its own.",
+          "type": "boolean"
+        },
+        "text": {
+          "description": "What it says, as Markdown.",
+          "type": "string"
+        },
+        "thread": {
+          "description": "Where it goes.",
+          "$ref": "#/$defs/ThreadLink"
+        }
+      },
+      "required": [
+        "person",
+        "thread",
+        "text"
+      ]
+    },
+    "AgentPrompt": {
+      "description": "A person's message to a bot, for their personal agent.",
+      "type": "object",
+      "properties": {
+        "files": {
+          "description": "Other files it carries.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptFile"
+          }
+        },
+        "images": {
+          "description": "Images it carries.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Image"
+          }
+        },
+        "person": {
+          "description": "Who wrote it, as the hub knows them: the agent it goes to is theirs.",
+          "$ref": "#/$defs/PersonId"
+        },
+        "request_id": {
+          "description": "Chosen by the sender to match the result: the bot's host's own when it sends it, the\nhub's when the hub forwards it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "session_id": {
+          "description": "The agent's session; absent from the bot's host, which does not know where the agent\nruns, and set by the hub when it forwards the prompt.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "description": "The prompt, with what the thread said before it when it carries that.",
+          "type": "string"
+        },
+        "thread": {
+          "description": "The thread it was written in, where the agent's answer goes.",
+          "$ref": "#/$defs/ThreadLink"
+        }
+      },
+      "required": [
+        "request_id",
+        "person",
+        "thread",
+        "text"
+      ]
+    },
+    "AgentPromptOutcome": {
+      "description": "What became of an [`AgentPrompt`].",
+      "oneOf": [
+        {
+          "description": "The agent took it.",
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "delivered"
+            },
+            "queued": {
+              "description": "Whether it waits behind a running turn or a queued prompt.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "outcome"
+          ]
+        },
+        {
+          "description": "No agent took it.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "description": "Why, for the person, with what fixes it: such as hub work being off, or the agent\nwaiting for a machine.",
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "refused"
+            }
+          },
+          "required": [
+            "outcome",
+            "message"
+          ]
+        }
+      ]
+    },
+    "AgentPromptResult": {
+      "description": "How an [`AgentPrompt`] went: the agent's host's answer, or the hub's own when no agent took\nit.",
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "description": "What happened.",
+          "$ref": "#/$defs/AgentPromptOutcome"
+        },
+        "request_id": {
+          "description": "The prompt's `request_id`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "request_id",
+        "outcome"
       ]
     },
     "Answer": {
@@ -1814,6 +1998,24 @@
             "error"
           ]
         }
+      ]
+    },
+    "Image": {
+      "description": "An image file a client sends: with a prompt, or as a project's icon.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "description": "The image file's bytes: at most [`MAX_IMAGE_BYTES`] with a prompt, at most\n[`crate::MAX_PROJECT_ICON_BYTES`] as an icon.",
+          "$ref": "#/$defs/Bytes"
+        },
+        "media_type": {
+          "description": "The image's media type: one of [`IMAGE_MEDIA_TYPES`] with a prompt, of\n[`crate::PROJECT_ICON_MEDIA_TYPES`] as an icon; the bytes must be an image of that type.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "media_type",
+        "data"
       ]
     },
     "LedgerEntry": {
@@ -3684,6 +3886,41 @@
         "prs",
         "head_seq",
         "updated_at"
+      ]
+    },
+    "ThreadLink": {
+      "description": "A chat thread linked to a session: the thread's messages reach the session, and the bot\nposts the session's answers there.",
+      "type": "object",
+      "properties": {
+        "bot_id": {
+          "description": "The bot that holds the thread, on the session's host.",
+          "$ref": "#/$defs/BotId"
+        },
+        "channel_id": {
+          "description": "The channel or direct message the thread is in, as the chat names it.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The chat.",
+          "$ref": "#/$defs/BotKind"
+        },
+        "thread_id": {
+          "description": "The thread within the channel, as the chat names it: Slack's `thread_ts`.",
+          "type": "string"
+        },
+        "url": {
+          "description": "Web link to the thread; absent when the chat gives none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "bot_id",
+        "channel_id",
+        "thread_id"
       ]
     },
     "TurnId": {

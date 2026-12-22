@@ -323,6 +323,7 @@ The owner has not reviewed these yet. Change them here before they are built:
 | `herder-tasktools` | `overview` and `send_session` across machines. Ledger, memory and session-search tools for the personal agent. |
 | `herder-protocol` (P39.6a) | `personal_agent` on `session_created`, `SessionHead` and `SessionSummary`; `session_promoted` and `promote_session`; `start_personal_agent`; `session` and `waiting` on `PersonalAgent`. |
 | `herder-store` (P39.6a) | `sessions.personal_agent`; `session_promoted` clears a session's parent. |
+| `herder-protocol` (P39.8a) | `agent_prompt` and `agent_prompt_result` from a bot's host through the hub to the agent's host and back; `agent_post` from the hub to the bot's host (`herder_protocol::bot_agents`). |
 
 ## Layers
 

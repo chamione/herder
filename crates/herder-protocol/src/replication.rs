@@ -251,6 +251,12 @@ pub enum HostMessage {
     /// Whether this host created the session a [`HubMessage::StartPlacedSession`] or
     /// [`HubMessage::StartPersonalAgent`] asked for.
     PlacedSessionStarted(crate::PlacedSessionResult),
+    // Bots talk to the sender's personal agent (#1226); see `crate::bot_agents`.
+    /// A person's message to one of this host's bots, for their personal agent; the hub
+    /// answers with [`HubMessage::AgentPromptResult`].
+    AgentPrompt(crate::AgentPrompt),
+    /// This host's answer to a [`HubMessage::AgentPrompt`].
+    AgentPromptResult(crate::AgentPromptResult),
     /// A message type newer than this build; skip it.
     #[serde(other, skip_serializing)]
     #[schemars(skip)]
@@ -610,6 +616,15 @@ pub enum HubMessage {
     SessionMessageResult(crate::SessionMessageResult),
     /// The answer to a [`HostMessage::PersonalAgentCommand`].
     PersonalAgentCommandResult(crate::PersonalAgentCommandResult),
+    // Bots talk to the sender's personal agent (#1226); see `crate::bot_agents`.
+    /// A person's message to a bot on another machine, for their personal agent, whose session
+    /// is on this host; answered with [`HostMessage::AgentPromptResult`].
+    AgentPrompt(crate::AgentPrompt),
+    /// How a [`HostMessage::AgentPrompt`] went.
+    AgentPromptResult(crate::AgentPromptResult),
+    /// What a person's agent says in a thread of one of this host's bots. Sent only to the
+    /// host whose bot took a prompt in that thread.
+    AgentPost(crate::AgentPost),
     /// Create a session on this host for a person who asked for one on the best machine, and
     /// send its first prompt; answered with [`HostMessage::PlacedSessionStarted`]. Sent only to
     /// a host the hub would send a scheduled run, whose latest facts name the person among
