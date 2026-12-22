@@ -3089,6 +3089,7 @@ dependencies = [
  "js-sys",
  "leptos",
  "pulldown-cmark",
+ "qrcode",
  "ring",
  "send_wrapper",
  "serde",

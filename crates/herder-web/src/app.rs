@@ -35,7 +35,13 @@ pub fn start() {
     let passkeys = Passkeys::browser();
     let client = Client::open_with_passkey(
         PROFILE.to_owned(),
-        format!("herder-web/{}", env!("CARGO_PKG_VERSION")),
+        // Named, so the person's devices tell this browser from their others.
+        format!(
+            "{}/{} ({})",
+            crate::people::THIS_CLIENT,
+            env!("CARGO_PKG_VERSION"),
+            crate::fleet_people::this_browser()
+        ),
         Arc::new(passkeys.clone()),
     );
     match client {

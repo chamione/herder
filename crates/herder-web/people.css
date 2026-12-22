@@ -1,0 +1,619 @@
+/* People, devices and passkeys: grouped rows as the Mac's settings groups, sheets over the
+   window, and the approval cards (docs/apple-design.md). */
+
+.hidden {
+  display: none !important;
+}
+
+.center {
+  text-align: center;
+}
+
+/* Sheets: a dialog over the dimmed window; from the bottom, full width, in a narrow one. */
+
+.sheet-backdrop,
+.pane-body > .sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  max-width: none;
+  margin: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, #000 38%, transparent);
+}
+
+.sheet {
+  width: 100%;
+  max-width: 520px;
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--popover, var(--card));
+  color: var(--popover-foreground, var(--card-foreground));
+  box-shadow: 0 20px 60px color-mix(in srgb, #000 30%, transparent);
+  overflow: hidden;
+}
+
+.sheet-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 18px 8px;
+}
+
+.sheet-header > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.sheet-header h2 {
+  font-size: 17px;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.sheet-header .secondary-text {
+  margin-top: 2px;
+  font-size: 13px;
+}
+
+.sheet-header .close {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 50%;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--muted-foreground);
+  background: var(--muted);
+}
+
+.sheet-body {
+  padding: 8px 18px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sheet-foot,
+.actions.end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.sheet-foot .status {
+  margin-right: auto;
+}
+
+/* Pages */
+
+.people-page,
+.you-page,
+.recovery-page,
+.approve-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.you-page section,
+.people {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.you-header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.you-header h2 {
+  font-size: 20px;
+  letter-spacing: -0.01em;
+}
+
+.you-header .avatar {
+  width: 52px;
+  height: 52px;
+  font-size: 22px;
+}
+
+.section-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.section-head {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--muted-foreground);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.section-head .count {
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.info {
+  color: var(--muted-foreground);
+  cursor: help;
+}
+
+/* Grouped rows */
+
+.group {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  overflow: hidden;
+}
+
+.group-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 6px 12px;
+}
+
+.group-row + .group-row {
+  border-top: 1px solid var(--border);
+}
+
+.group-row.switch-row {
+  min-height: 40px;
+  padding-left: 50px;
+  border-top: none;
+}
+
+.row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0;
+  text-align: left;
+}
+
+.group-row.add .row-main {
+  color: var(--primary);
+}
+
+.group-row .row-icon,
+.row-mark {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.row-title {
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-subtitle {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.row-accessory {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.chevron {
+  color: var(--muted-foreground);
+  font-size: 18px;
+}
+
+.pill {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.avatar {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-weight: 650;
+  font-size: 13px;
+  color: #fff;
+}
+
+.avatar.fill-0 {
+  background: var(--chart-1);
+}
+
+.avatar.fill-1 {
+  background: var(--chart-2);
+}
+
+.avatar.fill-2 {
+  background: var(--chart-3);
+}
+
+.avatar.fill-3 {
+  background: var(--chart-4);
+}
+
+.avatar.fill-4 {
+  background: var(--chart-5);
+}
+
+select.value-menu,
+.approve-page select {
+  font: inherit;
+  color: inherit;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--input);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--background);
+}
+
+.approve-page select {
+  width: 100%;
+  min-height: 38px;
+}
+
+/* Choices */
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.label {
+  font-weight: 550;
+  font-size: 13px;
+  margin-top: 4px;
+}
+
+.segmented {
+  display: flex;
+  padding: 2px;
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--muted);
+}
+
+.segment {
+  flex: 1;
+  min-height: 32px;
+  border-radius: calc(var(--radius) - 4px);
+  font-weight: 550;
+  color: var(--muted-foreground);
+}
+
+.segment[aria-pressed="true"] {
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px color-mix(in srgb, #000 15%, transparent);
+}
+
+.check,
+.switch {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  margin: 0;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.check input,
+.switch input {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: var(--primary);
+}
+
+.switch .row-title {
+  flex: 1;
+  font-weight: 400;
+}
+
+.switch input {
+  order: 2;
+  appearance: none;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  position: relative;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.switch input::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px color-mix(in srgb, #000 30%, transparent);
+  transition: transform 0.15s;
+}
+
+.switch input:checked {
+  background: var(--online);
+  border-color: var(--online);
+}
+
+.switch input:checked::before {
+  transform: translateX(16px);
+}
+
+button.small {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+button.danger {
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: calc(var(--radius) - 2px);
+  font-weight: 550;
+  background: var(--destructive);
+  color: #fff;
+}
+
+button.danger-text {
+  color: var(--destructive);
+  font-weight: 550;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.card-header .card-action {
+  margin-left: auto;
+}
+
+/* Callouts and confirmations */
+
+.callout,
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--card);
+  white-space: pre-line;
+}
+
+.callout.danger,
+.confirm {
+  border-color: color-mix(in srgb, var(--destructive) 45%, var(--border));
+  background: color-mix(in srgb, var(--destructive) 7%, var(--card));
+}
+
+.callout.warning {
+  border-color: color-mix(in srgb, var(--needs-you) 55%, var(--border));
+  background: color-mix(in srgb, var(--needs-you) 9%, var(--card));
+}
+
+.callout.success {
+  border-color: color-mix(in srgb, var(--online) 55%, var(--border));
+  background: color-mix(in srgb, var(--online) 9%, var(--card));
+}
+
+.callout button {
+  align-self: flex-start;
+}
+
+/* Facts, links and codes */
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  overflow: hidden;
+}
+
+.facts dt,
+.facts dd {
+  margin: 0;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.facts dt:first-of-type,
+.facts dt:first-of-type + dd {
+  border-top: none;
+}
+
+.facts dt {
+  font-weight: 550;
+}
+
+.facts dd {
+  text-align: right;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.code-halves {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  color: var(--foreground) !important;
+}
+
+.qr {
+  align-self: center;
+  width: 196px;
+  height: 196px;
+  padding: 8px;
+  border-radius: var(--radius);
+  background: #fff;
+}
+
+.qr svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+textarea.link {
+  font-size: 12px;
+  resize: none;
+}
+
+/* Approvals */
+
+.approval {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.approve-page .approval {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+.approval h2 {
+  font-size: 18px;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.done-mark {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--online);
+  color: #fff;
+  font-weight: 700;
+}
+
+/* Adding a passkey to each machine */
+
+.adding-glyph {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px dashed var(--muted-foreground);
+}
+
+.adding-glyph.adding {
+  border: 2px solid var(--running);
+  border-right-color: transparent;
+  animation: spin 0.8s linear infinite;
+}
+
+.adding-glyph.added {
+  border: none;
+  background: var(--online);
+}
+
+.adding-glyph.failed {
+  border: none;
+  border-radius: 4px;
+  background: var(--destructive);
+}
+
+@media (max-width: 720px) {
+  .sheet-backdrop,
+  .pane-body > .sheet-backdrop {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    padding: 0;
+  }
+
+  .segment {
+    font-size: 13px;
+    white-space: nowrap;
+    padding: 0 4px;
+  }
+
+  .sheet {
+    max-width: none;
+    max-height: 92vh;
+    border-radius: 14px 14px 0 0;
+  }
+
+  .sheet-foot,
+  .actions.end {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .sheet-foot button,
+  .actions.end button {
+    min-height: 44px;
+  }
+
+  .group-row {
+    min-height: 52px;
+  }
+}

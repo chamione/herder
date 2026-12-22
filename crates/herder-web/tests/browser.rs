@@ -14,6 +14,8 @@
 //! which they store on the hub. A person adds a project from the machine's folders, starts a
 //! session in it with a skill, finds it under the project, and sorts the Board by project.
 //! With no machine, a person explores the demo and leaves it.
+//! The owner invites a member, who joins from another browser profile with a new passkey, and
+//! approves a terminal's login code.
 //!
 //! The daemon is herder-client-core's `examples/browser_daemon.rs`, which a browser cannot
 //! start: run it first and build this test with the `HERDER_BROWSER_*` lines it writes in the
@@ -23,21 +25,22 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use herder_client_core::{Client, Error};
+use herder_client_core::{Client, Error, FleetMachine};
 use herder_protocol::{
     AssertionResponse, CommandBody, CommandResult, ErrorCode, HostId, PASSKEY_RP_ID,
-    PasskeyAssertion, PasskeyChallenge, SessionId, TerminalId,
+    PasskeyAssertion, PasskeyChallenge, PasskeyCreation, PasskeyRegistration, RegistrationResponse,
+    SessionId, TerminalId,
 };
 use herder_web::{App, Passkeys};
 use leptos::prelude::*;
 use ring::digest::{SHA256, digest};
-use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
+use ring::rand::{SecureRandom, SystemRandom};
+use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::{Element, HtmlElement, HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement};
@@ -1206,6 +1209,258 @@ async fn a_person_explores_the_demo_and_leaves_it() {
     click(&root, "button[data-action=leave-demo]").await;
     find(&root, "textarea#paste").await;
     assert!(root.query_selector(".demo-banner").unwrap().is_none());
+    drop(handle);
+    root.remove();
+}
+
+/// A CBOR head of `major` type with argument `len`.
+fn cbor(major: u8, len: usize) -> Vec<u8> {
+    match u8::try_from(len) {
+        Ok(len) if len < 24 => vec![major << 5 | len],
+        Ok(len) => vec![major << 5 | 24, len],
+        Err(_) => {
+            let mut head = vec![major << 5 | 25];
+            head.extend(u16::try_from(len).unwrap().to_be_bytes());
+            head
+        }
+    }
+}
+
+fn cbor_bytes(value: &[u8]) -> Vec<u8> {
+    let mut encoded = cbor(2, value.len());
+    encoded.extend(value);
+    encoded
+}
+
+fn cbor_text(value: &str) -> Vec<u8> {
+    let mut encoded = cbor(3, value.len());
+    encoded.extend(value.as_bytes());
+    encoded
+}
+
+/// Creates a passkey from `creation`, as a platform authenticator on `herder.sh` would: its
+/// registration, and the passkey exported as [`assert`] signs with it.
+fn create(creation: &PasskeyCreation) -> (PasskeyRegistration, String) {
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+    let key =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+    let mut credential_id = [0u8; 16];
+    rng.fill(&mut credential_id).unwrap();
+    let client_data = serde_json::to_vec(&serde_json::json!({
+        "type": "webauthn.create",
+        "challenge": creation.challenge,
+        "origin": "https://herder.sh",
+        "crossOrigin": false,
+    }))
+    .unwrap();
+    // The RP id hash; user present and verified, backed up, attested; counter 0; no AAGUID.
+    let mut auth_data = digest(&SHA256, PASSKEY_RP_ID.as_bytes()).as_ref().to_vec();
+    auth_data.push(0x01 | 0x04 | 0x08 | 0x10 | 0x40);
+    auth_data.extend([0; 4]);
+    auth_data.extend([0; 16]);
+    auth_data.extend(16u16.to_be_bytes());
+    auth_data.extend(credential_id);
+    // The public key as a COSE_Key: EC2, ES256, P-256, x, y.
+    let point = key.public_key().as_ref();
+    auth_data.extend(cbor(5, 5));
+    auth_data.extend([0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21]);
+    auth_data.extend(cbor_bytes(&point[1..33]));
+    auth_data.push(0x22);
+    auth_data.extend(cbor_bytes(&point[33..65]));
+    let mut attestation = cbor(5, 3);
+    attestation.extend(cbor_text("fmt"));
+    attestation.extend(cbor_text("none"));
+    attestation.extend(cbor_text("attStmt"));
+    attestation.extend(cbor(5, 0));
+    attestation.extend(cbor_text("authData"));
+    attestation.extend(cbor_bytes(&auth_data));
+    let id = URL_SAFE_NO_PAD.encode(credential_id);
+    let exported = format!(
+        "{id}.{}.{}",
+        URL_SAFE_NO_PAD.encode(pkcs8.as_ref()),
+        creation.user_handle
+    );
+    let registration = PasskeyRegistration {
+        id: id.clone(),
+        raw_id: id,
+        response: RegistrationResponse {
+            client_data_json: URL_SAFE_NO_PAD.encode(client_data),
+            attestation_object: URL_SAFE_NO_PAD.encode(attestation),
+        },
+        kind: "public-key".to_owned(),
+    };
+    (registration, exported)
+}
+
+/// The passkeys of someone new to herder: none until they create one, then that one.
+fn new_passkeys() -> Passkeys {
+    let made: Arc<Mutex<Option<String>>> = Arc::default();
+    let signs = Arc::clone(&made);
+    Passkeys::new(
+        move |challenge| {
+            let made = signs.lock().unwrap().clone();
+            Box::pin(async move {
+                let made = made.ok_or("No passkey was chosen.")?;
+                Ok(assert(&made, &challenge))
+            })
+        },
+        move |creation, _| {
+            let (registration, exported) = create(&creation);
+            *made.lock().unwrap() = Some(exported);
+            Box::pin(async move { Ok(registration) })
+        },
+    )
+}
+
+/// The value of the text field `selector` under `root`, once it has one.
+async fn value_of(root: &Element, selector: &str) -> String {
+    let started = js_sys::Date::now();
+    loop {
+        let field = find(root, selector).await;
+        let value = field.unchecked_ref::<HtmlTextAreaElement>().value();
+        if !value.is_empty() {
+            return value;
+        }
+        assert!(
+            js_sys::Date::now() - started < TIMEOUT.as_millis() as f64,
+            "{selector} stayed empty; the page: {}",
+            root.inner_html()
+        );
+        gloo_timers::future::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[wasm_bindgen_test]
+async fn an_owner_invites_a_member_who_joins_from_another_browser() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let stamp = js_sys::Date::now();
+    let owner_profile = format!("herder-web-owner-{stamp}");
+    let (owner, owner_handle) = mount(&owner_profile, passkeys(daemon.passkey));
+    sign_in(&owner, &daemon).await;
+    find(&owner, "nav.sidebar .machines .reach.online").await;
+
+    // People lists the owner; Invite makes a link for the machine they own.
+    click(&owner, "button[data-action=people]").await;
+    find_text(&owner, ".people li[data-person]", "You").await;
+    click(&owner, "button[data-action=invite]").await;
+    find(
+        &owner,
+        "[data-sheet=invite] input[data-machine=\"browser-host\"]:checked",
+    )
+    .await;
+    click(&owner, "button[data-action=create-invite]:enabled").await;
+    let link = value_of(&owner, "textarea[data-link=invite]").await;
+    assert!(link.starts_with("herder://invite?"), "{link}");
+    assert!(link.contains("role=member"), "{link}");
+    click(&owner, "[data-sheet=invite] button[data-action=cancel]").await;
+
+    // A browser whose machines know the person offers the passkey they have, not a new one.
+    click(&owner, "button[data-action=add-machine]").await;
+    type_into(&find(&owner, "textarea#paste").await, &link);
+    find_text(&owner, "button[data-action=join]", "Join with your passkey").await;
+    assert!(owner.query_selector("input#join-name").unwrap().is_none());
+
+    // In another browser profile, someone new pastes it and joins with a new passkey.
+    let name = format!("Lina {stamp}");
+    let member_profile = format!("herder-web-member-{stamp}");
+    let (member, member_handle) = mount(&member_profile, new_passkeys());
+    type_into(&find(&member, "textarea#paste").await, &link);
+    type_into(&find(&member, "input#join-name").await, &name);
+    click(&member, "button[data-action=join]").await;
+    let row = find(&member, "nav.sidebar .machines button[data-host]").await;
+    assert_eq!(row.text_content().unwrap().trim(), "browser-test");
+
+    // The owner sees them among the people, as a member.
+    click(&owner, "button[data-action=board]").await;
+    click(&owner, "button[data-action=people]").await;
+    let joined = find_text(&owner, ".people li[data-person]", &name).await;
+    let role = joined
+        .query_selector("select.value-menu")
+        .unwrap()
+        .expect("a role menu");
+    assert_eq!(role.unchecked_ref::<HtmlSelectElement>().value(), "member");
+    drop((owner_handle, member_handle));
+    owner.remove();
+    member.remove();
+}
+
+#[wasm_bindgen_test]
+async fn a_terminal_signs_in_once_the_web_app_approves_its_code() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let stamp = js_sys::Date::now();
+    let profile = format!("herder-web-approver-{stamp}");
+    let (root, handle) = mount(&profile, passkeys(daemon.passkey));
+    sign_in(&root, &daemon).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+
+    // A terminal asks to sign in, as `herder login` does, and shows its code.
+    let code: Arc<Mutex<Option<String>>> = Arc::default();
+    let signed_in: Arc<Mutex<Option<Result<String, String>>>> = Arc::default();
+    let terminal = Client::open(
+        format!("herder-web-terminal-{stamp}"),
+        "herder-tui/0".into(),
+    )
+    .unwrap();
+    let (shown, done) = (Arc::clone(&code), Arc::clone(&signed_in));
+    let target = FleetMachine::at(
+        vec![daemon.tunnel.to_owned()],
+        daemon.fingerprint.to_owned(),
+    );
+    wasm_bindgen_futures::spawn_local(async move {
+        let machine = terminal
+            .log_in(target, move |code, _| {
+                *shown.lock().unwrap() = Some(code.to_owned())
+            })
+            .await;
+        *done.lock().unwrap() = Some(machine.map(|m| m.name).map_err(|e| e.to_string()));
+    });
+    let started = js_sys::Date::now();
+    let code = loop {
+        if let Some(code) = code.lock().unwrap().clone() {
+            break code;
+        }
+        assert!(
+            js_sys::Date::now() - started < TIMEOUT.as_millis() as f64,
+            "no login code"
+        );
+        gloo_timers::future::sleep(Duration::from_millis(50)).await;
+    };
+
+    // The person types it under You › Approve a sign-in, checks it and approves.
+    click(&root, "button[data-action=you]").await;
+    click(&root, "button[data-action=approve]").await;
+    type_into(&find(&root, "textarea#approve-paste").await, &code);
+    click(&root, "button[data-action=continue]").await;
+    find_text(&root, ".approval h2", "Sign in a terminal on browser-test").await;
+    find(&root, &format!(".code-halves[data-code=\"{code}\"]")).await;
+    click(&root, "button[data-action=approve-request]").await;
+    find_text(
+        &root,
+        ":not(.hidden) > .approval.done h2",
+        "The terminal on browser-test is signed in",
+    )
+    .await;
+
+    // The terminal is signed in.
+    let started = js_sys::Date::now();
+    loop {
+        if let Some(result) = signed_in.lock().unwrap().clone() {
+            assert_eq!(result, Ok("browser-test".to_owned()));
+            break;
+        }
+        assert!(
+            js_sys::Date::now() - started < TIMEOUT.as_millis() as f64,
+            "not signed in"
+        );
+        gloo_timers::future::sleep(Duration::from_millis(50)).await;
+    }
     drop(handle);
     root.remove();
 }
