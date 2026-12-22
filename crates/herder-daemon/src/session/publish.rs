@@ -83,8 +83,8 @@ fn page_name(title: &str) -> String {
             slug.push('-');
         }
     }
-    let slug = slug.trim_end_matches('-');
     let slug: String = slug.chars().take(60).collect();
+    let slug = slug.trim_end_matches('-');
     if slug.is_empty() {
         "page.html".to_owned()
     } else {
@@ -366,5 +366,9 @@ mod tests {
         );
         assert_eq!(page_name("  ✓  "), "page.html");
         assert_eq!(page_name(&"a".repeat(100)).len(), 65);
+        assert_eq!(
+            page_name(&format!("{} b", "a".repeat(59))),
+            format!("{}.html", "a".repeat(59))
+        );
     }
 }
