@@ -20,17 +20,17 @@ use herder_protocol::{
     FailoverSettings, FailoverTotal, FleetHost, FollowUp, FollowUpReason, FollowUpSettings,
     HistoryPart, HostId, HostNeed, HostReplication, HostResources, HostUsage, HubFailoverTotal,
     HubStatus, HubUsageTotal, HubVolume, HubWorkSettings, Image, Item, ItemBody, ItemId,
-    JobsMachine, LedgerEntry, LedgerEntryId, LedgerEntrySpec, LedgerSession, LedgerStatus,
-    LeftoverDecision, LibrarySkill, LinkedHub, LogFormat, LogSettings, McpServerSettings,
-    McpTransport, Mergeable, Need, NewPerson, PasskeyAssertion, PasskeyChallenge, PasskeyCreation,
-    PasskeyKey, PasskeyRegistration, PermissionMode, PersonCard, PersonId, PersonInfo,
-    PersonPasskey, PersonalAgent, PersonalFact, Placement, PlacementId, PlacementSpec,
-    PlacementState, PrState, Pressure, Project, ProjectDiscovery, ProjectId, PromptFile, PromptId,
-    Provider, ProviderBinary, ProviderLogin, ProviderLoginState, ProviderReload, ProviderStatus,
-    PublishedArtifact, PullRequest, PushEnvironment, PushRegistration, QuestionId, QueuedPrompt,
-    RefusedPasskey, RegistrationResponse, Relay, RelayGrant, RemoteAccess, RemoteAccessSettings,
-    ResourceSettings, ReviewStatus, Role, Route, RouteState, RouteStatus, RunId, RunRef, RunState,
-    Schedule, ScheduleId, ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, ScheduledJobs,
+    LedgerEntry, LedgerEntryId, LedgerEntrySpec, LedgerSession, LedgerStatus, LeftoverDecision,
+    LibrarySkill, LinkedHub, LogFormat, LogSettings, McpServerSettings, McpTransport, Mergeable,
+    Need, NewPerson, PasskeyAssertion, PasskeyChallenge, PasskeyCreation, PasskeyKey,
+    PasskeyRegistration, PermissionMode, PersonCard, PersonId, PersonInfo, PersonPasskey,
+    PersonalAgent, PersonalFact, Placement, PlacementId, PlacementSpec, PlacementState, PrState,
+    Pressure, Project, ProjectDiscovery, ProjectId, PromptFile, PromptId, Provider, ProviderBinary,
+    ProviderLogin, ProviderLoginState, ProviderReload, ProviderStatus, PublishedArtifact,
+    PullRequest, PushEnvironment, PushRegistration, QuestionId, QueuedPrompt, RefusedPasskey,
+    RegistrationResponse, Relay, RelayGrant, RemoteAccess, RemoteAccessSettings, ResourceSettings,
+    ReviewStatus, Role, Route, RouteState, RouteStatus, RunId, RunRef, RunState, Schedule,
+    ScheduleId, ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, ScheduledJobs,
     SecretAccess, SecretInfo, SecretRef, SecretRequest, SecretSet, SecretStoreRequest, SecretValue,
     SessionHead, SessionId, SessionOrigin, SessionSkill, SessionStatus, SessionUsage, SignIn,
     SignInPass, SignInRefusal, SkillFile, SkillReload, SkillSource, SkillsStatus,
@@ -994,7 +994,6 @@ pub enum CommandBody {
     GetScheduledJobs,
     SetScheduledJobs {
         enabled: bool,
-        hosts: Vec<HostId>,
     },
     PlaceSession {
         spec: PlacementSpec,
@@ -1129,6 +1128,9 @@ pub enum CommandBody {
     SetPersonalAgentDefaults {
         default_name: String,
         prompt: String,
+    },
+    SetPersonalAgentEnabled {
+        enabled: bool,
     },
     ListLedger,
     PutLedgerEntry {
@@ -1451,6 +1453,9 @@ pub struct BotFact {
 
 #[uniffi::remote(Record)]
 pub struct PersonalAgent {
+    // Defaulted, as the fields below, for code that builds one.
+    #[uniffi(default = false)]
+    pub enabled: bool,
     pub name: String,
     pub named: bool,
     pub default_name: String,
@@ -2292,7 +2297,6 @@ pub enum PlacementState {
 
 #[uniffi::remote(Enum)]
 pub enum WaitReason {
-    Off,
     NoMachine,
     Needs,
     NotCloned,
@@ -2340,15 +2344,6 @@ pub struct ScheduleSummary {
 #[uniffi::remote(Record)]
 pub struct ScheduledJobs {
     pub enabled: bool,
-    pub machines: Vec<JobsMachine>,
-}
-
-#[uniffi::remote(Record)]
-pub struct JobsMachine {
-    pub host_id: HostId,
-    pub host_name: String,
-    pub online: bool,
-    pub allowed: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -2382,6 +2377,8 @@ pub struct DaemonSettings {
 #[uniffi::remote(Record)]
 pub struct HubWorkSettings {
     pub max_permission: PermissionMode,
+    #[uniffi(default = false)]
+    pub always_on: bool,
 }
 
 #[uniffi::remote(Record)]

@@ -4,8 +4,8 @@
 //! Everything lives in the hub's store, so the agent can move between machines. A person
 //! reads and changes only their own name, ledger and memory, with the personal agent commands
 //! (`get_personal_agent` and the rest); the hub answers each for the person who sent it and
-//! never names another. Owners alone change the hub's default name and agent prompt, which
-//! everyone reads with their own agent.
+//! never names another. Owners alone change the hub's default name and agent prompt, and turn
+//! its Personal agent integration on or off, which everyone reads with their own agent.
 //!
 //! A session acting for its person, the personal agent itself, changes them through its host:
 //! the host carries the command to its hub with [`crate::HostMessage::PersonalAgentCommand`],
@@ -43,10 +43,14 @@ pub const MAX_LEDGER_ENTRIES: usize = 500;
 /// together.
 pub const MAX_LEDGER_ENTRY_BYTES: usize = 16 * 1024;
 
-/// A person's personal agent, answering `get_personal_agent`, `set_personal_agent_name` and
-/// `set_personal_agent_defaults`.
+/// A person's personal agent, answering `get_personal_agent`, `set_personal_agent_name`,
+/// `set_personal_agent_defaults` and `set_personal_agent_enabled`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PersonalAgent {
+    /// Whether the hub's Personal agent integration is on, which owners turn on and everyone
+    /// reads; off until an owner turns it on. While off, no personal agent runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enabled: bool,
     /// The agent's name: the one its person gave it, or else the hub's default.
     pub name: String,
     /// Whether its person named it; false while it has the hub's default.
@@ -62,7 +66,7 @@ pub struct PersonalAgent {
     /// of the session list. Absent while none runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<LedgerSession>,
-    /// Why none runs now, for the person, such as "no online machine runs hub work"; absent
+    /// Why none runs now, for the person, such as "no machine marked 24/7 is online"; absent
     /// while one runs or is starting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
@@ -173,7 +177,8 @@ pub struct PersonalAgentCommand {
 }
 
 /// The personal agent commands a host carries, each the client command of the same name.
-/// The hub's default name and agent prompt are not among them: owners set those themselves.
+/// The hub's default name and agent prompt, and whether the integration is on, are not among
+/// them: owners set those themselves.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PersonalAgentCommandBody {

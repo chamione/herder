@@ -635,11 +635,12 @@ pub enum CommandBody {
         /// When to restart, which ends the turns running then.
         when: UpdateWhen,
     },
-    /// Read the highest permission mode this host runs work from its hub in: the
-    /// `[hub_work]` table of its config file. Owners only. Answered with `hub_work`. It changes nothing, so a resend is answered afresh. Refused with
+    /// Read the highest permission mode this host runs work from its hub in, and whether it is
+    /// marked 24/7: the `[hub_work]` table of its config file. Owners only. Answered with `hub_work`. It changes nothing, so a resend is answered afresh. Refused with
     /// `unsupported` on a hub, which takes no work.
     GetHubWork,
-    /// Set the highest permission mode this host runs work from its hub in; owners only.
+    /// Set the highest permission mode this host runs work from its hub in, and whether it is
+    /// marked 24/7; owners only.
     /// Written to the `[hub_work]` table of its config file and applied at once: the host
     /// reports it to its hub straight away, so the hub offers work by it from then on. A run the host holds already carries on. Answered with
     /// `hub_work`, as applied. Refused with `unsupported` on a hub, which takes no work, and
@@ -1180,29 +1181,28 @@ pub enum CommandBody {
         /// The job.
         schedule_id: crate::ScheduleId,
     },
-    /// On a hub, read the Scheduled jobs integration: whether it is on, and the owners'
-    /// machines with which of them run its work; owners and members. Answered with
-    /// `scheduled_jobs`. It changes nothing, so a resend is answered afresh. Refused with
-    /// `unsupported` on a daemon that is not a hub.
+    /// On a hub, read whether the Scheduled jobs integration is on; owners and members.
+    /// Answered with `scheduled_jobs`. It changes nothing, so a resend is answered afresh.
+    /// Refused with `unsupported` on a daemon that is not a hub.
     GetScheduledJobs,
-    /// On a hub, turn the Scheduled jobs integration on or off and set the machines that run
-    /// its work; owners only. `hosts` replaces the ticked machines: only those, and only while
-    /// it is on, get runs and children with `needs`. Turning it on catches up no fire from
-    /// while it was off; turning it off takes back the runs offered and not taken, and runs
-    /// already taken carry on. Answered with `scheduled_jobs`. Refused with `unsupported` on a
-    /// daemon that is not a hub.
+    /// On a hub, turn the Scheduled jobs integration on or off; owners only. While it is on,
+    /// its runs and children with `needs` go to the hub's owners' machines marked 24/7
+    /// (`always_on` in `set_hub_work`). Turning it on catches up no fire from while it was
+    /// off; turning it off takes back the runs offered and not taken, and runs already taken
+    /// carry on. Answered with `scheduled_jobs`. Refused with `unsupported` on a daemon that
+    /// is not a hub.
     SetScheduledJobs {
         /// Whether it is on.
         enabled: bool,
-        /// The machines that run its work.
-        hosts: Vec<crate::HostId>,
     },
     /// On a hub, create a session on the best machine: the hub picks the host, by the
     /// placement rules of scheduled runs, and that host creates the session as the person
     /// asking and sends it `spec`'s prompt. Answered at once with `placement`: `starting` on
     /// the host picked, or `waiting` with why no machine takes it; the hub's `placements`
-    /// then follows it to `placed`, with the session. A resend places a second session. Refused with `unsupported` on a daemon that is not a hub, or while the hub's
-    /// Scheduled jobs integration is off.
+    /// then follows it to `placed`, with the session. It goes to any connected machine the
+    /// person is an owner or member of, whether or not it is marked 24/7 and whatever the
+    /// hub's integrations. A resend places a second session. Refused with `unsupported` on a
+    /// daemon that is not a hub.
     PlaceSession {
         /// What to create.
         spec: crate::PlacementSpec,
@@ -1414,6 +1414,15 @@ pub enum CommandBody {
         default_name: String,
         /// The agent prompt; empty for none.
         prompt: String,
+    },
+    /// On a hub, turn the Personal agent integration on or off; owners only. While it is on,
+    /// every person on the hub has a personal agent, run on one of the hub's owners'
+    /// machines marked 24/7 (`always_on` in `set_hub_work`); while it is off none runs, and
+    /// the hub refuses messages from bots to one. Answered with `personal_agent`, the
+    /// sender's own. Refused with `unsupported` on a daemon that is not a hub.
+    SetPersonalAgentEnabled {
+        /// Whether it is on.
+        enabled: bool,
     },
     /// On a hub, read the sender's own personal agent ledger; owners and members. Answered
     /// with `ledger`. It changes nothing, so a resend is answered afresh. Refused with

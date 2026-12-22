@@ -1311,6 +1311,7 @@ fn machine_page_screenshots() {
                 CommandBody::GetHubWork => CommandResult::HubWork {
                     settings: herder_protocol::HubWorkSettings {
                         max_permission: herder_protocol::PermissionMode::AutoEdit,
+                        always_on: true,
                     },
                 },
                 CommandBody::ListSecrets => CommandResult::Secrets {
@@ -3248,6 +3249,7 @@ fn personal_agent_screenshots() {
             Ok(match command {
                 CommandBody::GetPersonalAgent => CommandResult::PersonalAgent {
                     agent: PersonalAgent {
+                        enabled: true,
                         name: "Juniper".into(),
                         named: true,
                         default_name: "Collie".into(),

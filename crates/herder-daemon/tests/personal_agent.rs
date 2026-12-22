@@ -36,8 +36,8 @@ use herder_daemon::worktree::Worktrees;
 use herder_daemon::ws::{Host, Tls};
 use herder_protocol::{
     AccountId, Bot, BotDefaults, BotId, BotKind, BotUser, CommandBody, CommandResult, Event,
-    EventBody, HostId, Item, ItemBody, ItemId, PermissionMode, PersonId, Project, ProjectId,
-    Provider, QuestionId, Role, SessionHead, SessionId, SessionStatus, TurnId, UserId,
+    EventBody, HostId, HubWorkSettings, Item, ItemBody, ItemId, PermissionMode, PersonId, Project,
+    ProjectId, Provider, QuestionId, Role, SessionHead, SessionId, SessionStatus, TurnId, UserId,
 };
 use herder_store::Store;
 use herder_tasktools::CallToolResult;
@@ -310,17 +310,40 @@ impl Hub {
             .unwrap_or_else(|| panic!("{name} is not on the hub"))
     }
 
-    /// Turns hub work on, with `hosts` ticked to run it.
-    async fn enable(&self, hosts: &[&str]) {
-        let command = CommandBody::SetScheduledJobs {
-            enabled: true,
-            hosts: hosts.iter().map(|host| HostId::new(*host)).collect(),
-        };
+    /// Turns the Personal agent integration on or off.
+    async fn agents(&self, enabled: bool) {
+        let command = CommandBody::SetPersonalAgentEnabled { enabled };
+        let result = self.client.send(HostId::new("hub"), command).await.unwrap();
+        assert!(
+            matches!(&result, CommandResult::PersonalAgent { agent } if agent.enabled == enabled),
+            "{result:?}"
+        );
+    }
+
+    /// Turns the Scheduled jobs integration on.
+    async fn jobs(&self) {
+        let command = CommandBody::SetScheduledJobs { enabled: true };
         let result = self.client.send(HostId::new("hub"), command).await.unwrap();
         assert!(
             matches!(result, CommandResult::ScheduledJobs { .. }),
             "{result:?}"
         );
+    }
+
+    /// alice's agent once `done` holds of it.
+    async fn agent_until(
+        &self,
+        done: impl Fn(&herder_protocol::PersonalAgent) -> bool,
+    ) -> herder_protocol::PersonalAgent {
+        let deadline = tokio::time::Instant::now() + TIMEOUT;
+        loop {
+            let agent = self.agent().await;
+            if done(&agent) {
+                return agent;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{agent:?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// alice's agent as the hub tells her of it.
@@ -360,7 +383,20 @@ struct Daemon {
 }
 
 impl Daemon {
+    /// A daemon marked 24/7, with the project.
     async fn start(dir: &Path, host: &str, members: &[&str], hub: HubConfig) -> Self {
+        Self::start_with(dir, host, members, hub, true, true).await
+    }
+
+    /// A daemon marked 24/7 or not, with the project or without.
+    async fn start_with(
+        dir: &Path,
+        host: &str,
+        members: &[&str],
+        hub: HubConfig,
+        always_on: bool,
+        with_project: bool,
+    ) -> Self {
         let repo = dir.join("app");
         std::fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "--quiet", "--initial-branch=main"]);
@@ -404,21 +440,21 @@ impl Daemon {
         };
         let shutdown = CancellationToken::new();
         let sessions = SessionManager::open(setup, shutdown.clone()).await.unwrap();
-        sessions
-            .set_projects(&[Project {
-                project_id: project(),
-                name: "app".into(),
-                paths: vec![repo.to_str().unwrap().to_owned()],
-                remote: None,
-                default_permission_mode: None,
-                default_account: None,
-                setup_command: None,
-                icon: None,
-                icon_uploaded: false,
-                icon_background: None,
-                private_artifacts: false,
-            }])
-            .await;
+        let projects = [Project {
+            project_id: project(),
+            name: "app".into(),
+            paths: vec![repo.to_str().unwrap().to_owned()],
+            remote: None,
+            default_permission_mode: None,
+            default_account: None,
+            setup_command: None,
+            icon: None,
+            icon_uploaded: false,
+            icon_background: None,
+            private_artifacts: false,
+        }];
+        let projects = if with_project { &projects[..] } else { &[] };
+        sessions.set_projects(projects).await;
         let data_dir = dir.join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
         sessions
@@ -436,7 +472,10 @@ impl Daemon {
             .run_hub_work(Arc::new(HubWork::on(
                 Arc::clone(&auth),
                 dir.join("daemon.toml"),
-                HubWorkConfig::default(),
+                HubWorkConfig {
+                    always_on,
+                    ..HubWorkConfig::default()
+                },
                 platform,
             )))
             .unwrap();
@@ -482,6 +521,19 @@ impl Daemon {
             data_dir,
             shutdown,
         }
+    }
+
+    /// Marks this machine 24/7 or not, as its owner `by` does on its page.
+    async fn mark(&self, by: &PersonId, always_on: bool) {
+        let settings = HubWorkSettings {
+            always_on,
+            ..HubWorkSettings::from(HubWorkConfig::default())
+        };
+        let command = CommandBody::SetHubWork { settings };
+        self.sessions
+            .handle(UserId::new(by.as_str()), command)
+            .await
+            .unwrap();
     }
 
     async fn heads(&self) -> Vec<SessionHead> {
@@ -687,7 +739,8 @@ async fn the_agent_runs_big_and_small_work_and_moves_to_another_machine() {
             Daemon::start(&tmp.path().join("mac"), "mac", &[], hub.host_config("mac")).await,
         ),
     ];
-    hub.enable(&["linux", "mac"]).await;
+    hub.agents(true).await;
+    hub.jobs().await;
 
     // The hub starts alice's agent on one machine, and says where.
     let deadline = tokio::time::Instant::now() + TIMEOUT;
@@ -963,7 +1016,7 @@ async fn the_agent_acts_on_sessions_on_the_other_machine() {
             Daemon::start(&tmp.path().join("mac"), "mac", &[], hub.host_config("mac")).await,
         ),
     ];
-    hub.enable(&["linux", "mac"]).await;
+    hub.agents(true).await;
     let deadline = tokio::time::Instant::now() + TIMEOUT;
     let placed = loop {
         if let Some(session) = hub.agent().await.session {
@@ -1103,7 +1156,7 @@ async fn a_members_agent_never_gets_a_terminal() {
         hub.host_config("linux"),
     )
     .await;
-    hub.enable(&["linux"]).await;
+    hub.agents(true).await;
     let agent = daemon.agent(&bob).await;
     let mut tools = daemon.connect(&agent);
     let refused = tools
@@ -1302,15 +1355,17 @@ async fn bots_talk_to_each_senders_personal_agent_on_another_machine() {
         hub.host_config("mac"),
     )
     .await;
-    let linux = Daemon::start(
+    let linux = Daemon::start_with(
         &tmp.path().join("linux"),
         "linux",
         &["bob"],
         hub.host_config("linux"),
+        false,
+        true,
     )
     .await;
-    // The agents run on the mac; the bots on the linux machine.
-    hub.enable(&["mac"]).await;
+    // The agents run on the mac, the one marked 24/7; the bots on the linux machine.
+    hub.agents(true).await;
     let alices = mac.agent(&alice).await;
     let bobs = mac.agent(&bob).await;
     let slack = ChatBot::start(
@@ -1436,14 +1491,12 @@ async fn bots_talk_to_each_senders_personal_agent_on_another_machine() {
     });
     assert!(!in_other, "the work's report goes to its own thread");
 
-    // With hub work off, the bot says why no agent answers.
-    let off = CommandBody::SetScheduledJobs {
-        enabled: false,
-        hosts: Vec::new(),
-    };
-    hub.client.send(HostId::new("hub"), off).await.unwrap();
+    // With the personal agent off, the bot says why no agent answers.
+    hub.agents(false).await;
     slack.say("C1", "4.1", "U1", false, "Anyone there?").await;
-    slack.posted("C1", "4.1", "Scheduled jobs is off").await;
+    slack
+        .posted("C1", "4.1", "the personal agent is off on this hub")
+        .await;
 }
 
 /// The question `session` asks after `after` events of its journal.
@@ -1509,15 +1562,17 @@ async fn notes_and_bot_threads_survive_restarts_and_prompts_match_by_id() {
     let hub = Hub::start(&tmp.path().join("hub"), &[]).await;
     let alice = hub.person("alice");
     let mac = Daemon::start(&tmp.path().join("mac"), "mac", &[], hub.host_config("mac")).await;
-    let linux = Daemon::start(
+    let linux = Daemon::start_with(
         &tmp.path().join("linux"),
         "linux",
         &[],
         hub.host_config("linux"),
+        false,
+        true,
     )
     .await;
-    // The agent runs on the mac; the bot on the linux machine.
-    hub.enable(&["mac"]).await;
+    // The agent runs on the mac, the one marked 24/7; the bot on the linux machine.
+    hub.agents(true).await;
     let agent = mac.agent(&alice).await;
     let slack = ChatBot::start(
         &linux,
@@ -1672,7 +1727,7 @@ async fn notes_and_bot_threads_survive_restarts_and_prompts_match_by_id() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
-    hub.enable(&["linux"]).await;
+    linux.mark(&alice, true).await;
     let moved = linux.agent(&alice).await;
     let finished = linux
         .until(&moved, |event| note(event, &work, "finished a turn"))
@@ -1701,15 +1756,17 @@ async fn a_chat_answers_the_agents_question_and_stops_its_turn() {
     let hub = Hub::start(&tmp.path().join("hub"), &[]).await;
     let alice = hub.person("alice");
     let mac = Daemon::start(&tmp.path().join("mac"), "mac", &[], hub.host_config("mac")).await;
-    let linux = Daemon::start(
+    let linux = Daemon::start_with(
         &tmp.path().join("linux"),
         "linux",
         &[],
         hub.host_config("linux"),
+        false,
+        true,
     )
     .await;
-    // The agent runs on the mac; the bots on the linux machine.
-    hub.enable(&["mac"]).await;
+    // The agent runs on the mac, the one marked 24/7; the bots on the linux machine.
+    hub.agents(true).await;
     let alices = mac.agent(&alice).await;
     let slack = ChatBot::start(
         &linux,
@@ -1840,4 +1897,145 @@ async fn a_chat_answers_the_agents_question_and_stops_its_turn() {
             })
         })
         .await;
+}
+
+/// The personal agent is an integration of its own: off, no agent runs; on, it runs only on a
+/// machine marked 24/7, while Best machine and the agent's `start_session` place sessions on
+/// any machine the person is on, all with Scheduled jobs off.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_runs_on_a_24_7_machine_and_places_sessions_on_any() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = Hub::start(&tmp.path().join("hub"), &[]).await;
+    let alice = hub.person("alice");
+    // Neither is marked 24/7 yet; only the linux machine has the project.
+    let mac = Daemon::start_with(
+        &tmp.path().join("mac"),
+        "mac",
+        &[],
+        hub.host_config("mac"),
+        false,
+        false,
+    )
+    .await;
+    let linux = Daemon::start_with(
+        &tmp.path().join("linux"),
+        "linux",
+        &[],
+        hub.host_config("linux"),
+        false,
+        true,
+    )
+    .await;
+
+    // Off by default: no agent runs, and alice is told why.
+    let off = hub
+        .agent_until(|agent| agent.waiting.as_deref().is_some_and(|w| w.contains("off")))
+        .await;
+    assert!(!off.enabled);
+    assert_eq!(
+        off.waiting.as_deref(),
+        Some(
+            "the personal agent is off on this hub: an owner turns it on in the herder app, \
+             under Integrations"
+        )
+    );
+    // Best machine takes no integration: with every one off, it places on the linux machine.
+    let spec = herder_protocol::PlacementSpec {
+        project_id: project(),
+        provider: scripted(),
+        model: None,
+        permission_mode: None,
+        needs: Vec::new(),
+        prompt: Some("Ask.".into()),
+    };
+    let placed = hub
+        .client
+        .send(HostId::new("hub"), CommandBody::PlaceSession { spec })
+        .await
+        .unwrap();
+    let CommandResult::Placement { placement } = placed else {
+        panic!("no placement: {placed:?}");
+    };
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let host = loop {
+        let listed = hub
+            .client
+            .send(HostId::new("hub"), CommandBody::ListPlacements)
+            .await
+            .unwrap();
+        let CommandResult::Placements { placements } = listed else {
+            panic!("no placements: {listed:?}");
+        };
+        let state = placements
+            .into_iter()
+            .find(|listed| listed.placement_id == placement.placement_id)
+            .map(|listed| listed.state);
+        match state {
+            Some(herder_protocol::PlacementState::Placed { host_id, .. }) => break host_id,
+            state => assert!(tokio::time::Instant::now() < deadline, "{state:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(
+        host,
+        HostId::new("linux"),
+        "a machine not marked 24/7 takes a Best-machine session"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for daemon in [&mac, &linux] {
+        assert!(
+            daemon
+                .heads()
+                .await
+                .iter()
+                .all(|head| head.personal_agent.is_none()),
+            "no agent runs while the integration is off"
+        );
+    }
+
+    // On, with no machine marked 24/7: the agent waits, saying to mark one.
+    hub.agents(true).await;
+    let waiting = hub
+        .agent_until(|agent| agent.waiting.as_deref().is_some_and(|w| w.contains("24/7")))
+        .await;
+    assert!(waiting.enabled);
+    assert!(waiting.session.is_none());
+    assert!(
+        waiting
+            .waiting
+            .as_deref()
+            .unwrap()
+            .contains("an owner marks one 24/7 on its page"),
+        "{waiting:?}"
+    );
+
+    // Marked, the mac runs it, though it has no project.
+    mac.mark(&alice, true).await;
+    let agent = mac.agent(&alice).await;
+    let placed = hub.agent_until(|agent| agent.session.is_some()).await;
+    assert_eq!(placed.session.unwrap().host_id, HostId::new("mac"));
+    assert!(
+        linux
+            .heads()
+            .await
+            .iter()
+            .all(|head| head.personal_agent.is_none())
+    );
+
+    // Its `start_session` places the work on the linux machine, which is not marked 24/7.
+    let mut tools = mac.connect(&agent);
+    let started = tools
+        .ok(
+            "start_session",
+            json!({
+                "project_id": project(),
+                "goal": "Dark mode",
+                "prompt": "Build it.",
+                "provider": scripted(),
+            }),
+        )
+        .await;
+    assert_eq!(started["host_id"], "linux", "{started}");
+    let big = SessionId::new(started["session_id"].as_str().unwrap());
+    assert_eq!(linux.head(&big).await.personal_agent, None);
 }

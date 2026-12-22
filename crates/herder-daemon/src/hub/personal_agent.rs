@@ -3,8 +3,9 @@
 //!
 //! Every command acts for the person who sent it, from their own client or carried by one of
 //! their hosts ([`super::personal_agent_commands`]), and touches only that person's state: the
-//! store looks every entry and fact up within the person's own. Only owners set the defaults,
-//! which [`crate::auth::authorize`] checks before a command gets here.
+//! store looks every entry and fact up within the person's own. Only owners set the defaults
+//! and turn the Personal agent integration on or off, which [`crate::auth::authorize`] checks
+//! before a command gets here.
 
 use std::sync::{Arc, Mutex};
 
@@ -108,6 +109,15 @@ pub(super) async fn command(
             })
             .await
         }
+        CommandBody::SetPersonalAgentEnabled { enabled } => {
+            run(store, move |store| {
+                store.set_personal_agent_enabled(enabled)?;
+                Ok(Ok(CommandResult::PersonalAgent {
+                    agent: agent(store, &person)?,
+                }))
+            })
+            .await
+        }
         CommandBody::ListLedger => {
             run(store, move |store| {
                 Ok(Ok(CommandResult::Ledger {
@@ -187,6 +197,7 @@ fn agent(store: &HubStore, person: &UserId) -> Result<PersonalAgent> {
     let (default_name, prompt) = store.agent_defaults()?;
     let name = store.agent_name(person)?;
     Ok(PersonalAgent {
+        enabled: store.personal_agent_enabled()?,
         named: name.is_some(),
         name: name.unwrap_or_else(|| default_name.clone()),
         default_name,
@@ -414,6 +425,7 @@ mod tests {
         assert_eq!(
             agent,
             PersonalAgent {
+                enabled: false,
                 name: "Pip the agent".into(),
                 named: true,
                 default_name: "Rex".into(),

@@ -3626,6 +3626,7 @@ fn facts(owners: &[&UserId]) -> HostMessage {
             .collect(),
         members: Vec::new(),
         max_permission: PermissionMode::FullAccess,
+        always_on: false,
     })
 }
 
@@ -3681,10 +3682,7 @@ async fn a_host_carries_schedule_commands_for_its_people_as_their_role_allows() 
     )
     .unwrap();
     hub.join(&client).await;
-    let on = CommandBody::SetScheduledJobs {
-        enabled: true,
-        hosts: Vec::new(),
-    };
+    let on = CommandBody::SetScheduledJobs { enabled: true };
     client.send(HostId::new("hub"), on).await.unwrap();
 
     // Once it is on, the owner's command reaches the hub's jobs, as their own client's

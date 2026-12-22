@@ -49,11 +49,11 @@ may hand out work freely. Two guardrails remain:
 
 - The hub sends work only to hosts **owned by the hub's owner**. Another person's host
   linked to the same hub is never driven.
-- The hub sends work only to machines the owner ticked in its **Scheduled jobs**
-  integration. The integration is **off by default**, and every machine starts unticked,
-  so a machine that must never run scheduled work, such as a work laptop, is simply never
-  ticked (decided in P36.11, below; this replaced the per-machine Run work from hub switch,
-  which was on by default).
+- The hub sends work only while its **Scheduled jobs** integration is on, and only to
+  machines their owner **marked 24/7**. The integration is **off by default**, and every
+  machine starts unmarked, so a machine that must never run scheduled work, such as a work
+  laptop, is simply never marked (decided in P39.13, below; this replaced P36.11's machines
+  ticked in the integration, which had replaced the per-machine Run work from hub switch).
 
 The hub sends work over each host's existing outbound hub connection. Nothing new listens
 on a host, and laptops behind NAT work as they do today. The hub still runs no sessions.
@@ -63,13 +63,12 @@ on a host, and laptops behind NAT work as they do today. The hub still runs no s
 - Every host reports its facts to the hub on its own: OS, architecture, whether Xcode is
   installed, its providers and accounts with their headroom, and the projects it has
   cloned.
-- The owner sets one thing per machine, on its page: the **highest permission mode** for
-  hub work, which defaults to full. Which machines take work is ticked in the hub's
-  Scheduled jobs integration (P36.11).
+- The owner sets two things per machine, on its page: the **24/7 mark**, off by default,
+  and the **highest permission mode** for hub work, which defaults to full (P39.13).
 - Jobs and agents never name a machine. They say what they need: `needs` is a list of
   facts, for now `macos`, `linux` and `xcode`. The project and provider are always needed.
-- **Placement:** the hub picks any eligible machine that is connected, is ticked in the
-  Scheduled jobs integration, has the project, meets the `needs`, and has a usable account
+- **Placement:** the hub picks any eligible machine that is connected, is marked 24/7, has
+  the project, meets the `needs`, and has a usable account
   for the provider.
   Among those it prefers the most account headroom, then the fewest running sessions.
 
@@ -269,6 +268,8 @@ P36.2, P36.9 and P36.10).
   in its `[hub_work] max_permission`: the host enforces it, so it stays the host's config,
   and moving it would add a per-machine setting to the hub for no gain.
 - The Jobs row moves off the hub's page into the integration; the old entry point goes.
+- P39.13 replaced the ticked machines with each machine's 24/7 mark: what follows about
+  ticking machines no longer holds.
 - The enabled flag and the ticked machines live in the hub's store (`db/hub.db`, tables
   `scheduled_jobs` and `scheduled_jobs_hosts`). Owners change them; members read them.
   `get_scheduled_jobs` and `set_scheduled_jobs { enabled, hosts }` read and set them, each
@@ -288,9 +289,35 @@ P36.2, P36.9 and P36.10).
 - Integrations' Scheduled jobs row lists the hubs this device owns or is a member of, so
   members find it too; Set up shows only to a hub's owner. With one hub it opens that hub's
   page, with several a list of them with how it stands on each.
-- Turning it on: the hub picked, its page shows the hub's owners' machines, every one
-  unticked, and Turn on, which sends the ticked ones. While on, ticking or unticking a
-  machine on the page goes to the hub at once; Turn off keeps the ticked machines.
+- Turning it on: the hub picked, its page says what it does and shows Turn on. (Until
+  P39.13 it also listed the hub's owners' machines to tick.)
+
+### Decided in P39.13
+
+The owner decided that which machines run the hub's work is a mark on each machine, not a
+list in the Scheduled jobs integration: the personal agent (`personal-agent.md`) runs on the
+same machines, and is a separate integration.
+
+- Each machine has one global **24/7 mark**, off by default, set by its owners on its page,
+  in its Hub work section next to the permission cap. It lives in the host's `daemon.toml`
+  (`[hub_work] always_on`) and is reported in `HostFacts.always_on`, as `max_permission` is.
+  `get_hub_work` and `set_hub_work` (`HubWorkSettings { max_permission, always_on }`) carry
+  it.
+- Scheduled runs and `spawn` with `needs` go only to connected machines marked 24/7 that the
+  hub's owners own, and only while Scheduled jobs is on. Its on/off switch stays.
+- Gone, with no shim: `scheduled_jobs_hosts` (dropped by a hub store migration),
+  `set_scheduled_jobs`' `hosts`, `ScheduledJobs.machines`, `JobsMachine`, and the machine
+  checkboxes on the integration's page. `set_scheduled_jobs { enabled }` and
+  `ScheduledJobs { enabled }` remain. Unmarking a machine takes back its open offers; runs
+  it took carry on.
+- The refusal while off now reads "Scheduled jobs is off on this hub: an owner turns it on
+  in the herder app, under Integrations, and marks the machines that run its jobs 24/7 on
+  their pages".
+- Placement is one function over a set of machines (`hub::schedules::Machines`): the same
+  eligibility (person, needs, project, account) and ranking (headroom, then load) for every
+  kind of work. Scheduled runs, `needs` children and personal agents use the 24/7 machines;
+  Best machine and a personal agent's `start_session` use every connected machine the
+  person is an owner or member of.
 
 ### Decided in P36.14
 
@@ -328,6 +355,7 @@ showed as its own row titled after the job, which cluttered it.
 | `herder-protocol` (P36.8) | `schedule_command` from a host to its hub, for a person: one of the seven schedule commands, answered with `schedule_command_result`. The hub takes it only from a host whose facts name one of its owners, and authorizes it by the person's role on the hub. |
 | `herder-protocol` (P36.9) | `get_hub_work` and `set_hub_work`, owners only, answered with `hub_work`: a host's Run work from hub and permission cap, written to its `daemon.toml` and sent to its hub at once. |
 | `herder-protocol`, hub store (P36.11) | `get_scheduled_jobs` and `set_scheduled_jobs`, answered with `scheduled_jobs`: the hub's Scheduled jobs integration, kept in its store. `run_hub_work` and `HubWorkSettings.run` removed. |
+| `herder-protocol`, hub store (P39.13) | `always_on` on `HostFacts` and `HubWorkSettings` (`[hub_work] always_on`); `hosts` of `set_scheduled_jobs`, `ScheduledJobs.machines`, `JobsMachine` and the `scheduled_jobs_hosts` table removed. |
 | `herder-protocol`, `herder-store` (P36.14) | `schedule_run` on `session_created`, `SessionHead` and `SessionSummary`, and a `schedule_run` column on the host's `sessions`: the scheduled run whose session it is. |
 | `herder-tasktools` | The `schedule` tool. `needs` on `spawn`. |
 
@@ -367,6 +395,9 @@ Each layer lands on a product that already works end to end.
 13. **[P36.14](https://github.com/herder-sh/herder/issues/1277) [CONTRACT] A session knows the scheduled run that started it.**
 14. **[P36.15](https://github.com/herder-sh/herder/issues/1278) Scheduled runs only in their job.** Sessions in the apps and the TUI
     leave out a run's session unless it needs you.
+15. **[P39.13](https://github.com/herder-sh/herder/issues/1311) [CONTRACT] A 24/7 mark on machines.** Scheduled jobs runs on the
+    machines marked 24/7 instead of machines ticked in the integration
+    ([personal-agent.md](personal-agent.md)).
 
 A machine's permission cap is set on its page in the apps, or in its `daemon.toml`.
 
@@ -378,8 +409,8 @@ A machine's permission cap is set on its page in the apps, or in its `daemon.tom
       starts exactly one catch-up run.
 - [ ] A fire during an active run is recorded as skipped, and a run that no machine takes
       before its deadline is recorded as missed.
-- [ ] A machine not ticked in the Scheduled jobs integration, or owned by someone else,
-      never gets work, and while the integration is off nothing fires.
+- [ ] A machine not marked 24/7, or owned by someone else, never gets work, and while the
+      integration is off nothing fires.
 - [ ] A run whose machine disconnects is taken over by another machine. A run whose
       machine runs out of accounts is released and finishes elsewhere.
 - [ ] A run on a Linux machine spawns a child with `needs: ["macos"]`. The child runs on a

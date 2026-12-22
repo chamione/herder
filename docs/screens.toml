@@ -367,16 +367,9 @@ web = { todo = "P40.7" }
 
 [[screen]]
 id = "scheduled-jobs-setup"
-name = "Scheduled jobs while off: the hub's owners' machines to tick, and Turn on"
+name = "Scheduled jobs while off: what it does, and Turn on"
 apple = "ScheduledJobsSetup"
 linux = "linux/src/jobs.rs:setup"
-web = { todo = "P40.7" }
-
-[[screen]]
-id = "jobs-machines"
-name = "Scheduled jobs' machines: each with its checkbox, whether it runs the hub's jobs"
-apple = "JobsMachinesSection"
-linux = "linux/src/jobs.rs:machines"
 web = { todo = "P40.7" }
 
 [[screen]]

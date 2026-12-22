@@ -230,12 +230,9 @@ impl Hub {
         )
     }
 
-    /// Turns the Scheduled jobs integration on, with `hosts` ticked to run its work.
-    async fn enable(&self, hosts: &[&str]) {
-        let command = CommandBody::SetScheduledJobs {
-            enabled: true,
-            hosts: hosts.iter().map(|host| HostId::new(*host)).collect(),
-        };
+    /// Turns the Scheduled jobs integration on.
+    async fn enable(&self) {
+        let command = CommandBody::SetScheduledJobs { enabled: true };
         let result = self.client.send(HostId::new("hub"), command).await.unwrap();
         assert!(
             matches!(result, CommandResult::ScheduledJobs { .. }),
@@ -555,9 +552,12 @@ fn macos() -> Platform {
     }
 }
 
-/// Takes work in full access.
+/// Marked 24/7, so it takes the hub's work, in full access.
 fn on() -> HubWorkConfig {
-    HubWorkConfig::default()
+    HubWorkConfig {
+        always_on: true,
+        ..HubWorkConfig::default()
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -576,6 +576,7 @@ async fn a_child_that_needs_macos_runs_on_the_mac_and_works_with_every_task_tool
     .await;
     let capped = HubWorkConfig {
         max_permission: PermissionMode::AutoEdit,
+        always_on: true,
     };
     let mac = Daemon::start(
         &tmp.path().join("mac"),
@@ -587,7 +588,7 @@ async fn a_child_that_needs_macos_runs_on_the_mac_and_works_with_every_task_tool
     )
     .await;
     hub.online(&["devbox", "mac"]).await;
-    hub.enable(&["devbox", "mac"]).await;
+    hub.enable().await;
 
     let primary = devbox.primary().await;
     // Work not committed yet goes to the child with the checkpoint.
@@ -764,7 +765,7 @@ async fn a_child_no_machine_can_take_is_refused_with_a_reason() {
         &tmp.path().join("mac"),
         "mac",
         macos(),
-        on(),
+        HubWorkConfig::default(),
         &origin,
         hub.host_config("mac"),
     )
@@ -783,12 +784,12 @@ async fn a_child_no_machine_can_take_is_refused_with_a_reason() {
         "{message}"
     );
 
-    // On, but the only Mac is not ticked.
-    hub.enable(&["devbox"]).await;
+    // On, but the only Mac is not marked 24/7.
+    hub.enable().await;
     let refused = tools.fails("spawn", spawn).await;
     assert_eq!(refused["code"], "not_allowed", "{refused}");
     let message = refused["message"].as_str().unwrap();
-    assert!(message.contains("ticked"), "{message}");
+    assert!(message.contains("marked 24/7"), "{message}");
     assert!(message.contains("macos"), "{message}");
     assert!(mac.sessions().await.is_empty());
 

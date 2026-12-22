@@ -225,7 +225,7 @@
       ]
     },
     {
-      "description": "Offer a run of a scheduled job. Sent only to a host its owner owns, ticked in the hub's\nScheduled jobs integration, whose latest [`HostMessage::HostFacts`] meet the run's\nneeds. The host\nanswers [`HostMessage::AcceptRun`] or [`HostMessage::DeclineRun`]; an offer it does\nnot answer in a few seconds goes to another host.",
+      "description": "Offer a run of a scheduled job. Sent only to a host its owner owns, marked 24/7, whose latest [`HostMessage::HostFacts`] meet the run's\nneeds. The host\nanswers [`HostMessage::AcceptRun`] or [`HostMessage::DeclineRun`]; an offer it does\nnot answer in a few seconds goes to another host.",
       "type": "object",
       "properties": {
         "type": {
@@ -2301,12 +2301,16 @@
       "type": "string"
     },
     "PersonalAgent": {
-      "description": "A person's personal agent, answering `get_personal_agent`, `set_personal_agent_name` and\n`set_personal_agent_defaults`.",
+      "description": "A person's personal agent, answering `get_personal_agent`, `set_personal_agent_name`,\n`set_personal_agent_defaults` and `set_personal_agent_enabled`.",
       "type": "object",
       "properties": {
         "default_name": {
           "description": "The hub's default name, which owners set; [`DEFAULT_AGENT_NAME`] until they do.",
           "type": "string"
+        },
+        "enabled": {
+          "description": "Whether the hub's Personal agent integration is on, which owners turn on and everyone\nreads; off until an owner turns it on. While off, no personal agent runs.",
+          "type": "boolean"
         },
         "name": {
           "description": "The agent's name: the one its person gave it, or else the hub's default.",
@@ -2332,7 +2336,7 @@
           ]
         },
         "waiting": {
-          "description": "Why none runs now, for the person, such as \"no online machine runs hub work\"; absent\nwhile one runs or is starting.",
+          "description": "Why none runs now, for the person, such as \"no machine marked 24/7 is online\"; absent\nwhile one runs or is starting.",
           "type": [
             "string",
             "null"
@@ -4236,12 +4240,7 @@
       "description": "Why a [`Placement`] waits: the first placement rule no machine passes.",
       "oneOf": [
         {
-          "description": "The hub's Scheduled jobs integration is off, so it places nothing.",
-          "type": "string",
-          "const": "off"
-        },
-        {
-          "description": "No machine ticked in the integration, owned by one of the hub's owners and with the\nperson as an owner or member, is online.",
+          "description": "No machine with the person as an owner or member is online.",
           "type": "string",
           "const": "no_machine"
         },

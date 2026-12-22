@@ -1923,6 +1923,7 @@
                   "get_personal_agent",
                   "set_personal_agent_name",
                   "set_personal_agent_defaults",
+                  "set_personal_agent_enabled",
                   "list_ledger",
                   "put_ledger_entry",
                   "delete_ledger_entry",

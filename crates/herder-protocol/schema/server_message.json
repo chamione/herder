@@ -2277,7 +2277,7 @@
           ]
         },
         {
-          "description": "The sender's personal agent, answering `get_personal_agent`, `set_personal_agent_name`\nand `set_personal_agent_defaults`.",
+          "description": "The sender's personal agent, answering `get_personal_agent`, `set_personal_agent_name`,\n`set_personal_agent_defaults` and `set_personal_agent_enabled`.",
           "type": "object",
           "properties": {
             "agent": {
@@ -4433,9 +4433,14 @@
       ]
     },
     "HubWorkSettings": {
-      "description": "The `[hub_work]` table of a host: the highest permission mode it runs work from its hub\nin, its scheduled runs and children placed on it (`docs/specs/scheduled-jobs.md`). The\nhost reports it to its hub in its facts. Which machines take that work is the hub's\nScheduled jobs integration ([`crate::ScheduledJobs`]), not the host's.",
+      "description": "The `[hub_work]` table of a host: the highest permission mode it runs work from its hub\nin, its scheduled runs and children placed on it, and whether it is marked 24/7\n(`docs/specs/scheduled-jobs.md`). The host reports both to its hub in its facts.",
       "type": "object",
       "properties": {
+        "always_on": {
+          "description": "Whether the machine is on around the clock, so the hub may run scheduled jobs,\nchildren with `needs` and personal agents on it (P39.13); off unless its owner marks\nit.",
+          "type": "boolean",
+          "default": false
+        },
         "max_permission": {
           "description": "Highest permission for hub work: the mode a run or child asks is capped at it; full\naccess unless the owner lowered it.",
           "$ref": "#/$defs/PermissionMode"
@@ -4620,32 +4625,6 @@
     "ItemId": {
       "description": "Identifies an item within a session; a ULID string, opaque to receivers.",
       "type": "string"
-    },
-    "JobsMachine": {
-      "description": "A machine of the hub's owners, as the Scheduled jobs integration lists it.",
-      "type": "object",
-      "properties": {
-        "allowed": {
-          "description": "Whether it runs the hub's work: ticked by an owner. Every machine starts unticked.",
-          "type": "boolean"
-        },
-        "host_id": {
-          "description": "The host.",
-          "$ref": "#/$defs/HostId"
-        },
-        "host_name": {
-          "description": "Its display name, as its latest replication hello gave it.",
-          "type": "string"
-        },
-        "online": {
-          "description": "Whether it is connected to the hub now.",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "host_id",
-        "host_name"
-      ]
     },
     "LedgerEntry": {
       "description": "One piece of work in a person's ledger.",
@@ -5200,12 +5179,16 @@
       ]
     },
     "PersonalAgent": {
-      "description": "A person's personal agent, answering `get_personal_agent`, `set_personal_agent_name` and\n`set_personal_agent_defaults`.",
+      "description": "A person's personal agent, answering `get_personal_agent`, `set_personal_agent_name`,\n`set_personal_agent_defaults` and `set_personal_agent_enabled`.",
       "type": "object",
       "properties": {
         "default_name": {
           "description": "The hub's default name, which owners set; [`DEFAULT_AGENT_NAME`] until they do.",
           "type": "string"
+        },
+        "enabled": {
+          "description": "Whether the hub's Personal agent integration is on, which owners turn on and everyone\nreads; off until an owner turns it on. While off, no personal agent runs.",
+          "type": "boolean"
         },
         "name": {
           "description": "The agent's name: the one its person gave it, or else the hub's default.",
@@ -5231,7 +5214,7 @@
           ]
         },
         "waiting": {
-          "description": "Why none runs now, for the person, such as \"no online machine runs hub work\"; absent\nwhile one runs or is starting.",
+          "description": "Why none runs now, for the person, such as \"no machine marked 24/7 is online\"; absent\nwhile one runs or is starting.",
           "type": [
             "string",
             "null"
@@ -6504,19 +6487,12 @@
       ]
     },
     "ScheduledJobs": {
-      "description": "The Scheduled jobs integration of a hub, answering `get_scheduled_jobs` and\n`set_scheduled_jobs`: whether it is on, and the machines that may run its work.",
+      "description": "The Scheduled jobs integration of a hub, answering `get_scheduled_jobs` and\n`set_scheduled_jobs`: whether it is on. Its work runs on the hub's owners' machines marked\n24/7 ([`HostFacts::always_on`]).",
       "type": "object",
       "properties": {
         "enabled": {
           "description": "Whether it is on. Off until an owner turns it on; while off the hub fires no job,\nplaces no run or child, and refuses every schedule command.",
           "type": "boolean"
-        },
-        "machines": {
-          "description": "The machines of the hub's owners it knows, connected now or ticked, ordered by name:\nthe ones an owner may tick.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/JobsMachine"
-          }
         }
       },
       "required": [
@@ -7848,12 +7824,7 @@
       "description": "Why a [`Placement`] waits: the first placement rule no machine passes.",
       "oneOf": [
         {
-          "description": "The hub's Scheduled jobs integration is off, so it places nothing.",
-          "type": "string",
-          "const": "off"
-        },
-        {
-          "description": "No machine ticked in the integration, owned by one of the hub's owners and with the\nperson as an owner or member, is online.",
+          "description": "No machine with the person as an owner or member is online.",
           "type": "string",
           "const": "no_machine"
         },

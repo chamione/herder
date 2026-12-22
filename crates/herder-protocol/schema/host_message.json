@@ -1850,6 +1850,10 @@
             "$ref": "#/$defs/AccountHeadroom"
           }
         },
+        "always_on": {
+          "description": "Whether its owner marked it 24/7 (`[hub_work] always_on`): the hub runs scheduled\njobs, children with `needs` and personal agents only on its owners' machines marked\nso.",
+          "type": "boolean"
+        },
         "arch": {
           "description": "The CPU architecture, as `std::env::consts::ARCH` names it, such as `aarch64`.",
           "type": "string"
@@ -2318,7 +2322,7 @@
       ]
     },
     "PersonalAgentCommandBody": {
-      "description": "The personal agent commands a host carries, each the client command of the same name.\nThe hub's default name and agent prompt are not among them: owners set those themselves.",
+      "description": "The personal agent commands a host carries, each the client command of the same name.\nThe hub's default name and agent prompt, and whether the integration is on, are not among\nthem: owners set those themselves.",
       "oneOf": [
         {
           "description": "`get_personal_agent`.",

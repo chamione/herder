@@ -80,12 +80,13 @@ itself**.
 
 ### It runs on the best machine
 
-- The hub places the agent, as it places a scheduled run: a connected machine that runs
-  hub work, has an account with room for the provider, then the fewest running sessions. If
+- The hub places the agent, as it places a scheduled run: a connected machine marked 24/7,
+  has an account with room for the provider, then the fewest running sessions. If
   that machine goes away, the hub places it again and the agent carries on from its ledger.
 - That placement becomes the hub's own, used by scheduled runs, `spawn` with `needs`, the
   personal agent, and a new **Best machine** choice when anyone creates a session.
-- Placement needs, in order: the machine is online, runs hub work, meets `needs`, **has
+- Placement needs, in order: the machine is online and in the work's set of machines (P39.13),
+  meets `needs`, **has
   the project cloned**, and has a usable account of the provider; then the most account
   headroom; then the lowest load. When nothing fits, the work waits and the agent tells its
   person why ("waiting: no online machine has herder cloned"). Cloning a project onto a
@@ -106,9 +107,6 @@ The owner has not reviewed these yet. Change them here before they are built:
 - The concept is called **personal agent** in code and docs; people see it by its name.
   The default name on a new hub is **Collie**. It is a weak wake word (it sounds like
   "Kelly" and "holy"), which the voice panel will have to deal with.
-- Machines that run a personal agent or a Best-machine session are the machines ticked in
-  the hub's Scheduled jobs integration, renamed **Hub work**, which must be on. A hub
-  without it offers neither.
 - No memory shared across people at first. The agent prompt and the repo play that role.
 - A visible session the agent starts is owned by its person, as if they had started it.
 
@@ -126,7 +124,7 @@ The owner has not reviewed these yet. Change them here before they are built:
 - One placement (`hub::schedules::place`) serves scheduled runs, `needs` children and placed
   sessions. Placed sessions add one rule before the others: the machine has the person on it, as
   an owner or a member. Hosts now report their members in `HostFacts.members` for that. Wait
-  reasons follow the rule order: `off`, `no_machine`, `needs`, `not_cloned`, `no_account`,
+  reasons follow the rule order: `no_machine`, `needs`, `not_cloned`, `no_account`,
   `no_room`, and `refused` when only machines that turned it down fit.
 - The hub sends the chosen host `start_placed_session`. The host creates the session as the
   person, in the permission mode asked (else the project's default), capped by
@@ -135,8 +133,8 @@ The owner has not reviewed these yet. Change them here before they are built:
   host that is sent one again answers with the same session, not a second one.
 - Requests live in the hub's memory only: a hub restart drops those still waiting. Placed ones
   stay listed for ten minutes.
-- Placement needs the Scheduled jobs integration on, and uses its ticked machines. Renaming it to
-  Hub work is left for later.
+- Placement needed the Scheduled jobs integration on, and used its ticked machines, with an
+  `off` wait reason. P39.13 replaced that: Best machine needs no integration and no 24/7 mark.
 
 ### Decided in P39.2
 
@@ -260,8 +258,9 @@ The owner has not reviewed these yet. Change them here before they are built:
 ### Decided in P39.6
 
 - **Who runs it.** The hub's `hub::personal_agents` gives every person on the hub one agent
-  while hub work is on, and checks every second. It places the agent the way it places any
-  session, with no project: a ticked machine that is online, has the person on it and has an
+  while the Personal agent integration is on (P39.13), and checks every second. It places the
+  agent the way it places any session, with no project: a machine marked 24/7 that is online,
+  is owned by one of the hub's owners, has the person on it and has an
   account with room. When nothing fits, the person's `PersonalAgent.waiting` says why. A host
   that refuses, or does not answer within the offer timeout, is skipped for a minute. The hub
   takes the newest live marked session in its index as the person's current agent, so it finds
@@ -354,7 +353,7 @@ The owner has not reviewed these yet. Change them here before they are built:
   the app shows it as theirs. Its text carries what the thread said before it, and its files, as
   a session's prompt did.
 - **When no agent takes it.** A sender linked to no person on the hub gets a note only they see,
-  saying an owner links them under Bots. A person not on the hub, hub work off, an agent waiting
+  saying an owner links them under Bots. A person not on the hub, the personal agent off, an agent waiting
   for a machine or still starting, and an agent's machine that is away are refused by the hub,
   and the bot posts the reason in the thread.
 - **Answers.** The hub follows the agent's journal as it replicates. The turn a forwarded prompt
@@ -446,6 +445,33 @@ The owner has not reviewed these yet. Change them here before they are built:
   its queued prompt's id (every prompt's, not only these). The hub finds the turn by that id,
   so the same text typed in the app is never answered in the thread.
 
+### Decided in P39.13
+
+The default that machines running a personal agent or a Best-machine session are those ticked
+in the Scheduled jobs integration, which must be on, was never the owner's, and is gone: the
+personal agent is a separate feature.
+
+- **The personal agent is its own integration, off by default.** Its enabled flag is in the
+  hub's store (`personal_agent_integration`; a row while on). Owners turn it on with
+  `set_personal_agent_enabled { enabled }`, answered with `personal_agent`; everyone reads it
+  as `PersonalAgent.enabled`. While off, no agent is placed, `waiting` is "the personal agent
+  is off on this hub: an owner turns it on in the herder app, under Integrations", and the hub
+  refuses bot messages to an agent with that reason. An agent already running when it is
+  turned off is left as it is.
+- **Where it runs.** While on, an agent runs on a connected machine marked 24/7 (the machine's
+  own `[hub_work] always_on`, set on its page; `scheduled-jobs.md`, P39.13) that one of the
+  hub's owners owns and the person is on, ranked by the shared placement: account headroom,
+  then load. With none marked, its `waiting` says "no machine marked 24/7 that has you on it
+  is online: an owner marks one 24/7 on its page in the herder app".
+- **Best machine and `start_session`** need no integration and no 24/7 mark: every connected
+  machine the asking person is an owner or member of that has the project and a usable
+  account (and meets `needs`), ranked the same way. `WaitReason::Off` is gone; with no such
+  machine the reason is `no_machine`, "no machine that has you on it is online".
+- **Scheduled jobs** uses the same 24/7 mark instead of machines ticked in it; its switch
+  stays, and `spawn` with `needs` follows it as before.
+- The 24/7 switch on the machine page and the Personal agent integration in the apps are
+  P39.14.
+
 ## Contract changes
 
 | Contract | Change |
@@ -461,6 +487,7 @@ The owner has not reviewed these yet. Change them here before they are built:
 | `herder-protocol` (P39.9a) | `session_answer` and `session_answer_result`: an agent's answer to a question or approval request of a session on another machine, through the hub and back (`herder_protocol::hub_sessions`). |
 | `herder-protocol` (P39.10a) | `prompt_id` on a forwarded `agent_prompt`: the id the agent's host queues it under; a prompt's `user_message` item carries its queued prompt's id. |
 | Hub store (P39.10a) | `agent_notes` (notes not delivered to an agent yet), `agent_work_threads` and `agent_last_threads` (the chat threads an agent's posts go to). |
+| `herder-protocol`, hub store (P39.13) | `set_personal_agent_enabled` and `PersonalAgent.enabled`; the hub's `personal_agent_integration` table; `always_on` on `HostFacts` and `HubWorkSettings`; `WaitReason::Off` removed. |
 | `herder-protocol` (P39.11a) | `question_id` on a forwarded `agent_prompt` that answers the agent's question, and `answered` on its result; `agent_stop` from a bot's host through the hub to the agent's host, answered with `agent_prompt_result`. |
 
 ## Layers
@@ -486,6 +513,10 @@ Each layer lands on a product that already works end to end.
 8. **[P39.8](https://github.com/herder-sh/herder/issues/1226) Bots talk to the sender's personal agent.**
 9. **[P39.9](https://github.com/herder-sh/herder/issues/1279) The personal agent acts on sessions on other machines.**
    Answers a watched session's question there, and the parent-not-child rule there.
+10. **[P39.13](https://github.com/herder-sh/herder/issues/1311) [CONTRACT] A 24/7 mark on machines; the personal agent is its own
+    integration.** Off by default; agents run on machines marked 24/7, Best machine on any the
+    person may use.
+11. **[P39.14](https://github.com/herder-sh/herder/issues/1312) 24/7 machines and the Personal agent integration in the apps.**
 
 ## Done when
 

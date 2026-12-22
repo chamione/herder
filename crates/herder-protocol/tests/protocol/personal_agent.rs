@@ -54,6 +54,7 @@ fn fact() -> PersonalFact {
 
 fn agent(named: bool) -> PersonalAgent {
     PersonalAgent {
+        enabled: named,
         name: if named { "Rex" } else { DEFAULT_AGENT_NAME }.into(),
         named,
         default_name: DEFAULT_AGENT_NAME.into(),
@@ -66,7 +67,7 @@ fn agent(named: bool) -> PersonalAgent {
             session_id: SessionId::new("01J9AGENT"),
             host_id: HostId::new("01J9HOST"),
         }),
-        waiting: (!named).then(|| "no online machine runs hub work".into()),
+        waiting: (!named).then(|| "no machine marked 24/7 is online".into()),
     }
 }
 
@@ -127,6 +128,8 @@ pub fn commands() -> Vec<CommandBody> {
             default_name: "Rex".into(),
             prompt: String::new(),
         },
+        CommandBody::SetPersonalAgentEnabled { enabled: true },
+        CommandBody::SetPersonalAgentEnabled { enabled: false },
     ]);
     commands
 }
@@ -233,7 +236,7 @@ fn a_ledger_entry_is_flat_on_the_wire() {
         serde_json::json!({
             "name": "Collie",
             "default_name": "Collie",
-            "waiting": "no online machine runs hub work",
+            "waiting": "no machine marked 24/7 is online",
         })
     );
     let running = serde_json::to_value(agent(true)).unwrap();

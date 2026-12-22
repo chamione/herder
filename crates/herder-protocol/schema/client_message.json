@@ -1904,7 +1904,7 @@
           ]
         },
         {
-          "description": "Read the highest permission mode this host runs work from its hub in: the\n`[hub_work]` table of its config file. Owners only. Answered with `hub_work`. It changes nothing, so a resend is answered afresh. Refused with\n`unsupported` on a hub, which takes no work.",
+          "description": "Read the highest permission mode this host runs work from its hub in, and whether it is\nmarked 24/7: the `[hub_work]` table of its config file. Owners only. Answered with `hub_work`. It changes nothing, so a resend is answered afresh. Refused with\n`unsupported` on a hub, which takes no work.",
           "type": "object",
           "properties": {
             "type": {
@@ -1917,7 +1917,7 @@
           ]
         },
         {
-          "description": "Set the highest permission mode this host runs work from its hub in; owners only.\nWritten to the `[hub_work]` table of its config file and applied at once: the host\nreports it to its hub straight away, so the hub offers work by it from then on. A run the host holds already carries on. Answered with\n`hub_work`, as applied. Refused with `unsupported` on a hub, which takes no work, and\nwith `internal` when the config file cannot be written, changing nothing.",
+          "description": "Set the highest permission mode this host runs work from its hub in, and whether it is\nmarked 24/7; owners only.\nWritten to the `[hub_work]` table of its config file and applied at once: the host\nreports it to its hub straight away, so the hub offers work by it from then on. A run the host holds already carries on. Answered with\n`hub_work`, as applied. Refused with `unsupported` on a hub, which takes no work, and\nwith `internal` when the config file cannot be written, changing nothing.",
           "type": "object",
           "properties": {
             "settings": {
@@ -3186,7 +3186,7 @@
           ]
         },
         {
-          "description": "On a hub, read the Scheduled jobs integration: whether it is on, and the owners'\nmachines with which of them run its work; owners and members. Answered with\n`scheduled_jobs`. It changes nothing, so a resend is answered afresh. Refused with\n`unsupported` on a daemon that is not a hub.",
+          "description": "On a hub, read whether the Scheduled jobs integration is on; owners and members.\nAnswered with `scheduled_jobs`. It changes nothing, so a resend is answered afresh.\nRefused with `unsupported` on a daemon that is not a hub.",
           "type": "object",
           "properties": {
             "type": {
@@ -3199,19 +3199,12 @@
           ]
         },
         {
-          "description": "On a hub, turn the Scheduled jobs integration on or off and set the machines that run\nits work; owners only. `hosts` replaces the ticked machines: only those, and only while\nit is on, get runs and children with `needs`. Turning it on catches up no fire from\nwhile it was off; turning it off takes back the runs offered and not taken, and runs\nalready taken carry on. Answered with `scheduled_jobs`. Refused with `unsupported` on a\ndaemon that is not a hub.",
+          "description": "On a hub, turn the Scheduled jobs integration on or off; owners only. While it is on,\nits runs and children with `needs` go to the hub's owners' machines marked 24/7\n(`always_on` in `set_hub_work`). Turning it on catches up no fire from while it was\noff; turning it off takes back the runs offered and not taken, and runs already taken\ncarry on. Answered with `scheduled_jobs`. Refused with `unsupported` on a daemon that\nis not a hub.",
           "type": "object",
           "properties": {
             "enabled": {
               "description": "Whether it is on.",
               "type": "boolean"
-            },
-            "hosts": {
-              "description": "The machines that run its work.",
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/HostId"
-              }
             },
             "type": {
               "type": "string",
@@ -3220,12 +3213,11 @@
           },
           "required": [
             "type",
-            "enabled",
-            "hosts"
+            "enabled"
           ]
         },
         {
-          "description": "On a hub, create a session on the best machine: the hub picks the host, by the\nplacement rules of scheduled runs, and that host creates the session as the person\nasking and sends it `spec`'s prompt. Answered at once with `placement`: `starting` on\nthe host picked, or `waiting` with why no machine takes it; the hub's `placements`\nthen follows it to `placed`, with the session. A resend places a second session. Refused with `unsupported` on a daemon that is not a hub, or while the hub's\nScheduled jobs integration is off.",
+          "description": "On a hub, create a session on the best machine: the hub picks the host, by the\nplacement rules of scheduled runs, and that host creates the session as the person\nasking and sends it `spec`'s prompt. Answered at once with `placement`: `starting` on\nthe host picked, or `waiting` with why no machine takes it; the hub's `placements`\nthen follows it to `placed`, with the session. It goes to any connected machine the\nperson is an owner or member of, whether or not it is marked 24/7 and whatever the\nhub's integrations. A resend places a second session. Refused with `unsupported` on a\ndaemon that is not a hub.",
           "type": "object",
           "properties": {
             "spec": {
@@ -3734,6 +3726,24 @@
             "type",
             "default_name",
             "prompt"
+          ]
+        },
+        {
+          "description": "On a hub, turn the Personal agent integration on or off; owners only. While it is on,\nevery person on the hub has a personal agent, run on one of the hub's owners'\nmachines marked 24/7 (`always_on` in `set_hub_work`); while it is off none runs, and\nthe hub refuses messages from bots to one. Answered with `personal_agent`, the\nsender's own. Refused with `unsupported` on a daemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Whether it is on.",
+              "type": "boolean"
+            },
+            "type": {
+              "type": "string",
+              "const": "set_personal_agent_enabled"
+            }
+          },
+          "required": [
+            "type",
+            "enabled"
           ]
         },
         {
@@ -5454,9 +5464,14 @@
       "type": "string"
     },
     "HubWorkSettings": {
-      "description": "The `[hub_work]` table of a host: the highest permission mode it runs work from its hub\nin, its scheduled runs and children placed on it (`docs/specs/scheduled-jobs.md`). The\nhost reports it to its hub in its facts. Which machines take that work is the hub's\nScheduled jobs integration ([`crate::ScheduledJobs`]), not the host's.",
+      "description": "The `[hub_work]` table of a host: the highest permission mode it runs work from its hub\nin, its scheduled runs and children placed on it, and whether it is marked 24/7\n(`docs/specs/scheduled-jobs.md`). The host reports both to its hub in its facts.",
       "type": "object",
       "properties": {
+        "always_on": {
+          "description": "Whether the machine is on around the clock, so the hub may run scheduled jobs,\nchildren with `needs` and personal agents on it (P39.13); off unless its owner marks\nit.",
+          "type": "boolean",
+          "default": false
+        },
         "max_permission": {
           "description": "Highest permission for hub work: the mode a run or child asks is capped at it; full\naccess unless the owner lowered it.",
           "$ref": "#/$defs/PermissionMode"

@@ -1161,8 +1161,8 @@ impl Sections {
     }
 
     /// A machine's Hub work: the most the scheduled jobs and agents' work its hub sends it
-    /// may do there, set on the machine when changed. Whether the hub sends it any is ticked
-    /// in the hub's Scheduled jobs integration.
+    /// may do there, set on the machine when changed. Whether the hub sends it any is its 24/7
+    /// mark, kept as it is here.
     // screen: machine-hub-work
     fn hub_work(
         &self,
@@ -1217,6 +1217,7 @@ impl Sections {
                     };
                     let settings = HubWorkSettings {
                         max_permission: mode,
+                        ..settings
                     };
                     this.hub_work_command(&host_id, CommandBody::SetHubWork { settings });
                 });

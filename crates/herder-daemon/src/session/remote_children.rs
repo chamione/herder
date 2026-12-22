@@ -27,8 +27,8 @@
 //! # On the child's host
 //!
 //! `spawn_child` creates the child as the host's first owner, which the hub sends only to a
-//! machine an owner ticked in its Scheduled jobs integration: in the project's clone, on the account of the provider with the most room, at most at
-//! the spawn's permission ceiling and the host's `[hub_work] max_permission`. Its worktree
+//! machine marked 24/7: in the project's clone, on the account of the provider with the most
+//! room, at most at the spawn's permission ceiling and the host's `[hub_work] max_permission`. Its worktree
 //! starts from the checkpoint, fetched from `origin`, and its session names the primary and
 //! the primary's host as its parent. The spawn's prompt is its first prompt, from the primary.
 //!

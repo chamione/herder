@@ -479,7 +479,7 @@ impl Summary {
 }
 
 impl Summary {
-    /// Scheduled jobs', from how it stands on each hub: "On · 2 machines", "On for 2 hubs",
+    /// Scheduled jobs', from how it stands on each hub: "On", "On for 2 hubs",
     /// "Off", "Can’t reach", or "Needs a hub" with none.
     pub fn jobs(hubs: &[HubJobs]) -> Self {
         if hubs.is_empty() {
@@ -512,8 +512,7 @@ impl Summary {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HubJobs {
     Asking,
-    /// On, with how many machines are ticked.
-    On(usize),
+    On,
     Off,
     Unreachable,
     Failed(String),
@@ -527,25 +526,20 @@ impl HubJobs {
         match jobs {
             None => Self::Asking,
             Some(Err(why)) => Self::Failed(why.clone()),
-            Some(Ok(jobs)) if jobs.enabled => {
-                Self::On(jobs.machines.iter().filter(|m| m.allowed).count())
-            }
+            Some(Ok(jobs)) if jobs.enabled => Self::On,
             Some(Ok(_)) => Self::Off,
         }
     }
 
     fn is_on(&self) -> bool {
-        matches!(self, Self::On(_))
+        *self == Self::On
     }
 
-    /// "On · 2 machines", "On · no machine ticked", "Off", "Can’t reach", or why it couldn't
-    /// be read.
+    /// "On", "Off", "Can’t reach", or why it couldn't be read.
     pub fn label(&self) -> String {
         match self {
             Self::Asking => String::new(),
-            Self::On(0) => "On · no machine ticked".to_owned(),
-            Self::On(1) => "On · 1 machine".to_owned(),
-            Self::On(n) => format!("On · {n} machines"),
+            Self::On => "On".to_owned(),
             Self::Off => "Off".to_owned(),
             Self::Unreachable => "Can’t reach".to_owned(),
             Self::Failed(why) => why.clone(),
@@ -554,8 +548,8 @@ impl HubJobs {
 
     fn tone(&self) -> Option<Tone> {
         match self {
-            Self::On(0) | Self::Failed(_) => Some(Tone::Warning),
-            Self::On(_) => Some(Tone::Success),
+            Self::Failed(_) => Some(Tone::Warning),
+            Self::On => Some(Tone::Success),
             Self::Unreachable => Some(Tone::Neutral),
             Self::Asking | Self::Off => None,
         }
@@ -2739,23 +2733,22 @@ mod tests {
 
     /// A hub this device is not connected to can't be reached, whatever was last read of it;
     /// one whose herder is too old says so, to be left out.
-    /// Scheduled jobs is one row whatever number of hubs: on for one, it says how many
-    /// machines run its jobs; off everywhere, it offers Set up; with no hub, it needs one.
+    /// Scheduled jobs is one row whatever number of hubs: on for one, it says so; off
+    /// everywhere, it offers Set up; with no hub, it needs one.
     #[test]
     fn scheduled_jobs_is_one_row_whatever_number_of_hubs() {
         assert_eq!(Summary::jobs(&[]).text, "Needs a hub");
         assert_eq!(
-            Summary::jobs(&[HubJobs::On(2), HubJobs::Off]),
-            Summary::toned("On · 2 machines", Tone::Success)
+            Summary::jobs(&[HubJobs::On, HubJobs::Off]),
+            Summary::toned("On", Tone::Success)
         );
         assert_eq!(
-            Summary::jobs(&[HubJobs::On(1), HubJobs::On(0)]).text,
+            Summary::jobs(&[HubJobs::On, HubJobs::On]).text,
             "On for 2 hubs"
         );
         let off = Summary::jobs(&[HubJobs::Off, HubJobs::Unreachable]);
         assert_eq!((off.text.as_str(), off.set_up), ("Off", true));
         assert_eq!(Summary::jobs(&[HubJobs::Unreachable]).text, "Can’t reach");
-        assert_eq!(HubJobs::On(0).tone(), Some(Tone::Warning));
     }
 
     #[test]

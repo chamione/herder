@@ -335,13 +335,15 @@
 //!
 //! # Work from the hub
 //!
-//! A host linked to a hub runs the hub's scheduled jobs when the hub hands it one
-//! (`docs/specs/scheduled-jobs.md`). Which machines get that work is the hub's: an owner
-//! ticks them in its Scheduled jobs integration, and the hub never sends work to another
-//! person's host. Here the owner caps the permission mode that work runs in.
+//! A host linked to a hub runs the hub's scheduled jobs, children with `needs` and personal
+//! agents when the hub hands it one (`docs/specs/scheduled-jobs.md`), and only while its
+//! owner marks it 24/7; the hub never sends that work to another person's host. Here the
+//! owner marks it, and caps the permission mode that work runs in.
 //!
 //! ```toml
 //! [hub_work]
+//! always_on = false              # whether the machine is on around the clock, so the hub
+//!                                # runs its jobs and personal agents on it; false by default
 //! max_permission = "full_access" # highest permission mode hub work runs in: read_only, ask,
 //!                                # auto_edit or full_access; full_access by default
 //! ```
@@ -818,19 +820,23 @@ impl Default for FollowUpsConfig {
     }
 }
 
-/// In what permission mode the host runs work from its hub: the `[hub_work]` table. It
-/// reports it to the hub, which offers work in it.
+/// Whether the host takes work from its hub, and in what permission mode: the `[hub_work]`
+/// table. It reports both to the hub, which offers work by them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HubWorkConfig {
     /// The highest permission mode the host runs hub work in.
     pub max_permission: PermissionMode,
+    /// Whether its owner marked it 24/7: the hub runs scheduled jobs, children with `needs`
+    /// and personal agents only on machines marked so.
+    pub always_on: bool,
 }
 
 impl Default for HubWorkConfig {
     fn default() -> Self {
         Self {
             max_permission: PermissionMode::FullAccess,
+            always_on: false,
         }
     }
 }
@@ -839,6 +845,7 @@ impl From<HubWorkConfig> for herder_protocol::HubWorkSettings {
     fn from(config: HubWorkConfig) -> Self {
         Self {
             max_permission: config.max_permission,
+            always_on: config.always_on,
         }
     }
 }
@@ -847,6 +854,7 @@ impl From<herder_protocol::HubWorkSettings> for HubWorkConfig {
     fn from(settings: herder_protocol::HubWorkSettings) -> Self {
         Self {
             max_permission: settings.max_permission,
+            always_on: settings.always_on,
         }
     }
 }
@@ -2384,7 +2392,8 @@ pub fn set_hub_work(path: &Path, work: HubWorkConfig) -> Result<()> {
             PermissionMode::AutoEdit => "auto_edit",
             PermissionMode::FullAccess => "full_access",
         };
-        edit.set(&["hub_work"], "max_permission", Some(mode.into()))
+        edit.set(&["hub_work"], "max_permission", Some(mode.into()))?;
+        edit.set(&["hub_work"], "always_on", Some(work.always_on.into()))
     })?;
     Ok(())
 }
@@ -3143,13 +3152,18 @@ mod tests {
             Config::load_file(&path).unwrap().hub_work,
             HubWorkConfig {
                 max_permission: PermissionMode::FullAccess,
+                always_on: false,
             }
         );
-        let path = write(home.path(), "[hub_work]\nmax_permission = \"auto_edit\"\n");
+        let path = write(
+            home.path(),
+            "[hub_work]\nmax_permission = \"auto_edit\"\nalways_on = true\n",
+        );
         assert_eq!(
             Config::load_file(&path).unwrap().hub_work,
             HubWorkConfig {
                 max_permission: PermissionMode::AutoEdit,
+                always_on: true,
             }
         );
         let path = write(home.path(), "[hub_work]\nmax_permission = \"root\"\n");
@@ -3165,6 +3179,7 @@ mod tests {
         let path = write(home.path(), "# mine\n[log]\nlevel = \"debug\"\n");
         let off = HubWorkConfig {
             max_permission: PermissionMode::Ask,
+            always_on: true,
         };
         set_hub_work(&path, off).unwrap();
         let config = Config::load_file(&path).unwrap();

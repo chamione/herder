@@ -1,7 +1,9 @@
 //! Sessions the hub places on the best machine (`docs/specs/personal-agent.md`, It runs on
 //! the best machine): a person, or their agent through its host, asks for a session with
-//! `place_session`, and the hub picks the host as it picks one for a scheduled run or a child
-//! with `needs` ([`Schedules::place_for`]), sends it the session to create, and follows it.
+//! `place_session`, and the hub picks the host by the rules it picks one for a scheduled run
+//! or a child with `needs` by ([`Schedules::place_for`]), but among every connected machine the
+//! person is on, marked 24/7 or not, and whatever the hub's integrations
+//! ([`Machines::Usable`]); it sends it the session to create, and follows it.
 //!
 //! Each turn of [`Placements::run`], every [`TICK`] and on every change, each waiting request
 //! goes to the host the placement picks, which creates the session as the person and answers.
@@ -27,7 +29,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
-use super::schedules::{OFF, OFFER_TIMEOUT, Schedules, Work};
+use super::schedules::{Machines, OFFER_TIMEOUT, Schedules, Work};
 use crate::auth::Auth;
 use crate::fanout::Fanout;
 
@@ -117,7 +119,7 @@ impl Placements {
                 needs: &request.spec.needs,
                 person: Some(&request.placement.person_id),
             };
-            match self.schedules.place_for(work, &passed) {
+            match self.schedules.place_for(Machines::Usable, work, &passed) {
                 Ok(host) => {
                     let start = PlacedSessionStart {
                         placement_id: request.placement.placement_id.clone(),
@@ -199,9 +201,6 @@ impl Placements {
     /// Takes `by`'s request for a session on the best machine and places it at once if a host
     /// fits; the request as it then stands.
     fn place(&self, by: &UserId, spec: PlacementSpec) -> Result<CommandResult, ErrorInfo> {
-        if !self.schedules.enabled() {
-            return Err(error(ErrorCode::Unsupported, OFF.into()));
-        }
         if spec
             .prompt
             .as_deref()

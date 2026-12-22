@@ -2,8 +2,8 @@ import Herder
 import SwiftUI
 
 /// A machine's hub work, for its owners: the most the scheduled jobs and agents' work its hub
-/// sends it may do there. Which machines get that work is ticked in the hub's Scheduled jobs
-/// integration. A change goes to the
+/// sends it may do there. Which machines get that work is their 24/7 mark, which a change
+/// keeps as it is. A change goes to the
 /// machine, which writes it to its config and tells its hub at once; on a refusal, this goes
 /// back to what the machine has.
 @MainActor @Observable
