@@ -198,16 +198,15 @@ async fn skills_on_the_hub_reach_every_host_and_stay_while_it_is_down() {
     // The studio has its own skill of the same name: the hub's copy wins.
     b.run(put("grilling", "The studio's own")).await.unwrap();
     b.link(&hub);
+    // The disabled skill is kept, unlinked. The mirror writes skills one by one, so wait for
+    // all of it.
     until("the studio mirrors the hub", || {
         linked(&b.dir) == ["grilling"]
+            && b.dir.join("skills/notes").is_dir()
             && std::fs::read_to_string(b.dir.join("skills/grilling/SKILL.md"))
                 .is_ok_and(|text| text.contains("Grill the plan"))
     })
     .await;
-    assert!(
-        b.dir.join("skills/notes").is_dir(),
-        "a disabled skill is kept, unlinked"
-    );
 
     // A put through the laptop is on the laptop when answered, then on the hub and the studio.
     a.run(put("deploy", "Ship it")).await.unwrap();
