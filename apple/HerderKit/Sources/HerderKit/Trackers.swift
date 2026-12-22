@@ -31,8 +31,8 @@ extension Tracker {
     /// Its tile in Integrations.
     var integration: Integration {
         switch self {
-        case .basecamp: Integration(id: "com.basecamp", name: "Basecamp", logo: "basecamp", brand: 0x1D2D35, installs: nil)
-        case .jira: Integration(id: "com.atlassian.jira", name: "Jira", logo: "jira", brand: 0x0052CC, installs: nil)
+        case .basecamp: Integration.basecamp
+        case .jira: Integration.jira
         }
     }
 }

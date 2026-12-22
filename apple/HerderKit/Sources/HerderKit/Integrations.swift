@@ -30,6 +30,10 @@ struct Integration: Identifiable, Hashable {
         Integration(id: "com.pagerduty", name: "PagerDuty", logo: "pagerduty", brand: 0x06AC38, installs: nil),
     ]
 
+    /// Basecamp's and Jira's tiles: each has its own row (`Trackers.swift`), not the catalog's.
+    static let basecamp = Integration(id: "com.basecamp", name: "Basecamp", logo: "basecamp", brand: 0x1D2D35, installs: nil)
+    static let jira = Integration(id: "com.atlassian.jira", name: "Jira", logo: "jira", brand: 0x0052CC, installs: nil)
+
     /// The integration a bot of `kind` belongs to.
     static func of(_ kind: BotKind) -> Integration? {
         catalog.first { $0.installs == kind }
