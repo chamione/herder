@@ -34,10 +34,17 @@ const MAX_BYTES: u64 = 64 * 1024 * 1024;
 struct Line {
     family: &'static str,
     detail: Option<&'static str>,
+    /// The model `(id, name)` offered while models.dev lists none of the family, for a line
+    /// limited to some accounts that it may leave out.
+    fallback: Option<(&'static str, &'static str)>,
 }
 
 const fn line(family: &'static str, detail: Option<&'static str>) -> Line {
-    Line { family, detail }
+    Line {
+        family,
+        detail,
+        fallback: None,
+    }
 }
 
 /// What herder offers of each provider: the models.dev provider whose models its CLI takes,
@@ -62,6 +69,12 @@ const CURATED: &[Curated] = &[
             line("claude-opus", None),
             line("claude-sonnet", Some("Fast, for everyday work")),
             line("claude-fable", None),
+            // Verified organizations only; models.dev does not list it.
+            Line {
+                family: "claude-mythos",
+                detail: Some("Verified organizations only"),
+                fallback: Some(("claude-mythos-5-2", "Claude Mythos 5.2")),
+            },
             line("claude-haiku", Some("Fastest")),
         ],
     },
@@ -207,19 +220,27 @@ impl Catalog {
             let Some(source) = self.0.get(curated.source) else {
                 continue;
             };
-            let newest: Vec<ProviderModel> = curated
+            let lines: Vec<ProviderModel> = curated
                 .lines
                 .iter()
                 .filter_map(|line| {
-                    let model = newest(source, line.family)?;
+                    let (id, name) = match newest(source, line.family) {
+                        Some(model) => (model.id.as_str(), model.name.as_str()),
+                        None => line.fallback?,
+                    };
                     Some(ProviderModel {
-                        id: format!("{}{}", curated.prefix, model.id),
-                        name: model.name.clone(),
+                        id: format!("{}{id}", curated.prefix),
+                        name: name.to_owned(),
                         detail: line.detail.map(str::to_owned),
                     })
                 })
                 .collect();
-            if newest.is_empty() {
+            // Fallbacks alone are no catalog: the bundled list serves better.
+            if !curated
+                .lines
+                .iter()
+                .any(|line| newest(source, line.family).is_some())
+            {
                 continue;
             }
             let aliases = curated
@@ -230,7 +251,7 @@ impl Catalog {
                     name: (*name).to_owned(),
                     detail: detail.map(str::to_owned),
                 });
-            offered.insert(curated.provider.clone(), aliases.chain(newest).collect());
+            offered.insert(curated.provider.clone(), aliases.chain(lines).collect());
         }
         offered
     }
@@ -397,8 +418,16 @@ mod tests {
                 "claude-opus-5-6",
                 "claude-sonnet-5-6",
                 "claude-fable-5-2",
+                "claude-mythos-5-2",
                 "claude-haiku-5-5"
             ]
+        );
+        // models.dev lists no Mythos, which verified organizations still get.
+        let mythos = &offered[&Provider::Claude][4];
+        assert_eq!(mythos.name, "Claude Mythos 5.2");
+        assert_eq!(
+            mythos.detail.as_deref(),
+            Some("Verified organizations only")
         );
         assert_eq!(offered[&Provider::Claude][0].name, "Claude Opus (latest)");
         assert_eq!(offered[&Provider::Claude][2].name, "Claude Sonnet 5.6");
@@ -445,6 +474,19 @@ mod tests {
     }
 
     #[test]
+    fn a_mythos_models_dev_lists_replaces_the_fallback() {
+        let json = r#"{"anthropic": {"models": {
+            "claude-mythos-6": {"id": "claude-mythos-6", "name": "Claude Mythos 6",
+                "family": "claude-mythos", "release_date": "2027-01-01"}
+        }}}"#;
+        let offered = Catalog::parse(json).unwrap().offered();
+        assert_eq!(
+            ids(&offered[&Provider::Claude]),
+            ["opus", "claude-mythos-6"]
+        );
+    }
+
+    #[test]
     fn a_model_herder_cannot_read_is_skipped() {
         let json = r#"{"anthropic": {"models": {
             "claude-opus-9": {"id": "claude-opus-9", "name": "Claude Opus 9",
@@ -452,8 +494,13 @@ mod tests {
             "broken": {"id": 7}
         }}}"#;
         let offered = Catalog::parse(json).unwrap().offered();
-        assert_eq!(ids(&offered[&Provider::Claude]), ["opus", "claude-opus-9"]);
+        assert_eq!(
+            ids(&offered[&Provider::Claude]),
+            ["opus", "claude-opus-9", "claude-mythos-5-2"]
+        );
         assert!(Catalog::parse("not json").is_err());
+        let empty = Catalog::parse(r#"{"anthropic": {"models": {}}}"#).unwrap();
+        assert!(empty.offered().is_empty());
     }
 
     /// Serves `body` once over HTTP on a local port, as models.dev would.
