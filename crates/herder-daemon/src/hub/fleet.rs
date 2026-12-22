@@ -720,9 +720,10 @@ impl Backend for Fleet {
             }
             CommandBody::GetTaskSettings { .. }
             | CommandBody::SetTaskSettings { .. }
-            | CommandBody::ListTasks => return self.tasks.command(command).await,
+            | CommandBody::ListTasks
+            | CommandBody::ListTrackerProjects { .. } => return self.tasks.command(command).await,
             // Starting a task by hand is P42.6's.
-            CommandBody::ListTrackerProjects { .. } | CommandBody::StartTask { .. } => {
+            CommandBody::StartTask { .. } => {
                 return Err(error(
                     ErrorCode::Unsupported,
                     "Basecamp and Jira tasks are not available on this hub yet".into(),
