@@ -36,7 +36,7 @@
     <p class="eyebrow">privacy</p>
     <h1 class="big">herder collects nothing you did not turn on.</h1>
     <p class="sub">herder is open-source software you run on your own machines. There is no herder account and no herder server: the apps and the terminal UI talk only to the daemons and the hub you run. Unless you turn on sharing diagnostics, nothing about how you use herder leaves your machines. This page says what does, and when.</p>
-    <p class="fine">Last updated 27 November 2026. It covers the herder daemon and CLI, the Mac and iPhone apps, and this website.</p>
+    <p class="fine">Last updated 22 December 2026. It covers the herder daemon and CLI, the Mac and iPhone apps, and this website.</p>
 
     <h2>What stays with you</h2>
     <ul>
@@ -59,6 +59,7 @@
     <h2>Other connections herder makes</h2>
     <ul>
       <li><strong>Updates:</strong> the daemon fetches herder releases from GitHub, and asks the npm registry for the latest version of the vendor CLIs it runs. These requests carry no data of yours.</li>
+      <li><strong>Models and prices:</strong> at most once a day, the daemon downloads the public model list from models.dev, so its model pickers and cost estimates follow new models without a herder update. The request carries no data of yours.</li>
       <li><strong>Integrations you turn on:</strong> if you connect a Slack or Telegram bot, or add MCP servers, herder talks to those services on your behalf, under their terms.</li>
       <li><strong>The coding agents themselves</strong> talk to their vendors (Anthropic, OpenAI, Cursor and others) under those vendors' own privacy policies, exactly as they do without herder.</li>
     </ul>

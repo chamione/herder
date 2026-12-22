@@ -15,6 +15,7 @@ pub mod logging;
 pub mod login;
 pub mod mcp;
 mod migrate;
+mod models;
 mod needs;
 pub mod projects;
 pub mod providers;
@@ -384,6 +385,11 @@ pub async fn serve(
         let shutdown = shutdown.clone();
         async move { providers.run(shutdown).await }
     });
+    tokio::spawn(models::run(
+        data_dir.root().join("models.json"),
+        providers.clone(),
+        shutdown.clone(),
+    ));
     let fingerprint = tls.fingerprint().to_owned();
     let server = ws::Server::new(
         tls,

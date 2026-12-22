@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use herder_adapters::claude::Cli;
-use herder_protocol::{ErrorCode, ErrorInfo, HostNeed, Provider, ProviderStatus};
+use herder_protocol::{ErrorCode, ErrorInfo, HostNeed, Provider, ProviderModel, ProviderStatus};
 use portable_pty::CommandBuilder;
 use tracing::{debug, warn};
 
@@ -78,6 +78,8 @@ struct Inner {
     recipes: HashMap<Provider, InstallRecipe>,
     /// The newest release of each provider, as last checked.
     latest: Mutex<HashMap<Provider, String>>,
+    /// The models each provider's pickers offer, from the live catalog ([`crate::models`]).
+    models: Mutex<HashMap<Provider, Vec<ProviderModel>>>,
     /// Each provider's last probe and the binary it ran, so an unchanged one is not run again.
     probed: Mutex<HashMap<Provider, Probed>>,
     current: Mutex<Vec<ProviderStatus>>,
@@ -136,6 +138,7 @@ impl Providers {
             clis,
             recipes,
             latest: Mutex::new(HashMap::new()),
+            models: Mutex::new(HashMap::new()),
             probed: Mutex::new(HashMap::new()),
             current: Mutex::new(Vec::new()),
             needs: Mutex::new(Vec::new()),
@@ -153,6 +156,7 @@ impl Providers {
         let mut recipes = self.inner.recipes.clone();
         recipes.insert(provider, recipe);
         let latest = lock(&self.inner.latest).clone();
+        let models = lock(&self.inner.models).clone();
         let current = lock(&self.inner.current).clone();
         let fanout = lock(&self.inner.fanout).clone();
         let providers = Self {
@@ -161,6 +165,7 @@ impl Providers {
                 clis: self.inner.clis.clone(),
                 recipes,
                 latest: Mutex::new(latest),
+                models: Mutex::new(models),
                 probed: Mutex::new(HashMap::new()),
                 current: Mutex::new(current),
                 needs: Mutex::new(Vec::new()),
@@ -177,6 +182,12 @@ impl Providers {
         lock(&self.inner.latest).insert(provider, version.to_owned());
         self.refresh();
         self
+    }
+
+    /// Offers `models` in each provider's pickers, and announces a change.
+    pub fn set_models(&self, models: HashMap<Provider, Vec<ProviderModel>>) {
+        *lock(&self.inner.models) = models;
+        self.refresh();
     }
 
     /// Announces later probes through `fanout`.
@@ -216,19 +227,23 @@ impl Providers {
     /// a change.
     pub fn refresh(&self) {
         let latest = lock(&self.inner.latest).clone();
+        let models = lock(&self.inner.models).clone();
         let next = accounts::PROVIDERS
             .iter()
             .map(|provider| {
                 let cli = self.inner.clis.get(provider).copied().unwrap_or_default();
                 let version = self.version(provider);
-                status(
-                    provider,
-                    version,
-                    &self.inner.binaries,
-                    cli,
-                    &self.inner.recipes,
-                    latest.get(provider),
-                )
+                ProviderStatus {
+                    models: models.get(provider).cloned().unwrap_or_default(),
+                    ..status(
+                        provider,
+                        version,
+                        &self.inner.binaries,
+                        cli,
+                        &self.inner.recipes,
+                        latest.get(provider),
+                    )
+                }
             })
             .collect();
         let mut current = lock(&self.inner.current);
@@ -828,6 +843,22 @@ mod tests {
         assert_eq!(claude.binary.as_deref(), Some(path.to_str().unwrap()));
         assert!(claude.can_install);
         assert!(claude.can_update);
+    }
+
+    #[test]
+    fn each_status_offers_its_providers_catalog_models() {
+        let tmp = tempfile::tempdir().unwrap();
+        let binaries = HashMap::from([(Provider::Claude, tmp.path().join("no-such-claude"))]);
+        let providers = Providers::new(binaries, Clis::new());
+        assert!(of(&providers, &Provider::Claude).models.is_empty());
+        let opus = ProviderModel {
+            id: "opus".into(),
+            name: "Claude Opus (latest)".into(),
+            detail: None,
+        };
+        providers.set_models(HashMap::from([(Provider::Claude, vec![opus.clone()])]));
+        assert_eq!(of(&providers, &Provider::Claude).models, [opus]);
+        assert!(of(&providers, &Provider::Codex).models.is_empty());
     }
 
     #[test]
