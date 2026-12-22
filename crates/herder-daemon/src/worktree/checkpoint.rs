@@ -133,7 +133,8 @@ pub async fn snapshot(
 }
 
 /// Pushes `session_id`'s checkpoints to `origin`, or bundles its checkpoint after `turn_id`
-/// when it cannot.
+/// when it cannot. Its checkpoints for children on other machines are left to
+/// [`push_spawn`]: pushing one here too races that push, and `origin` refuses one of them.
 pub async fn publish(
     config: &Config,
     worktree: &Path,
@@ -142,6 +143,7 @@ pub async fn publish(
 ) -> Result<Published, Error> {
     if git(worktree, ["remote", "get-url", "origin"]).await.is_ok() {
         let refspec = format!("refs/herder/{session_id}/*:refs/herder/{session_id}/*");
+        let spawns = format!("^refs/herder/{session_id}/spawn-*");
         let env = [("GIT_TERMINAL_PROMPT", OsStr::new("0"))];
         let push = run(
             worktree,
@@ -152,6 +154,7 @@ pub async fn publish(
                 "--quiet",
                 "origin",
                 &refspec,
+                &spawns,
             ],
             &env,
         );
