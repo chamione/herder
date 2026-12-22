@@ -113,6 +113,11 @@ struct TranscriptBlockView: View {
             ArtifactBlock(artifact: artifact, fleet: fleet, key: key)
         case .agents(_, let agents):
             NativeAgentGroup(agents: agents, fleet: fleet, key: key)
+        case .children(_, let children) where fleet.isPersonalAgent(key):
+            // The person's agent's children are its helpers, a card each.
+            VStack(spacing: Space.p8) {
+                ForEach(children, id: \.sessionId) { HelperCard(child: $0, fleet: fleet, parent: key, open: open) }
+            }
         case .children(_, let children):
             ChildrenCard(children: children, fleet: fleet, parent: key, open: open)
         case .report(let report):

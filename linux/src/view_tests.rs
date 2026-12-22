@@ -5179,3 +5179,167 @@ fn a_member_sees_the_jobs_without_changing_them() {
         assert!(!texts.iter().any(|t| t == absent), "{absent} in {texts:?}");
     }
 }
+
+/// The window over [`crate::screenshots::agent_fleet`], the hub answering
+/// `get_personal_agent` with Juniper, and every command it sends.
+fn agent_window(owner: bool) -> (MainWindow, Sent) {
+    use herder_protocol::{PersonalAgent, Role};
+    adw::init().expect("libadwaita initializes");
+    let window = MainWindow::new(None);
+    let sent: Sent = Rc::default();
+    let log = Rc::clone(&sent);
+    window.set_sender(Rc::new(move |host_id, command| {
+        log.borrow_mut().push((host_id, command.clone()));
+        Box::pin(async move {
+            Ok(match command {
+                CommandBody::GetPersonalAgent
+                | CommandBody::SetPersonalAgentName { .. }
+                | CommandBody::SetPersonalAgentDefaults { .. } => CommandResult::PersonalAgent {
+                    agent: PersonalAgent {
+                        name: "Juniper".into(),
+                        named: true,
+                        default_name: "Collie".into(),
+                        prompt: "Merge once CI is green.".into(),
+                        session: None,
+                        waiting: None,
+                    },
+                },
+                _ => CommandResult::Applied,
+            })
+        })
+    }));
+    let (mut fleet, updates) = crate::screenshots::agent_fleet();
+    if !owner {
+        for machine in &mut fleet {
+            machine.role = Some(Role::Member);
+        }
+    }
+    window.show_machines(&fleet);
+    for (key, update) in &updates {
+        window.apply(key, update);
+    }
+    window.present();
+    settle(Duration::from_millis(200));
+    window.flush();
+    (window, sent)
+}
+
+#[gtk::test]
+fn the_personal_agent_is_pinned_by_name_and_its_helper_is_left_out() {
+    let (window, sent) = agent_window(true);
+    assert!(
+        sent.borrow()
+            .contains(&(HostId::new("hub"), CommandBody::GetPersonalAgent))
+    );
+    window.pick_for_test(crate::lists::Section::Chats);
+    window.flush();
+    let texts = window.list_texts();
+    assert_eq!(
+        texts.first().map(String::as_str),
+        Some("Juniper"),
+        "{texts:?}"
+    );
+    assert!(has(&texts, "Runs your work"), "{texts:?}");
+    window.pick_for_test(crate::lists::Section::Board);
+    window.flush();
+    let texts = window.list_texts();
+    assert_eq!(
+        texts.first().map(String::as_str),
+        Some("Juniper"),
+        "{texts:?}"
+    );
+    assert!(has(&texts, "Dark theme for settings"), "{texts:?}");
+    // The session's summary, under its title.
+    assert!(has(&texts, "Adds a dark theme"), "{texts:?}");
+    assert!(!has(&texts, "Fix the settings padding"), "{texts:?}");
+}
+
+#[gtk::test]
+fn a_helper_is_a_card_in_its_agents_transcript_that_promotes_it() {
+    let (window, sent) = agent_window(true);
+    window.open(&SessionKey {
+        host_id: HostId::new("h1"),
+        session_id: SessionId::new("s-agent"),
+    });
+    settle(Duration::from_millis(200));
+    let view = window.session_view();
+    let texts = view.transcript_texts();
+    assert!(has(&texts, "Fix the settings padding"), "{texts:?}");
+    assert!(
+        has(&texts, "Fixes the settings page's padding"),
+        "{texts:?}"
+    );
+    sent.borrow_mut().clear();
+    view.click_in_transcript("Promote");
+    settle(Duration::from_millis(100));
+    assert_eq!(
+        *sent.borrow(),
+        [(
+            HostId::new("h1"),
+            CommandBody::PromoteSession {
+                session_id: SessionId::new("s-helper")
+            }
+        )]
+    );
+    view.click_in_transcript("Open");
+    settle(Duration::from_millis(100));
+    assert_eq!(
+        window.session_view().key().map(|key| key.session_id),
+        Some(SessionId::new("s-helper"))
+    );
+}
+
+#[gtk::test]
+fn the_hubs_page_names_the_agent_and_owners_set_its_defaults() {
+    let (window, sent) = agent_window(true);
+    window.open_hub_for_test(&HostId::new("hub"));
+    settle(Duration::from_millis(200));
+    let texts = window.hub_page_texts();
+    assert!(
+        has(&texts, "Your agent's name (default: Collie)"),
+        "{texts:?}"
+    );
+    assert!(texts.iter().any(|text| text == "Juniper"), "{texts:?}");
+    assert!(has(&texts, "Agent prompt"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Collie"), "{texts:?}");
+    sent.borrow_mut().clear();
+    let page = window.hub_page_for_test().expect("the hub's page");
+    let mut entries: Vec<adw::EntryRow> = Vec::new();
+    crate::window::find_all_for_test(page.upcast_ref(), &mut entries);
+    let name = entries
+        .iter()
+        .find(|entry| entry.title().starts_with("Your agent's name"))
+        .expect("the name");
+    // An empty name goes back to the hub's default.
+    name.set_text("  ");
+    name.emit_by_name::<()>("apply", &[]);
+    settle(Duration::from_millis(100));
+    assert!(
+        sent.borrow().contains(&(
+            HostId::new("hub"),
+            CommandBody::SetPersonalAgentName { name: None }
+        )),
+        "{:?}",
+        sent.borrow()
+    );
+}
+
+#[gtk::test]
+fn a_member_sees_no_defaults_to_change() {
+    let (window, _) = agent_window(false);
+    window.open_hub_for_test(&HostId::new("hub"));
+    settle(Duration::from_millis(200));
+    let page = window.hub_page_for_test().expect("the hub's page");
+    let mut groups: Vec<adw::PreferencesGroup> = Vec::new();
+    crate::window::find_all_for_test(page.upcast_ref(), &mut groups);
+    let defaults = groups
+        .iter()
+        .find(|group| group.title() == "Every agent on this hub")
+        .expect("the defaults");
+    assert!(!defaults.is_visible());
+    assert!(
+        groups
+            .iter()
+            .any(|group| group.title() == "Personal agent" && group.is_visible())
+    );
+}

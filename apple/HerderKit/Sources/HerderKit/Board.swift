@@ -348,6 +348,10 @@ struct BoardView: View {
             // Only while a machine is not connected, on every device: the header's status keeps
             // to the tasks.
             ConnectionLine(machines: lists.machines.filter { !$0.hub }).taskListRow()
+            // The person's agent, pinned above everything.
+            if query.isEmpty && PersonalAgentRow.shows(fleet) {
+                PersonalAgentRow(fleet: fleet, selection: selection).taskListRow()
+            }
             #if os(iOS)
             if selection == nil {
                 // The phone shows no draft cards beside the Board, as the iPad and the Mac do.
@@ -769,6 +773,14 @@ private struct TaskRow: View {
                         .accessibilityAction { open() }
                     if !large { trailing }
                 }
+                // What the session is about, under its title.
+                if let summary = tree.lead.summary, !summary.isEmpty {
+                    Text(summary)
+                        .font(Theme.body)
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
+                }
                 HStack(spacing: 4) {
                     if !line.isEmpty {
                         Text(line)
@@ -857,7 +869,7 @@ private struct TaskRow: View {
 /// How a task list opens a session: into `selection` on the Mac and iPad, else pushed onto the
 /// tab's `path` on the iPhone, where a NavigationLink in the row never fires; `nil` when neither
 /// is given.
-private func sessionOpener(selection: Binding<SessionKey?>?, path: Binding<[NavRoute]>?) -> ((SessionKey) -> Void)? {
+func sessionOpener(selection: Binding<SessionKey?>?, path: Binding<[NavRoute]>?) -> ((SessionKey) -> Void)? {
     if let selection { return { selection.wrappedValue = $0 } }
     if let path { return { path.wrappedValue.append(.session($0)) } }
     return nil

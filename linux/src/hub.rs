@@ -471,6 +471,8 @@ struct HubState {
     hub_page: Option<hub_page::HubPage>,
     /// The newest herder release, once asked.
     latest: Option<String>,
+    /// Told what the hub says of the person's agent, from a hub's page.
+    on_agent: Option<Rc<dyn Fn(herder_protocol::PersonalAgent)>>,
 }
 
 impl HubPage {
@@ -571,6 +573,11 @@ impl HubPage {
     pub fn set_ops(&self, ops: Rc<dyn MachineOps>) {
         self.sections.set_ops(Rc::clone(&ops));
         self.machines.set_ops(ops);
+    }
+
+    /// What a hub's page tells of the person's agent once the hub answers.
+    pub fn set_on_agent(&self, on_agent: Rc<dyn Fn(herder_protocol::PersonalAgent)>) {
+        self.state.borrow_mut().on_agent = Some(on_agent);
     }
 
     pub fn set_sender(&self, sender: Sender) {
@@ -872,8 +879,11 @@ impl HubPage {
             }
             group.upcast()
         });
-        let sender = self.state.borrow().sender.clone();
-        let page = hub_page::HubPage::new(host_id.clone(), sender, card);
+        let (sender, on_agent) = {
+            let state = self.state.borrow();
+            (state.sender.clone(), state.on_agent.clone())
+        };
+        let page = hub_page::HubPage::new(host_id.clone(), sender, card, on_agent);
         self.pop_to_root();
         let settings = crate::design::icon_button("emblem-system-symbolic", "Machine settings");
         let (opener, hub) = (self.clone(), host_id.clone());

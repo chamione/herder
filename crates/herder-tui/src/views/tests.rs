@@ -3215,3 +3215,11 @@ fn tabs_in_prompts_and_answers_show_as_four_spaces() {
         assert!(shown.contains(text), "{text:?} in\n{shown}");
     }
 }
+
+#[test]
+fn the_personal_agent_is_pinned_and_its_helper_is_a_card() {
+    let mut app = fake::personal_agent();
+    app.open = Some(fake::key("v", "a1"));
+    app.focus = Focus::Transcript;
+    narrow_and_wide("personal_agent", &mut app);
+}

@@ -55,6 +55,12 @@ apple = "TaskListRow"
 linux = "linux/src/window.rs:task_row"
 
 [[screen]]
+id = "personal-agent-row"
+name = "The personal agent's row, pinned at the top of the Board and the chats"
+apple = "PersonalAgentRow"
+linux = "linux/src/personal_agent.rs:row"
+
+[[screen]]
 id = "request-card"
 name = "Approval and question card"
 apple = "RequestCard"
@@ -199,6 +205,12 @@ apple = "ChildrenCard"
 linux = "linux/src/children.rs:card"
 
 [[screen]]
+id = "helper-card"
+name = "A personal agent's helper card: Open, or Promote to a session of its own"
+apple = "HelperCard"
+linux = "linux/src/personal_agent.rs:helper_card"
+
+[[screen]]
 id = "agents-reported"
 name = "Agents reported line"
 apple = "AgentsReported"
@@ -279,6 +291,12 @@ id = "hub-page"
 name = "A hub's page: overview, secrets, logins, usage"
 apple = "HubPage"
 linux = "linux/src/hub_page.rs:HubPage"
+
+[[screen]]
+id = "personal-agent-settings"
+name = "A hub's Personal agent: your agent's name, and for owners the default name and agent prompt"
+apple = "PersonalAgentSection"
+linux = "linux/src/personal_agent.rs:Settings"
 
 [[screen]]
 id = "hub-secrets"

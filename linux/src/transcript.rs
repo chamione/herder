@@ -49,6 +49,11 @@ pub struct Context<'a> {
     pub open_agent: &'a Rc<dyn Fn(ItemId)>,
     /// Opens the inspector on the session's agents, the child's reports open.
     pub show_agents: &'a Rc<dyn Fn(SessionId)>,
+    /// Whether the session is the person's agent, whose children are its helpers, a card
+    /// each.
+    pub agent: bool,
+    /// Makes a helper of the agent a session of its own.
+    pub promote: Rc<dyn Fn(SessionId)>,
 }
 
 /// What an entry's drawing depends on beyond the entry itself, which never changes: a
@@ -181,6 +186,14 @@ pub fn entry(cx: &Context, entry: &Entry) -> Option<gtk::Widget> {
             label.add_css_class("notice");
             label.upcast()
         }
+        Entry::Child { session_id, task } if cx.agent => crate::personal_agent::helper_card(
+            session_id,
+            task,
+            cx.heads,
+            cx.open_child,
+            &cx.promote,
+        )
+        .upcast(),
         Entry::Child { .. } => {
             let children = crate::children::run(&cx.session.entries, at?)?;
             crate::children::card(&children, cx.heads, cx.open_child).upcast()

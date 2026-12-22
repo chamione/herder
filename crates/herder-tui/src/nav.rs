@@ -288,6 +288,7 @@ impl App {
                 })
                 .map(|(key, _)| key)
                 .collect(),
+            Row::Agent => Vec::new(),
             Row::Chats => listed
                 .filter(|(key, _)| self.is_chat(key))
                 .map(|(key, _)| key)
@@ -445,7 +446,7 @@ impl App {
         let depth = |row: &Row| match row {
             Row::Session { depth, .. } => depth + 2,
             Row::Host { .. } => 1,
-            Row::Machine(_) | Row::Project(_) | Row::Chats => 0,
+            Row::Machine(_) | Row::Project(_) | Row::Chats | Row::Agent => 0,
         };
         let own = depth(&rows[at]);
         if let Some(parent) = rows[..at].iter().rev().find(|row| depth(row) < own) {

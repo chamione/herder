@@ -93,6 +93,8 @@ pub enum Origin {
     RemoteAccess(crate::remote_access::Sent),
     /// A command of the web artifacts screen.
     WebArtifacts(crate::web_artifacts::Sent),
+    /// A personal agent command to the hub.
+    Agent(crate::personal_agent::Sent),
     /// Fetching a transcript's image: which one, its file name, and whether to open it or
     /// only save it.
     Image {
@@ -585,6 +587,7 @@ impl App {
             Origin::Diagnostics(sent) => return self.diagnostics_sent(sent, result),
             Origin::Secrets(sent) => return self.secrets_sent(sent, result),
             Origin::HubUsage(sent) => self.hub_usage_sent(sent, result),
+            Origin::Agent(sent) => self.agent_sent(sent, result),
             Origin::RemoteAccess(sent) => return self.remote_access_sent(sent, result),
             Origin::WebArtifacts(sent) => return self.web_artifacts_sent(sent, result),
             Origin::Supply(sent) => return self.supply_sent(sent, result),

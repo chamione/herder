@@ -312,6 +312,37 @@ The owner has not reviewed these yet. Change them here before they are built:
 - **Scheduled runs.** When a host reports a run done or failed, the agent of the person who
   created the job gets a note, keyed `herder-run:<run>`. Missed runs are not reported.
 
+### Decided in P39.7
+
+- No client-core change: `Machine.person_id`, `SessionHead.personal_agent` and
+  `SessionHead.summary` already carry what the apps need, and each app sends the personal
+  agent commands to its hub itself.
+- The agent's session is the newest live session any connected machine lists with
+  `personal_agent` equal to that machine's `person_id` (the TUI also takes
+  `PersonalAgent.session` when no listing is marked). Only a connected hub that knows the
+  device as a person gives an agent. Its subtree (the agent and every helper below it) is left
+  out of every list; the agent is pinned instead.
+- Where it is pinned: at the top of the Board (Sessions) and the chats on the Mac, iPhone and
+  Linux, and at the top of the TUI's session tree. The row is the agent's name over its
+  summary; while no agent runs it says `Waiting: <the hub's reason>` and does not open.
+- The apps ask `get_personal_agent` when the hub connects, whenever the listed agent session
+  appears, goes or changes, when the hub's Personal agent settings open, and after each save
+  (whose answer is the agent). No polling: a changing wait reason shows once the agent
+  session changes or the settings open.
+- In the agent's transcript each `child_spawned` is a helper card: title, state and summary,
+  **Open** and **Promote**, which sends `promote_session` to the helper's machine. A promoted
+  helper loses its parent (`session_promoted`) and so shows in the lists. The TUI numbers its
+  cards: `/helper <n>` opens one, `/promote [n]` promotes it, or the open helper.
+- Settings live on the hub's page (Overview), under **Personal agent**: "Your agent's name",
+  blank for the hub's default (`set_personal_agent_name` with no name). Owners also see
+  **Every agent on this hub**: the default name and the agent prompt, saved together with
+  `set_personal_agent_defaults`. Members do not see the defaults. The TUI does it with
+  `/agent` (says the name), `/agent name [<name>]`, and for owners `/agent default <name>`
+  and `/agent prompt <text>`.
+- The summary shows on one line under the title of every session row on the Mac, iPhone and
+  Linux, and under each top-level session of the TUI's tree, where a second line is all the
+  sidebar has room for.
+
 ### Decided in P39.8
 
 - **Who reaches which agent.** On a host linked to a hub, every direct message and every

@@ -132,6 +132,8 @@ pub(super) struct Builder<'a> {
     pub previous: HashMap<&'a ItemId, Option<&'a ItemId>>,
     /// The session's listed children.
     pub children: HashMap<&'a SessionId, &'a Session>,
+    /// When the session is the person's agent, its helpers: each one's number and summary.
+    pub helpers: HashMap<SessionId, (usize, Option<String>)>,
     /// `account` and `model`, for a reply's footer.
     pub footer: (String, String),
     pub rows: Vec<Row>,
@@ -266,6 +268,9 @@ impl<'a> Builder<'a> {
                 let from = self.machines.get(from_host).map_or("", String::as_str);
                 self.rule(&format!("switched to {} (from {from})", self.machine));
             }
+            Entry::Child { session_id, task } if self.helpers.contains_key(session_id) => {
+                self.helper_card(session_id, task);
+            }
             Entry::Child { session_id, task } => {
                 self.start(false);
                 let child = self.children.get(session_id).copied();
@@ -329,6 +334,39 @@ impl<'a> Builder<'a> {
                 self.line(fit(Line::from(spans), self.width, ui.glyphs));
             }
         }
+    }
+
+    /// A helper card in the person's agent's transcript: the helper's number and title, what
+    /// it is doing, its summary, and the commands that open and promote it.
+    fn helper_card(&mut self, session_id: &SessionId, task: &str) {
+        let ui = self.ui;
+        let Some((n, summary)) = self.helpers.get(session_id).cloned() else {
+            return;
+        };
+        let child = self.children.get(session_id).copied();
+        let title = child.map_or_else(|| task.to_owned(), Session::title);
+        self.start(true);
+        let mut body = Vec::new();
+        // What it is doing while it works or waits on the person.
+        if let Some(child) = child.filter(|child| child.turn.is_some() || child.needs_user()) {
+            body.push(Line::from(tools::child_now(ui, child)));
+        }
+        if let Some(summary) = summary {
+            body.push(Line::from(Span::styled(summary, ui.muted())));
+        }
+        body.push(Line::from(Span::styled(
+            format!(
+                "/helper {n} opens it {} /promote {n} makes it a session",
+                ui.glyphs.separator.trim()
+            ),
+            ui.accent(),
+        )));
+        let title = vec![
+            Span::styled(format!("helper {n}"), ui.strong()),
+            Span::styled(ui.glyphs.separator, ui.muted()),
+            Span::styled(title, ui.text()),
+        ];
+        self.block(ui.theme.border, title, body);
     }
 
     /// A one-line item: `mark`, then `text` in `style`, cut to the pane.
@@ -546,6 +584,22 @@ pub(super) fn duration(seconds: i64) -> String {
     }
 }
 
+/// When `key` is the person's agent, its helpers by session: each one's number, as `/helper`
+/// and `/promote` take it, and its summary.
+fn helpers(app: &App, key: Option<&SessionKey>) -> HashMap<SessionId, (usize, Option<String>)> {
+    if key.is_none() || key != app.agent_key().as_ref() {
+        return HashMap::new();
+    }
+    app.helpers()
+        .into_iter()
+        .enumerate()
+        .map(|(at, helper)| {
+            let summary = app.head(&helper).and_then(|head| head.summary.clone());
+            (helper.session_id, (at + 1, summary))
+        })
+        .collect()
+}
+
 /// The transcript of `session` as rows `width` wide, with the items the cursor reaches.
 pub(crate) fn rows(app: &App, session: &Session, width: u16) -> (Vec<Row>, Vec<ItemId>) {
     let ui = app.ui();
@@ -618,6 +672,7 @@ pub(crate) fn rows(app: &App, session: &Session, width: u16) -> (Vec<Row>, Vec<I
         result_ids,
         previous,
         children,
+        helpers: helpers(app, key),
         footer: (account, session.model.clone()),
         rows: Vec::new(),
         items: Vec::new(),

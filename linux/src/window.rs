@@ -119,6 +119,10 @@ struct State {
     show: Option<Show>,
     /// The project settings open over the window.
     project_settings: Option<ProjectSettings>,
+    /// What the hub last said of the person's agent.
+    agent: Option<herder_protocol::PersonalAgent>,
+    /// The hub asked for the agent, and the agent session listed then: a change asks again.
+    agent_asked: Option<(HostId, Option<SessionKey>)>,
 }
 
 /// Tells the client which sessions of a machine the window shows: after a reconnect they
@@ -726,6 +730,9 @@ impl MainWindow {
     /// Where the session view's and the lists' commands go.
     pub fn set_sender(&self, sender: Sender) {
         self.state.borrow_mut().sender = Some(Rc::clone(&sender));
+        let window = self.clone();
+        self.hub
+            .set_on_agent(Rc::new(move |agent| window.took_agent(Some(agent))));
         self.hub.set_sender(Rc::clone(&sender));
         self.integrations.set_sender(Rc::clone(&sender));
         self.skills.set_sender(Rc::clone(&sender));
@@ -1009,6 +1016,51 @@ impl MainWindow {
         }
     }
 
+    /// Asks the person's hub for their agent when the hub connects and whenever the listed
+    /// agent session changes; forgets it while no hub is connected.
+    fn ask_agent(&self) {
+        let (hub, listed, sender) = {
+            let state = self.state.borrow();
+            let lists = Lists {
+                machines: &state.machines,
+                sessions: &state.sessions,
+            };
+            (
+                crate::personal_agent::hub(&state.machines).map(|hub| hub.host_id.clone()),
+                lists.agent().map(|task| task.key),
+                state.sender.clone(),
+            )
+        };
+        let Some(hub) = hub else {
+            let mut state = self.state.borrow_mut();
+            state.agent = None;
+            state.agent_asked = None;
+            return;
+        };
+        let asked = Some((hub.clone(), listed));
+        if self.state.borrow().agent_asked == asked {
+            return;
+        }
+        self.state.borrow_mut().agent_asked = asked;
+        let Some(sender) = sender else {
+            return;
+        };
+        let reply = sender(hub, CommandBody::GetPersonalAgent);
+        let window = self.clone();
+        glib::spawn_future_local(async move {
+            // Not shown when it fails: the row then goes by "Agent".
+            if let Ok(CommandResult::PersonalAgent { agent }) = reply.await {
+                window.took_agent(Some(agent));
+            }
+        });
+    }
+
+    /// Takes what the hub said of the person's agent.
+    pub fn took_agent(&self, agent: Option<herder_protocol::PersonalAgent>) {
+        self.state.borrow_mut().agent = agent;
+        self.queue_lists();
+    }
+
     /// Takes the client's machines, keeping what is open, and drops what the subscriptions
     /// said of sessions no longer listed.
     pub fn show_machines(&self, machines: &[Machine]) {
@@ -1032,6 +1084,7 @@ impl MainWindow {
             self.state.borrow_mut().opening = None;
             self.open(&key);
         }
+        self.ask_agent();
         self.hide_splash_when_ready();
         self.draft.show_machines(machines);
         self.hub.show(machines);
@@ -1170,12 +1223,22 @@ impl MainWindow {
         let unfolded = state.unfolded.clone();
         let archived_open = state.archived_open;
         let no_machines = state.machines.is_empty();
+        // The person's agent, pinned on the Board and the chats: running, or why it waits.
+        let pinned = matches!(section, Section::Board | Section::Chats)
+            && crate::personal_agent::hub(&state.machines).is_some();
+        let agent_name = state
+            .agent
+            .as_ref()
+            .map_or_else(|| "Agent".to_owned(), |agent| agent.name.clone());
+        let waiting = state.agent.as_ref().and_then(|agent| agent.waiting.clone());
+        let agent = view.agent.clone();
+        let pinned = pinned && (agent.is_some() || waiting.is_some());
         drop(state);
 
         while let Some(child) = self.list.first_child() {
             self.list.remove(&child);
         }
-        if view.requests.is_empty() && view.days.is_empty() && view.archived.is_empty() {
+        if view.requests.is_empty() && view.days.is_empty() && view.archived.is_empty() && !pinned {
             if no_machines {
                 self.empty.set_title("No machines yet");
                 self.empty.set_description(Some(
@@ -1219,6 +1282,19 @@ impl MainWindow {
             return;
         }
         self.list_stack.set_visible_child_name("list");
+        if pinned {
+            let card = crate::personal_agent::row(
+                &agent_name,
+                agent.as_ref(),
+                waiting.as_deref(),
+                agent.as_ref().map(|task| &task.key) == open.as_ref(),
+            );
+            if let Some(key) = agent.map(|task| task.key) {
+                let window = self.clone();
+                card.connect_row_activated(move |_, _| window.open(&key));
+            }
+            self.list.append(&card);
+        }
         if !view.requests.is_empty() {
             let heading = heading(&format!("Requests  {}", view.requests.len()));
             heading.add_css_class("attention");
@@ -1904,6 +1980,18 @@ fn task_row(task: &Task, now: Timestamp, open: bool, child: bool) -> gtk::ListBo
         top.append(&age);
     }
     text.append(&top);
+    // What the session is about, under its title.
+    if let Some(summary) = task.summary.as_ref().filter(|summary| !summary.is_empty()) {
+        let summary = gtk::Label::builder()
+            .label(summary)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .single_line_mode(true)
+            .build();
+        summary.add_css_class("summary");
+        summary.add_css_class("dim-label");
+        text.append(&summary);
+    }
     if !task.activity.is_empty() {
         let activity = gtk::Label::builder()
             .label(&task.activity)
@@ -2171,6 +2259,24 @@ impl MainWindow {
             collect_labels(row.upcast_ref(), &mut texts);
             texts.first().is_some_and(|first| first == name)
         })
+    }
+
+    /// Opens a hub's page from Hub, as its row does.
+    pub fn open_hub_for_test(&self, host_id: &HostId) {
+        self.pick(Section::Hub);
+        self.hub.open_hub(host_id);
+    }
+
+    /// Every label's text, and every entry's, on the page Hub shows.
+    pub fn hub_page_texts(&self) -> Vec<String> {
+        let mut texts = Vec::new();
+        if let Some(page) = self.hub.widget().visible_page() {
+            collect_labels(page.upcast_ref(), &mut texts);
+            let mut entries: Vec<adw::EntryRow> = Vec::new();
+            find_all(page.upcast_ref(), &mut entries);
+            texts.extend(entries.iter().map(|entry| entry.text().to_string()));
+        }
+        texts
     }
 
     /// The page Hub shows: itself, or a page it opened.

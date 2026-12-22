@@ -57,6 +57,8 @@ struct SessionSummary: Hashable, Identifiable {
     var origin: SessionOrigin?
     /// Whether events it missed are still on their way; see `SessionModel.catchingUp(to:)`.
     var catchingUp = false
+    /// What it is about, a sentence or two its machine wrote; `nil` until it has one.
+    var summary: String?
 }
 
 /// An approval or a question waiting on the user: the one its session pins, with how many

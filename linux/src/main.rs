@@ -89,6 +89,8 @@ mod new_session;
 #[cfg(target_os = "linux")]
 mod passage_comment;
 #[cfg(target_os = "linux")]
+mod personal_agent;
+#[cfg(target_os = "linux")]
 mod project_settings;
 #[cfg(target_os = "linux")]
 mod provider_logos;
