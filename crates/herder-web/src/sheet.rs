@@ -86,7 +86,7 @@ pub fn SectionHead(
     #[prop(optional)] count: Option<usize>,
 ) -> impl IntoView {
     view! {
-        <h2 class="section-head">
+        <h2 class="group-head">
             {title}
             {count.map(|n| view! { <span class="count">{n}</span> })}
         </h2>
@@ -104,7 +104,7 @@ pub fn Callout(
 ) -> impl IntoView {
     let role = if tone == "danger" { "alert" } else { "status" };
     view! {
-        <div class=format!("callout {tone}") role=role>
+        <div class=format!("banner {tone}") role=role>
             <strong>{title}</strong>
             <p>{message}</p>
             {children.map(|c| c())}

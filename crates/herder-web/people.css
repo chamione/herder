@@ -136,7 +136,7 @@
   gap: 6px;
 }
 
-.section-head {
+.group-head {
   font-size: 13px;
   font-weight: 650;
   color: var(--muted-foreground);
@@ -145,7 +145,7 @@
   gap: 6px;
 }
 
-.section-head .count {
+.group-head .count {
   font-weight: 500;
   color: var(--muted-foreground);
 }
@@ -396,21 +396,6 @@ select.value-menu,
   transform: translateX(16px);
 }
 
-button.small {
-  min-height: 30px;
-  padding: 0 10px;
-  font-size: 13px;
-}
-
-button.danger {
-  min-height: 36px;
-  padding: 0 14px;
-  border-radius: calc(var(--radius) - 2px);
-  font-weight: 550;
-  background: var(--destructive);
-  color: #fff;
-}
-
 button.danger-text {
   color: var(--destructive);
   font-weight: 550;
@@ -427,8 +412,8 @@ button:disabled {
 
 /* Callouts and confirmations */
 
-.callout,
-.confirm {
+.banner,
+.confirm-box {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -439,23 +424,23 @@ button:disabled {
   white-space: pre-line;
 }
 
-.callout.danger,
-.confirm {
+.banner.danger,
+.confirm-box {
   border-color: color-mix(in srgb, var(--destructive) 45%, var(--border));
   background: color-mix(in srgb, var(--destructive) 7%, var(--card));
 }
 
-.callout.warning {
+.banner.warning {
   border-color: color-mix(in srgb, var(--needs-you) 55%, var(--border));
   background: color-mix(in srgb, var(--needs-you) 9%, var(--card));
 }
 
-.callout.success {
+.banner.success {
   border-color: color-mix(in srgb, var(--online) 55%, var(--border));
   background: color-mix(in srgb, var(--online) 9%, var(--card));
 }
 
-.callout button {
+.banner button {
   align-self: flex-start;
 }
 

@@ -35,7 +35,7 @@ pub fn ConfirmBox(confirming: RwSignal<Option<Confirming>>) -> impl IntoView {
             let run = c.run;
             let label = c.title.clone();
             view! {
-                <div class="confirm" role="alertdialog" aria-label=label>
+                <div class="confirm-box" role="alertdialog" aria-label=label>
                     <strong>{c.title}</strong>
                     <p class="secondary-text">{c.detail}</p>
                     <div class="actions end">
