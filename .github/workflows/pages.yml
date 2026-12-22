@@ -11,6 +11,13 @@ name: pages
 # deploy, so a site-only deploy rebuilds them as they were and Pages only ever holds one
 # version's packages. A dispatched packages run that adds them to a release redeploys too.
 #
+# The web app is served at /app/: the release build of crates/herder-web attached to the
+# latest release (herder-web-VERSION.tar.gz), so its version is that release's. Its file names
+# carry content hashes, so a browser may cache them for good, while index.html, which names
+# them, must be fetched fresh. Pages sets no per-file headers (every file gets
+# `Cache-Control: max-age=600`), so the hashed names are what keep a new release from mixing
+# with an old one; its Content-Security-Policy is a <meta> tag for the same reason.
+#
 # With pkgs-run, the repos come from that tag's release run instead: release.yml dispatches
 # it as soon as the packages' install checks pass, before the Mac app is built and the GitHub
 # Release is out.
@@ -67,6 +74,21 @@ jobs:
             echo "serving the appcast of $tag"
           else
             echo "::warning::$tag has no appcast.xml, so the Mac app sees no update"
+          fi
+      - name: Add the web app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName || true)
+          if [ -n "$tag" ] && gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'herder-web-*.tar.gz' --dir "$RUNNER_TEMP/web"; then
+            mkdir _site/app
+            tar -xzf "$RUNNER_TEMP"/web/herder-web-*.tar.gz -C _site/app
+            test "$(basename "$RUNNER_TEMP"/web/herder-web-*.tar.gz)" = "herder-web-${tag#v}.tar.gz"
+            grep -q 'http-equiv="Content-Security-Policy"' _site/app/index.html
+            echo "serving the web app of $tag at /app/"
+          else
+            echo "::warning::$tag has no herder-web-*.tar.gz, so herder.sh/app/ serves nothing"
           fi
       - name: Add the package repos
         env:
