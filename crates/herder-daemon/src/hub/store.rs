@@ -49,7 +49,7 @@ mod trackers;
 mod usage;
 
 pub use secrets::{Grant, Sealed, SecretUse, SetDeleted};
-pub use trackers::TrackerLink;
+pub use trackers::{PickedTask, TaskRunSpec, TrackerLink};
 
 /// Migration `i` takes the schema from version `i` to `i + 1`. Append only.
 const MIGRATIONS: &[&str] = &[

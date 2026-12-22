@@ -346,22 +346,21 @@ impl HubStore {
     pub fn picked_task(&self, tracker: Tracker, task_id: &str) -> Result<Option<PickedTask>> {
         Ok(self
             .conn
-            .prepare_cached(
-                "SELECT tracker, task_id, tracker_project, project_id, url, title, picked_up_at
-                 FROM picked_tasks WHERE tracker = ?1 AND task_id = ?2",
-            )?
-            .query_row([tracker.as_str(), task_id], |row| {
-                Ok(PickedTask {
-                    tracker: tracker_from_row(row, 0)?,
-                    task_id: row.get(1)?,
-                    tracker_project: row.get(2)?,
-                    project_id: ProjectId::new(row.get::<_, String>(3)?),
-                    url: row.get(4)?,
-                    title: row.get(5)?,
-                    picked_up_at: row.get::<_, SqlTime>(6)?.0,
-                })
-            })
+            .prepare_cached(&format!("{PICKED} WHERE tracker = ?1 AND task_id = ?2"))?
+            .query_row([tracker.as_str(), task_id], picked_from_row)
             .optional()?)
+    }
+
+    /// Every task auto pickup took, the earliest picked up first: the queue each project's
+    /// **At once** lets into runs, and what Tasks lists for the agent.
+    pub fn picked_tasks(&self) -> Result<Vec<PickedTask>> {
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "{PICKED} ORDER BY unixepoch(picked_up_at, 'subsec'), rowid"
+            ))?
+            .query_map([], picked_from_row)?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Keeps what a task run runs, or replaces what was kept of it.
@@ -446,6 +445,22 @@ impl HubStore {
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// A picked-up task's columns, in the order [`picked_from_row`] reads them.
+const PICKED: &str = "SELECT tracker, task_id, tracker_project, project_id, url, title,
+    picked_up_at FROM picked_tasks";
+
+fn picked_from_row(row: &Row<'_>) -> rusqlite::Result<PickedTask> {
+    Ok(PickedTask {
+        tracker: tracker_from_row(row, 0)?,
+        task_id: row.get(1)?,
+        tracker_project: row.get(2)?,
+        project_id: ProjectId::new(row.get::<_, String>(3)?),
+        url: row.get(4)?,
+        title: row.get(5)?,
+        picked_up_at: row.get::<_, SqlTime>(6)?.0,
+    })
 }
 
 /// A connection's columns, in the order [`link_from_row`] reads them.

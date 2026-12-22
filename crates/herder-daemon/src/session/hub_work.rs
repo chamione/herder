@@ -1,7 +1,8 @@
 //! Work the hub hands this host: runs of the hub's scheduled jobs
-//! (`docs/specs/scheduled-jobs.md`). The host tells the hub what it is and has (its facts),
-//! takes the runs it is offered, which the hub sends only to machines marked 24/7, and runs each
-//! in a new session on a fresh worktree of the job's project, as its first owner, in the
+//! (`docs/specs/scheduled-jobs.md`) and of tracker tasks (`docs/specs/trackers.md`). The host
+//! tells the hub what it is and has (its facts), takes the runs it is offered, which the hub
+//! sends only to machines marked 24/7, and runs each in a new session on a fresh worktree of
+//! the project, as the person the run acts for, else as its first owner, in the
 //! permission mode the hub asks capped by `[hub_work] max_permission`. It holds a lease on
 //! each run it takes, which its hub connection renews, and reports the run's session started,
 //! then done or failed.
@@ -423,6 +424,12 @@ impl HubWork {
         let run_id = offer.run_id.clone();
         let refusal = if self.auth.owner().is_none() {
             Some("this host has no owner to run it as")
+        } else if offer
+            .person
+            .as_ref()
+            .is_some_and(|person| self.auth.role(&UserId::new(person.as_str())).is_none())
+        {
+            Some("this host does not have the person the run acts for")
         } else if !sessions
             .project_list()
             .iter()
@@ -763,10 +770,19 @@ impl SessionManager {
         work: &HubWork,
         offer: &RunOffer,
     ) -> Result<Option<SessionId>, String> {
-        let by = work
+        // A run that names a person acts for them, a person being their own user here; any
+        // other runs as the host's first owner.
+        let by = match &offer.person {
+            Some(person) => UserId::new(person.as_str()),
+            None => work
+                .auth
+                .owner()
+                .ok_or("this host has no owner to run it as")?,
+        };
+        let role = work
             .auth
-            .owner()
-            .ok_or("this host has no owner to run it as")?;
+            .role(&by)
+            .ok_or("this host does not have the person the run acts for")?;
         // A tracker task's run is no job's: its session is listed as any other.
         let run = offer
             .run_for
@@ -775,23 +791,20 @@ impl SessionManager {
                 schedule_id: schedule_id.clone(),
                 run_id: offer.run_id.clone(),
             });
+        let create = CommandBody::CreateSession {
+            repo: None,
+            project_id: Some(offer.project_id.clone()),
+            chat: false,
+            branch: None,
+            account_id: offer.account_id.clone(),
+            provider: offer.provider.clone(),
+            model: offer.model.clone(),
+            permission_mode: Some(cap_permission(offer.permission, work.max_permission())),
+            failover_pin: None,
+        };
+        crate::auth::authorize(role, &create).map_err(|err| err.message)?;
         let created = self
-            .handle_from(
-                by.clone(),
-                CommandBody::CreateSession {
-                    repo: None,
-                    project_id: Some(offer.project_id.clone()),
-                    chat: false,
-                    branch: None,
-                    account_id: offer.account_id.clone(),
-                    provider: offer.provider.clone(),
-                    model: offer.model.clone(),
-                    permission_mode: Some(cap_permission(offer.permission, work.max_permission())),
-                    failover_pin: None,
-                },
-                None,
-                run,
-            )
+            .handle_from(by.clone(), create, None, run)
             .await
             .map_err(|err| err.message)?;
         let CommandResult::SessionCreated { session_id } = created else {
