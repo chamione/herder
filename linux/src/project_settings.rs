@@ -314,6 +314,9 @@ impl ProjectSettings {
         let reach = Reach::new(&self.project_id, &state.machines);
         groups.push(self.machines_group(&reach, &state.cloning));
         groups.push(self.skills_link(&state.machines));
+        if let Some(tasks) = self.tasks_link(&state.machines, project) {
+            groups.push(tasks);
+        }
         if let Some(error) = &state.error {
             let group = adw::PreferencesGroup::new();
             group.add(&design::callout(
@@ -772,6 +775,51 @@ impl ProjectSettings {
         });
         group.add(&row);
         group
+    }
+
+    /// The project's Basecamp and Jira tasks on each hub, each opening them; none without a
+    /// hub.
+    fn tasks_link(
+        &self,
+        machines: &[Machine],
+        project: Option<&Project>,
+    ) -> Option<adw::PreferencesGroup> {
+        let hubs = crate::trackers::task_hubs(machines);
+        if hubs.is_empty() {
+            return None;
+        }
+        let group = adw::PreferencesGroup::builder()
+            .title("Tasks")
+            .description("Basecamp and Jira tasks the hub runs in this project.")
+            .build();
+        let name = project.map_or_else(|| default_name(&self.project_id), |p| p.name.clone());
+        for hub in hubs {
+            let row = adw::ActionRow::builder()
+                .title("Sources, prompt and how they run")
+                .subtitle(format!("On {}", hub.name))
+                .activatable(true)
+                .build();
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            let (dialog, hub, machines, name) = (
+                self.dialog.clone(),
+                hub.clone(),
+                machines.to_vec(),
+                name.clone(),
+            );
+            let (project_id, sender) = (self.project_id.clone(), self.context.sender.clone());
+            row.connect_activated(move |_| {
+                crate::trackers::ProjectTasks::open(
+                    &dialog,
+                    &hub,
+                    &project_id,
+                    &name,
+                    &machines,
+                    sender.clone(),
+                );
+            });
+            group.add(&row);
+        }
+        Some(group)
     }
 
     /// Removing the project from one of its machines, once its sessions there are archived.

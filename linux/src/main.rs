@@ -127,6 +127,8 @@ mod theme;
 #[cfg(target_os = "linux")]
 mod tools;
 #[cfg(target_os = "linux")]
+mod trackers;
+#[cfg(target_os = "linux")]
 mod transcript;
 #[cfg(all(test, target_os = "linux"))]
 mod view_tests;

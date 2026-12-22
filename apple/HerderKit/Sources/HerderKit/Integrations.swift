@@ -2,8 +2,8 @@ import Herder
 import SwiftUI
 
 // Integrations, for the owners of a machine: one row for each of Slack, Telegram, web
-// artifacts and scheduled jobs, whatever number of bots or hubs they have, then the rest of the catalog, named and
-// coming soon (docs/integrations.md).
+// artifacts, scheduled jobs, Basecamp and Jira, whatever number of bots or hubs they have, then
+// the rest of the catalog, named and coming soon (docs/integrations.md).
 
 /// An integration of the catalog.
 struct Integration: Identifiable, Hashable {
@@ -22,7 +22,6 @@ struct Integration: Identifiable, Hashable {
         Integration(id: "sh.herder.telegram", name: "Telegram", logo: "telegram", brand: 0x26A5E4, installs: .telegram),
         Integration(id: "sh.herder.github", name: "GitHub", logo: "github", brand: 0x181717, installs: nil),
         Integration(id: "app.linear", name: "Linear", logo: "linear", brand: 0x5E6AD2, installs: nil),
-        Integration(id: "com.atlassian.jira", name: "Jira", logo: "jira", brand: 0x0052CC, installs: nil),
         Integration(id: "io.sentry", name: "Sentry", logo: "sentry", brand: 0x362D59, installs: nil),
         Integration(id: "sh.herder.discord", name: "Discord", logo: "discord", brand: 0x5865F2, installs: nil),
         Integration(id: "com.microsoft.playwright", name: "Playwright", logo: "playwright", brand: 0x2EAD33, installs: nil),
@@ -462,15 +461,23 @@ struct IntegrationsView: View {
     @Binding var sheet: AppSheet?
     @State private var web: HubsWebArtifacts
     @State private var jobs: HubsScheduledJobs
+    @State private var basecamp: HubsTrackers
+    @State private var jira: HubsTrackers
     @Environment(\.pages) private var pages
 
-    /// Integrations, with `web` and `jobs` in place of the hubs' for tests.
+    /// Integrations, with `web`, `jobs` and `trackers` in place of the hubs' for tests.
     init(fleet: Fleet, sheet: Binding<AppSheet?>, web: [HostId: HubWebArtifacts] = [:],
-         jobs: [HostId: HubJobs] = [:]) {
+         jobs: [HostId: HubJobs] = [:], trackers: [Tracker: [HostId: HubTracker]] = [:]) {
         self.fleet = fleet
         _sheet = sheet
         _web = State(initialValue: HubsWebArtifacts(web))
         _jobs = State(initialValue: HubsScheduledJobs(jobs))
+        _basecamp = State(initialValue: HubsTrackers(.basecamp, trackers[.basecamp] ?? [:]))
+        _jira = State(initialValue: HubsTrackers(.jira, trackers[.jira] ?? [:]))
+    }
+
+    private func trackers(_ tracker: Tracker) -> HubsTrackers {
+        tracker == .basecamp ? basecamp : jira
     }
 
     var body: some View {
@@ -503,6 +510,15 @@ struct IntegrationsView: View {
                                    status: .jobs(jobHubs.map(\.state)),
                                    canSetUp: jobHubs.contains { $0.hub.role == .owner },
                                    setUp: { openJobs(jobHubs) }, open: jobsOpen)
+                    ForEach(Tracker.all, id: \.self) { tracker in
+                        let hubs = trackers(tracker).listed(fleet.scheduledJobsHubs)
+                        RowDivider()
+                        IntegrationRow(integration: tracker.integration, name: tracker.name, id: tracker.slug,
+                                       status: .tracker(hubs.map(\.state)),
+                                       canSetUp: hubs.contains { $0.hub.role == .owner },
+                                       setUp: { openTracker(tracker, hubs) },
+                                       open: hubs.isEmpty ? nil : { openTracker(tracker, hubs) })
+                    }
                 }
                 if !soon.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: Space.p6) {
@@ -523,6 +539,8 @@ struct IntegrationsView: View {
             await fleet.bots.reload()
             await web.reload(fleet.webArtifactHubs, fleet: fleet)
             await jobs.reload(fleet.scheduledJobsHubs, fleet: fleet)
+            await basecamp.reload(fleet.scheduledJobsHubs, fleet: fleet)
+            await jira.reload(fleet.scheduledJobsHubs, fleet: fleet)
         }
         #if os(iOS)
         .navigationTitle("Integrations")
@@ -534,6 +552,8 @@ struct IntegrationsView: View {
         }
         .task(id: fleet.scheduledJobsHubs.map { "\($0.hostId) \($0.connection == .connected)" }) {
             await jobs.reload(fleet.scheduledJobsHubs, fleet: fleet)
+            await basecamp.reload(fleet.scheduledJobsHubs, fleet: fleet)
+            await jira.reload(fleet.scheduledJobsHubs, fleet: fleet)
         }
         // A bot added from here shows once Add Bot closes.
         .onChange(of: sheet) { if sheet == nil { Task { await fleet.bots.reload() } } }
@@ -548,6 +568,11 @@ struct IntegrationsView: View {
     /// Scheduled jobs: the one hub's, or the list of several to pick from.
     private func openJobs(_ hubs: [ScheduledJobsHub]) {
         pages.open(hubs.count == 1 ? .jobs(hubs[0].hub.hostId) : .scheduledJobsHubs)
+    }
+
+    /// Basecamp or Jira: the one hub's page, or the list of several to pick from.
+    private func openTracker(_ tracker: Tracker, _ hubs: [TrackerHub]) {
+        pages.open(hubs.count == 1 ? .tracker(hubs[0].hub.hostId, tracker) : .trackerHubs(tracker))
     }
 }
 

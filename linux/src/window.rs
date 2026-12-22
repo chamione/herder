@@ -2206,6 +2206,19 @@ impl MainWindow {
         self.integrations.open_jobs(hub);
     }
 
+    /// Opens `tracker` on `hub` on Integrations, as its hub's row does.
+    #[cfg(test)]
+    pub fn open_tracker_for_test(&self, hub: &HostId, tracker: herder_protocol::Tracker) {
+        self.integrations.pop_to_root();
+        self.integrations.open_tracker_on(hub, tracker);
+    }
+
+    /// Opens addresses with `open` in place of the browser, on Integrations.
+    #[cfg(test)]
+    pub fn set_open_url_for_test(&self, open: crate::trackers::OpenUrl) {
+        self.integrations.set_open_url(open);
+    }
+
     /// Every label's text on Hub, or the machine's page it shows, in order.
     pub fn hub_texts(&self) -> Vec<String> {
         let mut texts = Vec::new();

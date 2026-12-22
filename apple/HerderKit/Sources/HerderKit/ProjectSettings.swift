@@ -40,6 +40,7 @@ struct ProjectSettingsPage: View {
             }
             machinesList(reach)
             skillsLink
+            tasksLink
             if let error {
                 Callout(.danger, title: "That didn’t work", message: error)
             }
@@ -123,6 +124,23 @@ struct ProjectSettingsPage: View {
                 EmptyView()
             }
             .accessibilityIdentifier("project-skills-link")
+        }
+    }
+
+    /// The project's Basecamp and Jira tasks on each hub, each opening them; none without a hub.
+    @ViewBuilder private var tasksLink: some View {
+        let hubs = fleet.scheduledJobsHubs
+        if !hubs.isEmpty {
+            SettingsList(title: "Tasks", caption: "Basecamp and Jira tasks the hub runs in this project.") {
+                ForEach(Array(hubs.enumerated()), id: \.element.hostId) { index, hub in
+                    if index > 0 { RowDivider() }
+                    DataRow(title: "Sources, prompt and how they run", subtitle: "On \(hub.name)",
+                            open: { pages.open(.projectTasks(hub: hub.hostId, projectId: projectId)) }) {
+                        EmptyView()
+                    }
+                    .accessibilityIdentifier("project-tasks-\(hub.hostId)")
+                }
+            }
         }
     }
 

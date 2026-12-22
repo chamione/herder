@@ -6,6 +6,7 @@ implies that owner endorses herder.
 
 | File             | Source                                                                    | Licence |
 | ---------------- | ------------------------------------------------------------------------- | ------- |
+| `basecamp.svg`   | Simple Icons `basecamp`, commit 2890d4bd (16.39.0)                        | CC0 1.0 |
 | `discord.svg`    | Simple Icons `discord`, commit 2890d4bd (16.39.0)                         | CC0 1.0 |
 | `figma.svg`      | Simple Icons `figma`, commit 2890d4bd (16.39.0)                           | CC0 1.0 |
 | `github.svg`     | Simple Icons `github`, commit 2890d4bd (16.39.0)                          | CC0 1.0 |

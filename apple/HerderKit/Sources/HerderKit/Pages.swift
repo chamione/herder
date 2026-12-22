@@ -42,6 +42,12 @@ enum Page: Hashable {
     case scheduledJobsHubs
     /// One of a hub's jobs, with its runs, opened from its Jobs.
     case job(HostId, ScheduleId)
+    /// Basecamp or Jira on a hub, opened from Integrations or the tracker's hubs.
+    case tracker(HostId, Tracker)
+    /// The hubs Basecamp or Jira may be on, opened from Integrations with several hubs.
+    case trackerHubs(Tracker)
+    /// A project's tasks on a hub, opened from its settings.
+    case projectTasks(hub: HostId, projectId: ProjectId)
 }
 
 extension Page {
@@ -98,6 +104,17 @@ extension Page {
             return "Scheduled jobs"
         case .job:
             return "Job"
+        case .tracker(let hub, let tracker):
+            // With several hubs, the title says whose.
+            let hubs = fleet.machines.filter(\.isHub)
+            guard hubs.count > 1, let name = hubs.first(where: { $0.hostId == hub })?.name else {
+                return tracker.name
+            }
+            return "\(tracker.name) · \(name)"
+        case .trackerHubs(let tracker):
+            return tracker.name
+        case .projectTasks:
+            return "Tasks"
         }
     }
 
@@ -121,6 +138,9 @@ extension Page {
         case .jobs(let hub): JobsPage(fleet: fleet, hub: hub)
         case .scheduledJobsHubs: ScheduledJobsHubsPage(fleet: fleet)
         case .job(let hub, let id): JobPage(fleet: fleet, hub: hub, id: id)
+        case .tracker(let hub, let tracker): TrackerPage(fleet: fleet, hub: hub, tracker: tracker)
+        case .trackerHubs(let tracker): TrackerHubsPage(fleet: fleet, tracker: tracker)
+        case .projectTasks(let hub, let projectId): ProjectTasksPage(fleet: fleet, hub: hub, projectId: projectId)
         }
     }
 }

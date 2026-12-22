@@ -2,7 +2,8 @@
 //! Telegram, web artifacts and Scheduled jobs, whatever number of bots and hubs they have, then
 //! the rest of the catalog, coming soon (docs/integrations.md). Slack's and Telegram's rows
 //! open their bots, each opening its page; web artifacts' opens each owned hub's settings
-//! (`web_artifacts`); Scheduled jobs' opens each hub's (`jobs`).
+//! (`web_artifacts`); Scheduled jobs' opens each hub's (`jobs`); Basecamp's and Jira's open
+//! each hub's (`trackers`).
 //! The logos are the Mac app's files, under their licences
 //! (`apple/HerderKit/Sources/HerderKit/Resources/IntegrationLogos/NOTICE.md`).
 
@@ -16,12 +17,14 @@ use gtk::{gdk, glib};
 use herder_client_core::{ConnectionState, Machine};
 use herder_protocol::{
     Bot, BotDefaults, BotId, BotKind, BotState, BotStatus, BotUser, CommandBody, CommandResult,
-    HostId, PermissionMode, Provider, Role, ScheduledJobs, SecretRef, SecretValue, WebArtifacts,
+    HostId, PermissionMode, Provider, Role, ScheduledJobs, SecretRef, SecretValue, Tracker,
+    TrackerIntegration, WebArtifacts,
 };
 
 use crate::design::Tone;
 use crate::hub::is_hub;
 use crate::session_view::Sender;
+use crate::trackers::HubTracker;
 
 /// An integration of the catalog.
 pub struct Integration {
@@ -51,11 +54,6 @@ pub const CATALOG: &[Integration] = &[
     Integration {
         name: "Linear",
         logo: "linear",
-        installs: None,
-    },
-    Integration {
-        name: "Jira",
-        logo: "jira",
         installs: None,
     },
     Integration {
@@ -100,6 +98,7 @@ macro_rules! logos {
 
 /// The logos' SVG files, the Mac app's.
 const LOGOS: &[(&str, &[u8])] = logos!(
+    "basecamp",
     "slack",
     "telegram",
     "github",
@@ -507,6 +506,56 @@ impl Summary {
     }
 }
 
+impl Summary {
+    /// Basecamp's or Jira's, from how it stands on each hub: "On", "On · Last check failed",
+    /// "On for 2 hubs", "Off", "Can’t reach", or "Needs a hub" with none.
+    pub fn tracker(hubs: &[HubTracker]) -> Self {
+        if hubs.is_empty() {
+            return Self::plain("Needs a hub");
+        }
+        let on: Vec<&HubTracker> = hubs.iter().filter(|hub| hub.is_on()).collect();
+        match on.as_slice() {
+            [] => {}
+            [one] => {
+                return Self {
+                    text: one.label(),
+                    tone: one.tone(),
+                    set_up: false,
+                };
+            }
+            many => {
+                let tone = if many.iter().all(|hub| **hub == HubTracker::On) {
+                    Tone::Success
+                } else {
+                    Tone::Warning
+                };
+                return Self::toned(format!("On for {} hubs", many.len()), tone);
+            }
+        }
+        if hubs.iter().all(|hub| *hub == HubTracker::Unreachable) {
+            return Self::toned(HubTracker::Unreachable.label(), Tone::Neutral);
+        }
+        if hubs.contains(&HubTracker::Asking) {
+            return Self::plain("");
+        }
+        if let [HubTracker::Failed(why)] = hubs {
+            return Self::toned(why.clone(), Tone::Warning);
+        }
+        Self {
+            set_up: true,
+            ..Self::plain("Off")
+        }
+    }
+}
+
+/// A hub this device owns or is a member of, and how a tracker stands on it.
+#[derive(Clone, Debug, PartialEq)]
+struct TrackerHub {
+    hub: HostId,
+    name: String,
+    state: HubTracker,
+}
+
 /// How Scheduled jobs stands on a hub, for Integrations. A hub this device is not connected to
 /// can't be reached, steadily, whatever was last read of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -715,6 +764,8 @@ struct Drawn {
     telegram: Summary,
     web: Summary,
     jobs: Summary,
+    /// Basecamp's, then Jira's.
+    trackers: [Summary; 2],
     /// Whether an owner of a hub, to turn its Scheduled jobs on.
     owns_hub: bool,
     /// Whether a machine of this device's could run a bot, for Set up.
@@ -729,6 +780,8 @@ enum Listing {
     Hubs,
     /// The hubs' Scheduled jobs.
     JobHubs,
+    /// The hubs a tracker may be on.
+    TrackerHubs(Tracker),
 }
 
 /// Integrations, with the pages it opens. Cheap to clone.
@@ -756,6 +809,11 @@ struct State {
     web: HashMap<HostId, Option<Result<WebArtifacts, String>>>,
     /// Each hub's Scheduled jobs, as last asked while connected; `None` while asking.
     jobs: HashMap<HostId, Option<Result<ScheduledJobs, String>>>,
+    /// How each tracker stands on each hub, as last asked while connected; `None` while
+    /// asking.
+    trackers: HashMap<(HostId, Tracker), Option<Result<TrackerIntegration, String>>>,
+    /// Opens an address in the browser: where a tracker's sign-in starts.
+    open_url: Option<crate::trackers::OpenUrl>,
     /// Opens a session in the window: a job's run, from its page.
     open_session: Option<crate::jobs::OpenSession>,
     groups: Vec<adw::PreferencesGroup>,
@@ -800,6 +858,24 @@ impl State {
                 owned: hub.role == Some(Role::Owner),
                 state: HubJobs::of(hub, self.jobs.get(&hub.host_id).and_then(Option::as_ref)),
             })
+            .collect()
+    }
+
+    /// Each hub with how `tracker` stands on it, but those whose herder is too old for it.
+    fn tracker_hubs(&self, tracker: Tracker) -> Vec<TrackerHub> {
+        self.member_hubs()
+            .into_iter()
+            .map(|hub| TrackerHub {
+                hub: hub.host_id.clone(),
+                name: hub.name.clone(),
+                state: HubTracker::of(
+                    hub,
+                    self.trackers
+                        .get(&(hub.host_id.clone(), tracker))
+                        .and_then(Option::as_ref),
+                ),
+            })
+            .filter(|hub| hub.state != HubTracker::TooOld)
             .collect()
     }
 
@@ -934,6 +1010,7 @@ impl IntegrationsPage {
             state.bots.retain(|host_id, _| listed.contains(host_id));
             state.web.retain(|hub, _| connected.contains(hub));
             state.jobs.retain(|hub, _| joined.contains(hub));
+            state.trackers.retain(|(hub, _), _| joined.contains(hub));
             (
                 listed
                     .into_iter()
@@ -959,6 +1036,7 @@ impl IntegrationsPage {
             }
             for hub in fresh_jobs {
                 self.ask_jobs(&hub);
+                self.ask_trackers(&hub);
             }
         }
         self.redraw();
@@ -996,6 +1074,7 @@ impl IntegrationsPage {
         }
         for hub in joined {
             self.ask_jobs(&hub);
+            self.ask_trackers(&hub);
         }
     }
 
@@ -1019,6 +1098,91 @@ impl IntegrationsPage {
             };
             page.state.borrow_mut().jobs.insert(hub, Some(jobs));
             page.redraw();
+        });
+    }
+
+    /// Asks `hub` how each tracker stands on it, for their rows.
+    pub(crate) fn ask_trackers(&self, hub: &HostId) {
+        for tracker in crate::trackers::TRACKERS {
+            self.state
+                .borrow_mut()
+                .trackers
+                .entry((hub.clone(), tracker))
+                .or_insert(None);
+            let Some(reply) = self.send(hub, CommandBody::GetTrackerIntegration { tracker }) else {
+                return;
+            };
+            let page = self.clone();
+            let hub = hub.clone();
+            glib::spawn_future_local(async move {
+                let read = match reply.await {
+                    Ok(CommandResult::TrackerIntegration { integration }) => Ok(integration),
+                    Ok(other) => Err(format!("The hub answered {other:?}")),
+                    Err(err) => Err(err),
+                };
+                page.state
+                    .borrow_mut()
+                    .trackers
+                    .insert((hub, tracker), Some(read));
+                page.redraw();
+            });
+        }
+    }
+
+    /// What opens an address in the browser, in place of the desktop's, for tests.
+    #[cfg(test)]
+    pub fn set_open_url(&self, open: crate::trackers::OpenUrl) {
+        self.state.borrow_mut().open_url = Some(open);
+    }
+
+    /// Opens a tracker, as its row does: the one hub's page, or the list of several.
+    // screen: tracker-hubs
+    pub fn open_tracker(&self, tracker: Tracker) {
+        let hubs = self.state.borrow().tracker_hubs(tracker);
+        match hubs.as_slice() {
+            [] => {}
+            [hub] => self.open_tracker_on(&hub.hub, tracker),
+            _ => self.open_listing(Listing::TrackerHubs(tracker)),
+        }
+    }
+
+    /// Opens `tracker` on `hub` over Integrations, or over its list of hubs.
+    pub fn open_tracker_on(&self, hub: &HostId, tracker: Tracker) {
+        let (machine, sender, open_url, listed) = {
+            let state = self.state.borrow();
+            (
+                state.machines.iter().find(|m| &m.host_id == hub).cloned(),
+                state.sender.clone(),
+                state.open_url.clone(),
+                matches!(state.listing, Some((Listing::TrackerHubs(t), ..)) if t == tracker),
+            )
+        };
+        let (Some(machine), Some(sender)) = (machine, sender) else {
+            return;
+        };
+        if !listed {
+            self.pop_to_root();
+        }
+        let nav = self.nav.clone();
+        let open_url = open_url.unwrap_or_else(|| {
+            let nav = nav.clone();
+            Rc::new(move |url: &str| {
+                let window = nav.root().and_downcast::<gtk::Window>();
+                gtk::UriLauncher::new(url).launch(
+                    window.as_ref(),
+                    gtk::gio::Cancellable::NONE,
+                    |_| {},
+                );
+            })
+        });
+        crate::trackers::TrackerPage::open(crate::trackers::Context {
+            hub: hub.clone(),
+            hub_name: machine.name.clone(),
+            tracker,
+            sender,
+            owned: machine.role == Some(Role::Owner),
+            nav,
+            open_url,
         });
     }
 
@@ -1136,6 +1300,7 @@ impl IntegrationsPage {
             }
             Listing::Hubs => "Web artifacts",
             Listing::JobHubs => "Scheduled jobs",
+            Listing::TrackerHubs(tracker) => crate::trackers::name(tracker),
         };
         view.add_top_bar(&header);
         view.set_content(Some(&page));
@@ -1271,6 +1436,15 @@ impl IntegrationsPage {
                         .map(|hub| hub.state)
                         .collect::<Vec<_>>(),
                 ),
+                trackers: crate::trackers::TRACKERS.map(|tracker| {
+                    Summary::tracker(
+                        &state
+                            .tracker_hubs(tracker)
+                            .into_iter()
+                            .map(|hub| hub.state)
+                            .collect::<Vec<_>>(),
+                    )
+                }),
                 owns_hub: state.jobs_hubs().iter().any(|hub| hub.owned),
                 can_add: !bot_machines(&state.machines).is_empty(),
             }
@@ -1328,6 +1502,20 @@ impl IntegrationsPage {
             move |_| page.open_scheduled_jobs(),
             has_hubs.then(|| Box::new(move || opened.open_scheduled_jobs()) as Box<dyn Fn()>),
         ));
+        for (tracker, summary) in crate::trackers::TRACKERS.iter().zip(&drawn.trackers) {
+            let tracker = *tracker;
+            let page = self.clone();
+            let opened = self.clone();
+            let has_hubs = summary.text != "Needs a hub";
+            group.add(&integration_row(
+                crate::trackers::name(tracker),
+                &logo(Some(crate::trackers::logo(tracker)), 34),
+                summary,
+                drawn.owns_hub,
+                move |_| page.open_tracker(tracker),
+                has_hubs.then(|| Box::new(move || opened.open_tracker(tracker)) as Box<dyn Fn()>),
+            ));
+        }
         // The rest of the catalog is not ready: its names, in one quiet line.
         let soon: Vec<String> = CATALOG
             .iter()
@@ -1426,6 +1614,26 @@ impl IntegrationsPage {
                     );
                     let page = self.clone();
                     row.connect_activated(move |_| page.open_jobs(&hub.hub));
+                    group.add(&row);
+                }
+            }
+            Listing::TrackerHubs(tracker) => {
+                let hubs = self.state.borrow().tracker_hubs(tracker);
+                group.set_description(Some("Pick the hub that finds and runs the tasks."));
+                if hubs.is_empty() {
+                    group.add(&adw::ActionRow::builder().title("No hub").build());
+                }
+                for hub in hubs {
+                    let row = crate::design::status_row(
+                        &hub.name,
+                        &hub.state.label(),
+                        hub.state.tone(),
+                        None,
+                        &[],
+                        true,
+                    );
+                    let page = self.clone();
+                    row.connect_activated(move |_| page.open_tracker_on(&hub.hub, tracker));
                     group.add(&row);
                 }
             }
