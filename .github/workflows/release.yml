@@ -5,7 +5,8 @@ name: release
 # the iOS and macOS apps to TestFlight. For the Linux app it builds the snap (snap.yml) and the
 # x86_64 Flatpak bundle and attaches each to the GitHub Release if it built, uploads the snap to
 # the Snap Store once the SNAPCRAFT_STORE_CREDENTIALS secret exists, and pushes the PKGBUILD to
-# the AUR once the AUR_SSH_PRIVATE_KEY secret exists. packages.yml builds the deb, rpm and
+# the AUR once the AUR_SSH_PRIVATE_KEY secret exists. It attaches the web app's release build,
+# which pages serves at herder.sh/app/. packages.yml builds the deb, rpm and
 # pacman packages and herder's signed repos, installs from them in each distro's container, and
 # pages serves the checked repo tree at herder.sh/pkgs as soon as they pass, without waiting for
 # the Mac app; the tree also goes into the GitHub Release. Once the release is out, pages
@@ -341,11 +342,52 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f pkgs-run="$GITHUB_RUN_ID"
 
+  # The web app (crates/herder-web) that herder.sh serves at /app/: pages.yml takes it from the
+  # newest release, so the app there is always that release's.
+  web:
+    name: build the web app
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain from rust-toolchain.toml
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm32-unknown-unknown
+      - name: Find the version and the wasm-bindgen the lock file pins
+        id: version
+        run: |
+          echo "version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "herder-web") | .version')" >> "$GITHUB_OUTPUT"
+          echo "wasm-bindgen=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock |
+            sed -n 's/^version = "\(.*\)"$/\1/p')" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.version.outputs.wasm-bindgen }},trunk
+      # Optimized with wasm-opt (index.html's data-wasm-opt), and given its Content-Security-Policy
+      # (scripts/csp.py).
+      - run: trunk build --release --locked --public-url /app/
+        working-directory: crates/herder-web
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          grep -q 'http-equiv="Content-Security-Policy"' crates/herder-web/dist/index.html
+          mkdir dist
+          tar -czf "dist/herder-web-$VERSION.tar.gz" -C crates/herder-web/dist --exclude .trunk-lock .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: herder-web
+          path: dist/*
+          if-no-files-found: error
+
   publish:
     name: publish
-    needs: [build, macos, flatpak, snap, packages]
-    # Only the binaries and the Mac app hold up the release: the snap, the Flatpak and the
-    # package repos are attached if they built (and, for the repos, installed), and the
+    needs: [build, macos, flatpak, snap, packages, web]
+    # Only the binaries and the Mac app hold up the release: the snap, the Flatpak, the web app
+    # and the package repos are attached if they built (and, for the repos, installed), and the
     # release goes out without them if not.
     if: >-
       !cancelled() && github.ref_type == 'tag' &&

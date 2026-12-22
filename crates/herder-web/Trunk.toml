@@ -7,3 +7,9 @@ dist = "dist"
 [serve]
 addresses = ["127.0.0.1"]
 port = 8080
+
+# A release build gets its Content-Security-Policy, with the hash of trunk's loader script.
+[[hooks]]
+stage = "post_build"
+command = "python3"
+command_arguments = ["scripts/csp.py"]
