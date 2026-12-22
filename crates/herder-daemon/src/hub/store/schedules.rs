@@ -6,8 +6,8 @@
 //! host's own config, which it reports in its facts.
 
 use herder_protocol::{
-    HostId, Need, ProjectId, Provider, RunId, RunState, Schedule, ScheduleId, ScheduleRun,
-    ScheduleSpec, ScheduleTime, SessionId, Timestamp, UserId,
+    HostId, Need, ProjectId, Provider, RunFor, RunId, RunState, Schedule, ScheduleId, ScheduleRun,
+    ScheduleSpec, ScheduleTime, SessionId, TaskRef, Timestamp, UserId,
 };
 use herder_store::SqlTime;
 use rusqlite::types::Type;
@@ -21,13 +21,13 @@ const SCHEDULE: &str = "SELECT schedule_id, name, prompt, cron, at, timezone, pr
      FROM schedules";
 
 /// A run's columns, in the order [`run_from_row`] reads them.
-const RUN: &str = "SELECT run_id, schedule_id, fired_at, state, host_id, session_id,
-       lease_until, ended_at, message
+pub(super) const RUN: &str = "SELECT run_id, schedule_id, fired_at, state, host_id, session_id,
+       lease_until, ended_at, message, tracker, task_id, task_url
      FROM schedule_runs";
 
 /// Newest fire first. `fired_at` is text whose order is not the time's, so it is compared as
 /// time, and runs that fired together by when they were recorded.
-const NEWEST_FIRST: &str = "ORDER BY unixepoch(fired_at, 'subsec') DESC, rowid DESC";
+pub(super) const NEWEST_FIRST: &str = "ORDER BY unixepoch(fired_at, 'subsec') DESC, rowid DESC";
 
 impl HubStore {
     /// Keeps a new job; false when one with its id exists.
@@ -129,32 +129,39 @@ impl HubStore {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Records a run, or replaces what was recorded of it; false when its job does not
-    /// exist, and then nothing is recorded.
+    /// Records a run, of a job or a tracker task, or replaces what was recorded of it; false
+    /// for a job's run when the job does not exist, and then nothing is recorded.
     pub fn put_run(&mut self, run: &ScheduleRun) -> Result<bool> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let job: Option<u8> = tx
-            .prepare_cached("SELECT 1 FROM schedules WHERE schedule_id = ?1")?
-            .query_row([run.schedule_id.as_str()], |row| row.get(0))
-            .optional()?;
-        if job.is_none() {
-            return Ok(false);
+        if let RunFor::Job(schedule_id) = &run.run_for {
+            let job: Option<u8> = tx
+                .prepare_cached("SELECT 1 FROM schedules WHERE schedule_id = ?1")?
+                .query_row([schedule_id.as_str()], |row| row.get(0))
+                .optional()?;
+            if job.is_none() {
+                return Ok(false);
+            }
         }
+        let task = match &run.run_for {
+            RunFor::Job(_) => None,
+            RunFor::Task(task) => Some(task),
+        };
         tx.prepare_cached(
             "INSERT INTO schedule_runs (run_id, schedule_id, fired_at, state, host_id,
-                session_id, lease_until, ended_at, message)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                session_id, lease_until, ended_at, message, tracker, task_id, task_url)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT (run_id) DO UPDATE SET schedule_id = excluded.schedule_id,
                 fired_at = excluded.fired_at, state = excluded.state,
                 host_id = excluded.host_id, session_id = excluded.session_id,
                 lease_until = excluded.lease_until, ended_at = excluded.ended_at,
-                message = excluded.message",
+                message = excluded.message, tracker = excluded.tracker,
+                task_id = excluded.task_id, task_url = excluded.task_url",
         )?
         .execute(params![
             run.run_id.as_str(),
-            run.schedule_id.as_str(),
+            run.run_for.schedule_id().map(ScheduleId::as_str),
             SqlTime(run.fired_at),
             state_name(run.state),
             run.host_id.as_ref().map(HostId::as_str),
@@ -162,6 +169,9 @@ impl HubStore {
             run.lease_until.map(SqlTime),
             run.ended_at.map(SqlTime),
             run.message,
+            task.map(|task| task.tracker.as_str()),
+            task.map(|task| task.task_id.as_str()),
+            task.map(|task| task.url.as_str()),
         ])?;
         tx.commit()?;
         Ok(true)
@@ -295,14 +305,23 @@ fn schedule_from_row(row: &Row<'_>) -> rusqlite::Result<Schedule> {
     })
 }
 
-fn run_from_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRun> {
+pub(super) fn run_from_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRun> {
     let state: String = row.get(3)?;
     // The table's check keeps the state one of these.
     let state = state_from_name(&state)
         .ok_or_else(|| rusqlite::Error::InvalidColumnType(3, "state".into(), Type::Text))?;
+    // The table's checks keep exactly one of a job and a whole task.
+    let run_for = match row.get::<_, Option<String>>(1)? {
+        Some(schedule_id) => RunFor::Job(ScheduleId::new(schedule_id)),
+        None => RunFor::Task(TaskRef {
+            tracker: super::trackers::tracker_from_row(row, 9)?,
+            task_id: row.get(10)?,
+            url: row.get(11)?,
+        }),
+    };
     Ok(ScheduleRun {
         run_id: RunId::new(row.get::<_, String>(0)?),
-        schedule_id: ScheduleId::new(row.get::<_, String>(1)?),
+        run_for,
         fired_at: row.get::<_, SqlTime>(2)?.0,
         state,
         host_id: row.get::<_, Option<String>>(4)?.map(HostId::new),
@@ -348,7 +367,7 @@ mod tests {
     fn run(id: &str, fired_at: &str, state: RunState) -> ScheduleRun {
         ScheduleRun {
             run_id: RunId::new(id),
-            schedule_id: nightly().schedule_id,
+            run_for: RunFor::Job(nightly().schedule_id),
             fired_at: at(fired_at),
             state,
             host_id: None,
@@ -390,7 +409,7 @@ mod tests {
         assert!(
             !store
                 .put_run(&ScheduleRun {
-                    schedule_id: ScheduleId::new("01J9GONE"),
+                    run_for: RunFor::Job(ScheduleId::new("01J9GONE")),
                     ..failed.clone()
                 })
                 .unwrap(),

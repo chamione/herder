@@ -46,10 +46,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use herder_protocol::{
-    CODE_ALPHABET, CommandBody, DeviceCard, DeviceId, ErrorCode, ErrorInfo, MAX_DEVICE_CARDS,
-    NewPerson, PasskeyAssertion, PasskeyChallenge, PasskeyCreation, PersonCard, PersonId,
-    PersonInfo, PersonPasskey, RefusedPasskey, Role, SignIn, SignInRefusal, Timestamp, UserDevice,
-    UserId, UserInfo,
+    CODE_ALPHABET, CommandBody, ConnectionScope, DeviceCard, DeviceId, ErrorCode, ErrorInfo,
+    MAX_DEVICE_CARDS, NewPerson, PasskeyAssertion, PasskeyChallenge, PasskeyCreation, PersonCard,
+    PersonId, PersonInfo, PersonPasskey, RefusedPasskey, Role, SignIn, SignInRefusal, Timestamp,
+    UserDevice, UserId, UserInfo,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
@@ -1871,6 +1871,28 @@ pub fn authorize(role: Role, command: &CommandBody) -> Result<(), ErrorInfo> {
             "changing the hub's scheduled jobs is for its owners only",
         ));
     }
+    // Members connect their own tracker accounts, see their tasks and start them; only owners
+    // turn the integrations on, make the project connections and set projects' sources.
+    let trackers = matches!(
+        command,
+        CommandBody::SetTrackerIntegration { .. }
+            | CommandBody::ListTrackerProjects { .. }
+            | CommandBody::SetTaskSettings { .. }
+            | CommandBody::ConnectTracker {
+                scope: ConnectionScope::Project,
+                ..
+            }
+            | CommandBody::DisconnectTracker {
+                scope: ConnectionScope::Project,
+                ..
+            }
+    );
+    if trackers && role != Role::Owner {
+        return Err(forbidden(
+            "the hub's Basecamp and Jira integrations, project connections and task sources \
+             are for its owners to set",
+        ));
+    }
     // Everyone has their own personal agent; only owners set the hub's defaults for them, and
     // turn the integration on or off.
     if matches!(command, CommandBody::SetPersonalAgentDefaults { .. }) && role != Role::Owner {
@@ -2744,6 +2766,64 @@ mod tests {
         let switch = CommandBody::SetPersonalAgentEnabled { enabled: true };
         for command in [&defaults, &switch] {
             assert!(authorize(Role::Owner, command).is_ok());
+            assert_eq!(
+                authorize(Role::Member, command).unwrap_err().code,
+                ErrorCode::Forbidden
+            );
+        }
+    }
+
+    #[test]
+    fn members_use_their_own_tracker_connection_and_only_owners_set_up_the_hubs() {
+        use herder_protocol::{ProjectId, ProjectTaskSettings, Tracker, TrackerAuth};
+        let tracker = Tracker::Jira;
+        let owners_only = [
+            CommandBody::SetTrackerIntegration {
+                tracker,
+                enabled: true,
+            },
+            CommandBody::ConnectTracker {
+                tracker,
+                scope: ConnectionScope::Project,
+                auth: TrackerAuth::Oauth,
+            },
+            CommandBody::DisconnectTracker {
+                tracker,
+                scope: ConnectionScope::Project,
+            },
+            CommandBody::ListTrackerProjects { tracker },
+            CommandBody::SetTaskSettings {
+                settings: ProjectTaskSettings::new(ProjectId::new("herder")),
+            },
+        ];
+        let everyone = [
+            CommandBody::GetTrackerIntegration { tracker },
+            CommandBody::ConnectTracker {
+                tracker,
+                scope: ConnectionScope::Yours,
+                auth: TrackerAuth::Oauth,
+            },
+            CommandBody::DisconnectTracker {
+                tracker,
+                scope: ConnectionScope::Yours,
+            },
+            CommandBody::GetTaskSettings {
+                project_id: ProjectId::new("herder"),
+            },
+            CommandBody::ListTasks,
+            CommandBody::StartTask {
+                tracker,
+                task_id: "HERD-12".into(),
+                project_id: None,
+            },
+        ];
+        for command in owners_only.iter().chain(&everyone) {
+            assert!(authorize(Role::Owner, command).is_ok());
+        }
+        for command in &everyone {
+            assert!(authorize(Role::Member, command).is_ok(), "{command:?}");
+        }
+        for command in &owners_only {
             assert_eq!(
                 authorize(Role::Member, command).unwrap_err().code,
                 ErrorCode::Forbidden

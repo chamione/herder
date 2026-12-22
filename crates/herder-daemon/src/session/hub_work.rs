@@ -767,10 +767,14 @@ impl SessionManager {
             .auth
             .owner()
             .ok_or("this host has no owner to run it as")?;
-        let run = herder_protocol::RunRef {
-            schedule_id: offer.schedule_id.clone(),
-            run_id: offer.run_id.clone(),
-        };
+        // A tracker task's run is no job's: its session is listed as any other.
+        let run = offer
+            .run_for
+            .schedule_id()
+            .map(|schedule_id| herder_protocol::RunRef {
+                schedule_id: schedule_id.clone(),
+                run_id: offer.run_id.clone(),
+            });
         let created = self
             .handle_from(
                 by.clone(),
@@ -779,14 +783,14 @@ impl SessionManager {
                     project_id: Some(offer.project_id.clone()),
                     chat: false,
                     branch: None,
-                    account_id: None,
+                    account_id: offer.account_id.clone(),
                     provider: offer.provider.clone(),
                     model: offer.model.clone(),
                     permission_mode: Some(cap_permission(offer.permission, work.max_permission())),
                     failover_pin: None,
                 },
                 None,
-                Some(run),
+                run,
             )
             .await
             .map_err(|err| err.message)?;

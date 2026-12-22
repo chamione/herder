@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AccountId, CommandBody, CommandResult, ErrorInfo, HostId, Need, PermissionMode, PersonId,
-    ProjectId, Provider, RunId, ScheduleId, SessionId, Timestamp, UserId,
+    ProjectId, Provider, RunFor, RunId, ScheduleId, SessionId, Timestamp, UserId,
 };
 
 /// How long a run waits for a host by default before it is recorded as missed: 12 hours.
@@ -118,14 +118,16 @@ impl RunState {
     }
 }
 
-/// One run of a job.
+/// One hub work run: of a job, or of a tracker task.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ScheduleRun {
     /// The run.
     pub run_id: RunId,
-    /// Its job.
-    pub schedule_id: ScheduleId,
-    /// When it fired: the cron time it stands for, or when `run_schedule` asked for it.
+    /// Its job or its task.
+    #[serde(flatten)]
+    pub run_for: RunFor,
+    /// When it fired: the cron time it stands for, when `run_schedule` asked for it, or when
+    /// its task was picked up or started.
     #[schemars(with = "crate::TimestampSchema")]
     pub fired_at: Timestamp,
     /// Where it stands.
@@ -231,7 +233,8 @@ pub struct AccountHeadroom {
 
 /// The scheduled run whose session a session is: on `session_created`, its head and the
 /// hub's summary of it. The apps list such a session only in its job's run history, unless it
-/// needs its user.
+/// needs its user. A tracker task's run is no job's: its session carries none and is listed
+/// as any other.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct RunRef {
     /// The job.
@@ -245,9 +248,10 @@ pub struct RunRef {
 pub struct RunOffer {
     /// The run.
     pub run_id: RunId,
-    /// Its job.
-    pub schedule_id: ScheduleId,
-    /// The job's name, for the session's title.
+    /// Its job or its task.
+    #[serde(flatten)]
+    pub run_for: RunFor,
+    /// The job's name or the task's title, for the session's title.
     pub name: String,
     /// The prompt the run's session starts with.
     pub prompt: String,
@@ -259,8 +263,15 @@ pub struct RunOffer {
     /// The model to use; absent uses the provider's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The account to use; absent picks the provider's account failover would.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<AccountId>,
     /// The permission mode to run in, capped by the host's `max_permission`.
     pub permission: PermissionMode,
+    /// The person the session is for: who started a task, or the owner who made its
+    /// tracker's project connection. Absent runs it as the host's first owner, as for a job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<PersonId>,
     /// The branch on `origin` holding the run's last pushed checkpoint, for a run another
     /// host started: the new session continues from it. Absent for a fresh run, which starts
     /// from the project's default branch.

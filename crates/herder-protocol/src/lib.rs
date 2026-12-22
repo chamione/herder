@@ -37,6 +37,7 @@ mod secrets;
 mod server;
 mod settings;
 mod skills;
+mod trackers;
 mod types;
 mod usage;
 mod web_artifacts;
@@ -133,6 +134,12 @@ pub use settings::{
 pub use skills::{
     AccountSkills, LibrarySkill, MAX_SKILL_BYTES, MAX_SKILL_NAME_CHARS, ProviderReload,
     SessionSkill, SkillFile, SkillReload, SkillSource, SkillsStatus, is_valid_skill_name,
+};
+pub use trackers::{
+    ConnectionMethod, ConnectionScope, DEFAULT_JIRA_JQL, DEFAULT_TASK_TEMPLATE,
+    DEFAULT_TASKS_AT_ONCE, ProjectTaskSettings, RunFor, TaskRef, TaskSection, TaskSource,
+    TaskState, Tracker, TrackerAuth, TrackerConnection, TrackerIntegration, TrackerList,
+    TrackerProject, TrackerTask,
 };
 pub use types::{PermissionMode, Provider, clean_summary, clean_title};
 pub use usage::{

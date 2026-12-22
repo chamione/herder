@@ -15,30 +15,32 @@ use herder_protocol::{
     AssertionResponse, Attachment, AttachmentId, BackupSettings, Bot, BotDefaults, BotError,
     BotFact, BotId, BotKind, BotMemory, BotPlace, BotState, BotStatus, BotUser, BrowserSession,
     BrowserSessionId, Bytes, ChannelBinding, CiStatus, CloudflareSettings, CommandBody,
-    CommandResult, Constraint, Container, ContainerState, DaemonSettings, DeviceCard, DeviceId,
-    DirectoryEntry, ErrorClass, ErrorCode, ErrorInfo, EscalationReason, Event, EventBody, FactId,
-    FailoverSettings, FailoverTotal, FleetHost, FollowUp, FollowUpReason, FollowUpSettings,
-    HistoryPart, HostId, HostNeed, HostReplication, HostResources, HostUsage, HubFailoverTotal,
-    HubStatus, HubUsageTotal, HubVolume, HubWorkSettings, Image, Item, ItemBody, ItemId,
-    LedgerEntry, LedgerEntryId, LedgerEntrySpec, LedgerSession, LedgerStatus, LeftoverDecision,
-    LibrarySkill, LinkedHub, LogFormat, LogSettings, McpServerSettings, McpTransport, Mergeable,
-    Need, NewPerson, PasskeyAssertion, PasskeyChallenge, PasskeyCreation, PasskeyKey,
-    PasskeyRegistration, PermissionMode, PersonCard, PersonId, PersonInfo, PersonPasskey,
-    PersonalAgent, PersonalFact, Placement, PlacementId, PlacementSpec, PlacementState, PrState,
-    Pressure, Project, ProjectDiscovery, ProjectId, PromptFile, PromptId, Provider, ProviderBinary,
-    ProviderLogin, ProviderLoginState, ProviderReload, ProviderStatus, PublishedArtifact,
-    PullRequest, PushEnvironment, PushRegistration, QuestionId, QueuedPrompt, RefusedPasskey,
+    CommandResult, ConnectionMethod, ConnectionScope, Constraint, Container, ContainerState,
+    DaemonSettings, DeviceCard, DeviceId, DirectoryEntry, ErrorClass, ErrorCode, ErrorInfo,
+    EscalationReason, Event, EventBody, FactId, FailoverSettings, FailoverTotal, FleetHost,
+    FollowUp, FollowUpReason, FollowUpSettings, HistoryPart, HostId, HostNeed, HostReplication,
+    HostResources, HostUsage, HubFailoverTotal, HubStatus, HubUsageTotal, HubVolume,
+    HubWorkSettings, Image, Item, ItemBody, ItemId, LedgerEntry, LedgerEntryId, LedgerEntrySpec,
+    LedgerSession, LedgerStatus, LeftoverDecision, LibrarySkill, LinkedHub, LogFormat, LogSettings,
+    McpServerSettings, McpTransport, Mergeable, Need, NewPerson, PasskeyAssertion,
+    PasskeyChallenge, PasskeyCreation, PasskeyKey, PasskeyRegistration, PermissionMode, PersonCard,
+    PersonId, PersonInfo, PersonPasskey, PersonalAgent, PersonalFact, Placement, PlacementId,
+    PlacementSpec, PlacementState, PrState, Pressure, Project, ProjectDiscovery, ProjectId,
+    ProjectTaskSettings, PromptFile, PromptId, Provider, ProviderBinary, ProviderLogin,
+    ProviderLoginState, ProviderReload, ProviderStatus, PublishedArtifact, PullRequest,
+    PushEnvironment, PushRegistration, QuestionId, QueuedPrompt, RefusedPasskey,
     RegistrationResponse, Relay, RelayGrant, RemoteAccess, RemoteAccessSettings, ResourceSettings,
-    ReviewStatus, Role, Route, RouteState, RouteStatus, RunId, RunRef, RunState, Schedule,
+    ReviewStatus, Role, Route, RouteState, RouteStatus, RunFor, RunId, RunRef, RunState, Schedule,
     ScheduleId, ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, ScheduledJobs,
     SecretAccess, SecretInfo, SecretRef, SecretRequest, SecretSet, SecretStoreRequest, SecretValue,
     SessionHead, SessionId, SessionOrigin, SessionSkill, SessionStatus, SessionUsage, SignIn,
-    SignInPass, SignInRefusal, SkillFile, SkillReload, SkillSource, SkillsStatus,
-    TelemetrySettings, Terminal, TerminalId, TerminalPurpose, ThreadLink, Timestamp, TitleSettings,
-    TitleSource, TurnError, TurnId, TurnUsage, UpdateStage, UpdateWhen, UsagePeriod, UsageTotal,
-    UsageWindow, UserDevice, UserId, UserInfo, WaitReason, WebArtifactSettings, WebArtifactStorage,
-    WebArtifacts, WebArtifactsCheck, WebArtifactsProbe, WireGuardEnrollment, WireGuardOffer,
-    WireGuardPass, WireGuardSettings,
+    SignInPass, SignInRefusal, SkillFile, SkillReload, SkillSource, SkillsStatus, TaskRef,
+    TaskSection, TaskSource, TaskState, TelemetrySettings, Terminal, TerminalId, TerminalPurpose,
+    ThreadLink, Timestamp, TitleSettings, TitleSource, Tracker, TrackerAuth, TrackerConnection,
+    TrackerIntegration, TrackerList, TrackerProject, TrackerTask, TurnError, TurnId, TurnUsage,
+    UpdateStage, UpdateWhen, UsagePeriod, UsageTotal, UsageWindow, UserDevice, UserId, UserInfo,
+    WaitReason, WebArtifactSettings, WebArtifactStorage, WebArtifacts, WebArtifactsCheck,
+    WebArtifactsProbe, WireGuardEnrollment, WireGuardOffer, WireGuardPass, WireGuardSettings,
 };
 use serde_json::Value as Json;
 
@@ -995,6 +997,37 @@ pub enum CommandBody {
     SetScheduledJobs {
         enabled: bool,
     },
+    GetTrackerIntegration {
+        tracker: Tracker,
+    },
+    SetTrackerIntegration {
+        tracker: Tracker,
+        enabled: bool,
+    },
+    ConnectTracker {
+        tracker: Tracker,
+        scope: ConnectionScope,
+        auth: TrackerAuth,
+    },
+    DisconnectTracker {
+        tracker: Tracker,
+        scope: ConnectionScope,
+    },
+    ListTrackerProjects {
+        tracker: Tracker,
+    },
+    GetTaskSettings {
+        project_id: ProjectId,
+    },
+    SetTaskSettings {
+        settings: ProjectTaskSettings,
+    },
+    ListTasks,
+    StartTask {
+        tracker: Tracker,
+        task_id: String,
+        project_id: Option<ProjectId>,
+    },
     PlaceSession {
         spec: PlacementSpec,
     },
@@ -1355,6 +1388,24 @@ pub enum CommandResult {
     },
     ScheduledJobs {
         integration: ScheduledJobs,
+    },
+    TrackerIntegration {
+        integration: TrackerIntegration,
+    },
+    TrackerAuthorize {
+        url: String,
+    },
+    TrackerProjects {
+        projects: Vec<TrackerProject>,
+    },
+    TaskSettings {
+        settings: ProjectTaskSettings,
+    },
+    Tasks {
+        tasks: Vec<TrackerTask>,
+    },
+    Task {
+        task: TrackerTask,
     },
     Placement {
         placement: Placement,
@@ -2315,10 +2366,135 @@ pub enum RunState {
     Missed,
 }
 
+#[uniffi::remote(Enum)]
+pub enum RunFor {
+    Job(ScheduleId),
+    Task(TaskRef),
+}
+
+#[uniffi::remote(Record)]
+pub struct TaskRef {
+    pub tracker: Tracker,
+    pub task_id: String,
+    pub url: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Tracker {
+    Basecamp,
+    Jira,
+}
+
+#[uniffi::remote(Record)]
+pub struct TrackerIntegration {
+    pub tracker: Tracker,
+    pub enabled: bool,
+    pub project_connection: Option<TrackerConnection>,
+    pub your_connection: Option<TrackerConnection>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ConnectionScope {
+    Yours,
+    Project,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ConnectionMethod {
+    Oauth,
+    ApiToken,
+}
+
+#[uniffi::remote(Record)]
+pub struct TrackerConnection {
+    pub method: ConnectionMethod,
+    pub account_name: String,
+    pub site: String,
+    pub connected_by: PersonId,
+    pub connected_at: Timestamp,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum TrackerAuth {
+    Oauth,
+    ApiToken {
+        site: String,
+        email: String,
+        secret: SecretRef,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct TrackerProject {
+    pub id: String,
+    pub name: String,
+    pub lists: Vec<TrackerList>,
+}
+
+#[uniffi::remote(Record)]
+pub struct TrackerList {
+    pub id: String,
+    pub name: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct TaskSource {
+    pub tracker: Tracker,
+    pub tracker_project: String,
+    pub name: String,
+    pub filter: Option<String>,
+    pub filter_name: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectTaskSettings {
+    pub project_id: ProjectId,
+    pub sources: Vec<TaskSource>,
+    pub template: Option<String>,
+    pub at_once: u32,
+    pub provider: Option<Provider>,
+    pub model: Option<String>,
+    pub account_id: Option<AccountId>,
+    pub permission: PermissionMode,
+}
+
+#[uniffi::remote(Enum)]
+pub enum TaskSection {
+    AssignedToMe,
+    ForTheAgent,
+}
+
+#[uniffi::remote(Enum)]
+pub enum TaskState {
+    New,
+    Queued,
+    Running,
+    PrOpen,
+    Failed,
+    ClosedInTracker,
+}
+
+#[uniffi::remote(Record)]
+pub struct TrackerTask {
+    pub task: TaskRef,
+    pub title: String,
+    pub tracker_project: String,
+    pub tracker_project_name: String,
+    pub section: TaskSection,
+    pub project_id: Option<ProjectId>,
+    pub state: TaskState,
+    pub host_id: Option<HostId>,
+    pub session_id: Option<SessionId>,
+    pub pr_url: Option<String>,
+    pub message: Option<String>,
+}
+
 #[uniffi::remote(Record)]
 pub struct ScheduleRun {
     pub run_id: RunId,
-    pub schedule_id: ScheduleId,
+    pub run_for: RunFor,
     pub fired_at: Timestamp,
     pub state: RunState,
     pub host_id: Option<HostId>,

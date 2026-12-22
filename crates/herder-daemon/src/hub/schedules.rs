@@ -41,9 +41,9 @@ use std::time::Duration;
 
 use herder_protocol::{
     CommandBody, CommandResult, ErrorCode, ErrorInfo, HostFacts, HostId, HostMessage, HubMessage,
-    Need, PermissionMode, PersonId, ProjectId, Provider, ReleaseReason, Role, RunId, RunOffer,
-    RunState, RunUpdate, Schedule, ScheduleId, ScheduleRun, ScheduleSpec, ScheduleSummary,
-    ScheduleTime, ScheduledJobs, Timestamp, UserId, WaitReason,
+    Need, PermissionMode, PersonId, ProjectId, Provider, ReleaseReason, Role, RunFor, RunId,
+    RunOffer, RunState, RunUpdate, Schedule, ScheduleId, ScheduleRun, ScheduleSpec,
+    ScheduleSummary, ScheduleTime, ScheduledJobs, Timestamp, UserId, WaitReason,
 };
 use jiff::SignedDuration;
 use tokio::sync::{Notify, mpsc};
@@ -354,13 +354,15 @@ impl Schedules {
                 .map_or(PermissionMode::FullAccess, |facts| facts.max_permission);
             let offer = RunOffer {
                 run_id: run.run_id.clone(),
-                schedule_id: job.schedule_id.clone(),
+                run_for: RunFor::Job(job.schedule_id.clone()),
                 name: job.spec.name.clone(),
                 prompt: job.spec.prompt.clone(),
                 project_id: job.spec.project_id.clone(),
                 provider: job.spec.provider.clone(),
                 model: job.spec.model.clone(),
+                account_id: None,
                 permission: cap_permission(PermissionMode::FullAccess, cap),
+                person: None,
                 // A run another host held is a takeover, from its last pushed checkpoint.
                 checkpoint: run
                     .host_id
@@ -550,7 +552,11 @@ impl Schedules {
             if !ends {
                 return Ok(None);
             }
-            Ok(store.schedule(&run.schedule_id)?.map(|job| (job, run)))
+            // A tracker task's run ends in no job (P42.5).
+            let Some(schedule_id) = run.run_for.schedule_id() else {
+                return Ok(None);
+            };
+            Ok(store.schedule(schedule_id)?.map(|job| (job, run)))
         })
         .await?;
         if let (Some(ended), Some(tell)) = (ended, self.ended.get()) {
@@ -945,7 +951,8 @@ fn advance(
     let mut ended = Vec::new();
     let mut pending = Vec::new();
     for mut run in store.active_runs()? {
-        let Some(job) = jobs.get(&run.schedule_id) else {
+        // A tracker task's run is no job's: the hub does not run those yet (P42.5).
+        let Some(job) = run.run_for.schedule_id().and_then(|id| jobs.get(id)) else {
             continue;
         };
         let deadline =
@@ -1002,7 +1009,7 @@ fn fire(
         .any(|run| !run.state.is_final());
     let mut run = ScheduleRun {
         run_id: RunId::new(ulid::Ulid::generate().to_string()),
-        schedule_id: job.schedule_id.clone(),
+        run_for: RunFor::Job(job.schedule_id.clone()),
         fired_at,
         state: RunState::Pending,
         host_id: None,
@@ -1967,7 +1974,7 @@ mod tests {
         store.add_schedule(&job).unwrap();
         let run = |id: &str, fired_at: &str| ScheduleRun {
             run_id: RunId::new(id),
-            schedule_id: job.schedule_id.clone(),
+            run_for: RunFor::Job(job.schedule_id.clone()),
             fired_at: at(fired_at),
             state: RunState::Running,
             host_id: Some(HostId::new("laptop")),

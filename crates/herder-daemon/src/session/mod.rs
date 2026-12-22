@@ -1336,6 +1336,21 @@ impl SessionManager {
                     "this machine is not a hub: scheduled jobs live on the hub it is linked to",
                 ));
             }
+            CommandBody::GetTrackerIntegration { .. }
+            | CommandBody::SetTrackerIntegration { .. }
+            | CommandBody::ConnectTracker { .. }
+            | CommandBody::DisconnectTracker { .. }
+            | CommandBody::ListTrackerProjects { .. }
+            | CommandBody::GetTaskSettings { .. }
+            | CommandBody::SetTaskSettings { .. }
+            | CommandBody::ListTasks
+            | CommandBody::StartTask { .. } => {
+                return Err(error(
+                    ErrorCode::Unsupported,
+                    "this machine is not a hub: Basecamp and Jira tasks live on the hub it is \
+                     linked to",
+                ));
+            }
             CommandBody::GetPersonalAgent
             | CommandBody::SetPersonalAgentName { .. }
             | CommandBody::SetPersonalAgentDefaults { .. }

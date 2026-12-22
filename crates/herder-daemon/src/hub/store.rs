@@ -41,6 +41,7 @@ pub(crate) mod agent_chats;
 mod personal_agent;
 mod schedules;
 mod secrets;
+mod trackers;
 mod usage;
 
 pub use secrets::{Grant, Sealed, SecretUse, SetDeleted};
@@ -296,6 +297,117 @@ DROP TABLE scheduled_jobs_hosts;
 
 CREATE TABLE personal_agent_integration (
     id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1)
+) STRICT;
+",
+    // Basecamp and Jira tasks (P42). A hub work run is a job's or a tracker task's, so
+    // `schedule_runs` is rebuilt with `schedule_id` optional and the task's tracker, id and URL
+    // beside it: exactly one of the two is set.
+    //
+    // Each tracker's integration is on since `enabled_at` (no row: off); its tasks run on the
+    // machines marked 24/7, as scheduled runs do. `tracker_connections` holds the hub's connections to a tracker:
+    // each person's own (`project` 0) and at most one project connection (`project` 1, its
+    // `person_id` the owner who made it). The tokens are hub secrets, named by `secret` as a
+    // `SecretRef` (`set/name`); this table holds no token. `task_settings` and
+    // `task_sources` are a herder project's (no row: the defaults); a tracker project is
+    // keyed once, so it feeds one herder project. `picked_tasks` is every task auto pickup
+    // took, so it never takes one twice; `task_runs` is what each task run runs, so a
+    // takeover runs the same.
+    "
+CREATE TABLE schedule_runs_new (
+    run_id      TEXT NOT NULL PRIMARY KEY,
+    schedule_id TEXT,
+    tracker     TEXT CHECK (tracker IN ('basecamp', 'jira')),
+    task_id     TEXT,
+    task_url    TEXT,
+    fired_at    TEXT NOT NULL,
+    state       TEXT NOT NULL
+        CHECK (state IN ('pending', 'running', 'done', 'failed', 'skipped', 'missed')),
+    host_id     TEXT,
+    session_id  TEXT,
+    lease_until TEXT,
+    ended_at    TEXT,
+    message     TEXT,
+    CHECK ((schedule_id IS NULL) <> (tracker IS NULL)),
+    CHECK ((tracker IS NULL) = (task_id IS NULL) AND (tracker IS NULL) = (task_url IS NULL))
+) STRICT;
+INSERT INTO schedule_runs_new (run_id, schedule_id, fired_at, state, host_id, session_id,
+        lease_until, ended_at, message)
+    SELECT run_id, schedule_id, fired_at, state, host_id, session_id, lease_until, ended_at,
+        message
+    FROM schedule_runs ORDER BY rowid;
+DROP TABLE schedule_runs;
+ALTER TABLE schedule_runs_new RENAME TO schedule_runs;
+CREATE INDEX schedule_runs_schedule ON schedule_runs (schedule_id);
+CREATE INDEX schedule_runs_task ON schedule_runs (tracker, task_id) WHERE tracker IS NOT NULL;
+CREATE INDEX schedule_runs_active ON schedule_runs (state)
+    WHERE state IN ('pending', 'running');
+
+CREATE TABLE tracker_integrations (
+    tracker    TEXT NOT NULL PRIMARY KEY CHECK (tracker IN ('basecamp', 'jira')),
+    enabled_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE tracker_connections (
+    tracker      TEXT    NOT NULL CHECK (tracker IN ('basecamp', 'jira')),
+    project      INTEGER NOT NULL CHECK (project IN (0, 1)),
+    person_id    TEXT    NOT NULL,
+    method       TEXT    NOT NULL CHECK (method IN ('oauth', 'api_token')),
+    secret       TEXT    NOT NULL,
+    account_id   TEXT    NOT NULL,
+    account_name TEXT    NOT NULL,
+    site         TEXT    NOT NULL,
+    connected_at TEXT    NOT NULL,
+    error        TEXT,
+    PRIMARY KEY (tracker, project, person_id)
+) STRICT;
+CREATE UNIQUE INDEX tracker_connections_project ON tracker_connections (tracker)
+    WHERE project = 1;
+
+CREATE TABLE task_settings (
+    project_id TEXT    NOT NULL PRIMARY KEY,
+    template   TEXT,
+    at_once    INTEGER NOT NULL CHECK (at_once > 0),
+    provider   TEXT,
+    model      TEXT,
+    account_id TEXT,
+    permission TEXT    NOT NULL
+) STRICT;
+
+CREATE TABLE task_sources (
+    tracker         TEXT NOT NULL CHECK (tracker IN ('basecamp', 'jira')),
+    tracker_project TEXT NOT NULL,
+    project_id      TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    filter          TEXT,
+    filter_name     TEXT,
+    PRIMARY KEY (tracker, tracker_project)
+) STRICT;
+CREATE INDEX task_sources_project ON task_sources (project_id);
+
+CREATE TABLE picked_tasks (
+    tracker         TEXT NOT NULL CHECK (tracker IN ('basecamp', 'jira')),
+    task_id         TEXT NOT NULL,
+    tracker_project TEXT NOT NULL,
+    project_id      TEXT NOT NULL,
+    url             TEXT NOT NULL,
+    title           TEXT NOT NULL,
+    picked_up_at    TEXT NOT NULL,
+    PRIMARY KEY (tracker, task_id)
+) STRICT;
+
+CREATE TABLE task_runs (
+    run_id     TEXT    NOT NULL PRIMARY KEY,
+    project_id TEXT    NOT NULL,
+    title      TEXT    NOT NULL,
+    prompt     TEXT    NOT NULL,
+    provider   TEXT,
+    model      TEXT,
+    account_id TEXT,
+    permission TEXT    NOT NULL,
+    person_id  TEXT    NOT NULL,
+    by_hand    INTEGER NOT NULL,
+    retry_of   TEXT,
+    pr_url     TEXT
 ) STRICT;
 ",
 ];
