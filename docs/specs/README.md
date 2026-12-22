@@ -6,6 +6,7 @@ Use these specs to see what herder is building, which decisions are settled, and
 
 | Phase | Scope and acceptance criteria |
 | --- | --- |
+| P41 · Skills on the hub | [One skill library for every linked machine](hub-skills.md) |
 | P40 · Web app | [herder in a browser, no app needed](web-app.md) |
 | P39 · Personal agent | [One chat that runs all your work](personal-agent.md) |
 | P36 · Scheduled jobs | [Hub-owned schedules, runs on any eligible machine](scheduled-jobs.md) |
