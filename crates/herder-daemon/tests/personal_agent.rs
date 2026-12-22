@@ -461,6 +461,44 @@ impl Daemon {
         agent
     }
 
+    /// A session of the project that `by` created here, not prompted yet.
+    async fn create(&self, by: &PersonId) -> SessionId {
+        let create = CommandBody::CreateSession {
+            repo: None,
+            project_id: Some(project()),
+            branch: None,
+            account_id: None,
+            provider: Some(scripted()),
+            model: None,
+            permission_mode: Some(PermissionMode::AutoEdit),
+            failover_pin: None,
+            chat: false,
+        };
+        let CommandResult::SessionCreated { session_id } = self
+            .sessions
+            .handle(UserId::new(by.as_str()), create)
+            .await
+            .unwrap()
+        else {
+            panic!("expected a created session");
+        };
+        session_id
+    }
+
+    /// Sends `text` to `session_id` as `by`.
+    async fn prompt(&self, by: &PersonId, session_id: &SessionId, text: &str) {
+        let prompt = CommandBody::SendPrompt {
+            session_id: session_id.clone(),
+            text: text.into(),
+            images: Vec::new(),
+            files: Vec::new(),
+        };
+        self.sessions
+            .handle(UserId::new(by.as_str()), prompt)
+            .await
+            .unwrap();
+    }
+
     /// An MCP client for `session`'s CLI, through the shim.
     fn connect(&self, session: &SessionId) -> Client {
         let (input, shim_input) = tokio::io::duplex(1 << 16);
@@ -803,6 +841,178 @@ async fn the_agent_runs_big_and_small_work_and_moves_to_another_machine() {
         Some(daemons[0].0.to_owned()),
         "moved off {gone}"
     );
+}
+
+/// The sessions `overview` lists for the machine `host`, once it lists `session` there.
+async fn listed_on(tools: &mut Client, host: &str, session: &SessionId) -> Vec<Value> {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        let overview = tools.ok("overview", json!({})).await;
+        let sessions: Vec<Value> = overview["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|machine| machine["host_id"] == host)
+            .flat_map(|machine| machine["sessions"].as_array().unwrap().clone())
+            .collect();
+        if sessions
+            .iter()
+            .any(|listed| listed["session_id"] == session.as_str())
+        {
+            return sessions;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{overview}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_acts_on_sessions_on_the_other_machine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = Hub::start(&tmp.path().join("hub"), &[]).await;
+    let alice = hub.person("alice");
+    let daemons = [
+        (
+            "linux",
+            Daemon::start(
+                &tmp.path().join("linux"),
+                "linux",
+                &[],
+                hub.host_config("linux"),
+            )
+            .await,
+        ),
+        (
+            "mac",
+            Daemon::start(&tmp.path().join("mac"), "mac", &[], hub.host_config("mac")).await,
+        ),
+    ];
+    hub.enable(&["linux", "mac"]).await;
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let placed = loop {
+        if let Some(session) = hub.agent().await.session {
+            break session;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no agent placed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let (here, there) = if placed.host_id.as_str() == daemons[0].0 {
+        (&daemons[0].1, &daemons[1])
+    } else {
+        (&daemons[1].1, &daemons[0])
+    };
+    let (there_host, there) = (there.0, &there.1);
+    let agent = here.agent(&alice).await;
+    let mut tools = here.connect(&agent);
+
+    // A session of alice's on the other machine, which the agent watches through its ledger.
+    let watched = there.create(&alice).await;
+    let entry = json!({
+        "goal": "Dark mode",
+        "session": { "session_id": watched, "host_id": there_host },
+        "status": "active",
+    });
+    tools
+        .ok("ledger", json!({ "action": "put", "entry": entry }))
+        .await;
+    there.prompt(&alice, &watched, "Ask.").await;
+
+    // Its question reaches the agent, which answers it there through the hub.
+    let question = there
+        .until(&watched, |event| match &event.body {
+            EventBody::QuestionAsked { question_id, .. } => Some(question_id.clone()),
+            _ => None,
+        })
+        .await;
+    let asked = here
+        .until(&agent, |event| note(event, &watched, "A or B?"))
+        .await;
+    assert!(asked.contains(question.as_str()), "{asked}");
+    let answer = json!({
+        "command": {
+            "type": "answer_question",
+            "session_id": watched,
+            "question_id": question,
+            "answer": { "type": "choice", "index": 1 },
+        }
+    });
+    tools.ok("command", answer).await;
+    let answered_by = there
+        .until(&watched, |event| match &event.body {
+            EventBody::QuestionAnswered { .. } => Some(event.by.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        answered_by,
+        Some(UserId::new(alice.as_str())),
+        "answered as alice"
+    );
+    let finished = there
+        .until(&watched, |event| match &event.body {
+            EventBody::ItemAdded { item } => match &item.body {
+                ItemBody::AssistantMessage { text } if text.starts_with("Answered") => {
+                    Some(text.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .await;
+    assert!(finished.contains(PR), "{finished}");
+
+    // A child another session runs there gets orders from its parent only.
+    let parent = there.create(&alice).await;
+    there.prompt(&alice, &parent, "Plan.").await;
+    there
+        .until(&parent, |event| {
+            matches!(event.body, EventBody::TurnCompleted { .. }).then_some(())
+        })
+        .await;
+    let spawned = there
+        .connect(&parent)
+        .ok("spawn", json!({ "task": "Fix A", "prompt": "Do A." }))
+        .await;
+    let child = SessionId::new(spawned["child"].as_str().unwrap());
+    let listed = listed_on(&mut tools, there_host, &child).await;
+    let summary = listed
+        .iter()
+        .find(|listed| listed["session_id"] == child.as_str())
+        .unwrap();
+    assert_eq!(summary["parent"], parent.as_str(), "{summary}");
+    let refused = tools
+        .fails(
+            "send_session",
+            json!({ "session_id": child, "text": "Stop.", "message_id": "stop-1" }),
+        )
+        .await;
+    assert_eq!(refused["code"], "not_allowed", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains(parent.as_str()),
+        "names the parent: {refused}"
+    );
+    assert!(
+        !there
+            .journal(&child)
+            .await
+            .iter()
+            .any(|event| { prompt(event).is_some_and(|text| text == "Stop.") }),
+        "the child never got it"
+    );
+    tools
+        .ok(
+            "send_session",
+            json!({ "session_id": parent, "text": "Stop A.", "message_id": "stop-2" }),
+        )
+        .await;
+    there
+        .until(&parent, |event| {
+            prompt(event).filter(|text| text == "Stop A.")
+        })
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

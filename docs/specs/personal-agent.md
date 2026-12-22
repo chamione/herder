@@ -293,8 +293,8 @@ The owner has not reviewed these yet. Change them here before they are built:
     new worktree of this machine's clone. A helper whose `needs` this machine lacks is refused
     with a pointer to `start_session`.
 - **Parent, not child.** `send_session` from an agent is refused for a session on its own
-  machine that is another session's child, and names the parent. A child on another machine
-  is not checked yet.
+  machine that is another session's child, and names the parent. The hub checks a child on
+  another machine (P39.9).
 - **Notes.** The hub reads each batch as it replicates. A session is watched when an active or
   blocked ledger entry names it, or when it is the agent's helper. The agent gets an agent
   message from that session when:
@@ -307,7 +307,7 @@ The owner has not reviewed these yet. Change them here before they are built:
   Each note goes to the agent's machine as a hub-originated `session_message`, keyed
   `herder-note:<session>:<seq>` so a resent batch delivers nothing twice. The hub drops it
   while that machine is away. The agent answers a watched session's question with `command
-  answer_question`, which works for sessions on its own machine, or with `answer` for a
+  answer_question` (on another machine through the hub since P39.9), or with `answer` for a
   helper's routed question.
 - **Scheduled runs.** When a host reports a run done or failed, the agent of the person who
   created the job gets a note, keyed `herder-run:<run>`. Missed runs are not reported.
@@ -380,6 +380,26 @@ The owner has not reviewed these yet. Change them here before they are built:
   the chat; a chat's own Stop does not stop the agent; a hub link removed while the daemon runs
   takes effect for bots at its restart.
 
+### Decided in P39.9
+
+- **Answers across machines.** An agent's `command` `answer_question` or `answer_approval` for a
+  session its machine does not have goes through the hub when the machine has one, as a
+  `session_answer` (P39.9a) for the person the agent acts for. The hub routes it like P39.4's
+  `session_message`: it takes it only from an owner's host for a person on the hub, forwards it
+  under an id of its own to the host that has the session now, and refuses it itself with
+  `not_found`, `host_busy` (60 s) or `not_allowed`. That host answers it as the person, with
+  their role there, as their app would; the session journals the answer `by` them. The sender
+  waits up to 60 seconds. This works for any agent with `command`, as `send_session` across
+  machines does, not only personal agents.
+- An answer to another machine's session carries no images or files, and is refused if it
+  has any: answer in text. As on one machine, an answer to a question that is no longer open
+  is `applied` and changes nothing.
+- **Parent, not child, across machines.** The hub refuses a `session_message` from a
+  personal agent's session to a session its index lists as another session's child, with
+  `not_allowed`, and names the parent. It reads both from its index: the sender's
+  `personal_agent` and the target's `parent`. This needs no contract change. A child the
+  index does not list yet is not found anyway.
+
 ## Contract changes
 
 | Contract | Change |
@@ -418,6 +438,8 @@ Each layer lands on a product that already works end to end.
 7. **[P39.7](https://github.com/herder-sh/herder/issues/1225) The personal agent in the apps.** Pinned at the top of the list, its name and the hub's
    agent prompt in settings, helper cards, on Mac, iPhone, Linux and the TUI.
 8. **[P39.8](https://github.com/herder-sh/herder/issues/1226) Bots talk to the sender's personal agent.**
+9. **[P39.9](https://github.com/herder-sh/herder/issues/1279) The personal agent acts on sessions on other machines.**
+   Answers a watched session's question there, and the parent-not-child rule there.
 
 ## Done when
 

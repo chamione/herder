@@ -848,7 +848,10 @@ async fn receive(
                 HubMessage::HubSessions(super::hub_sessions::list(shared, host, request).await)
             }
             Ok(
-                message @ (HostMessage::SessionMessage(_) | HostMessage::SessionMessageResult(_)),
+                message @ (HostMessage::SessionMessage(_)
+                | HostMessage::SessionMessageResult(_)
+                | HostMessage::SessionAnswer(_)
+                | HostMessage::SessionAnswerResult(_)),
             ) => match super::hub_sessions::host_message(shared, host, message).await {
                 Some(answer) => answer,
                 None => continue,
@@ -861,8 +864,6 @@ async fn receive(
                 shared.agents.prompted(host, result);
                 continue;
             }
-            // Answers to sessions on other machines are taken from P39.9 on (#1279).
-            Ok(HostMessage::SessionAnswer(_) | HostMessage::SessionAnswerResult(_)) => continue,
             // Stops from bots' threads are taken from P39.11 on (#1281).
             Ok(HostMessage::AgentStop(_)) => continue,
             Ok(HostMessage::Unknown) => continue,

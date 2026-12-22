@@ -52,7 +52,7 @@ use herder_protocol::{
     ChildCommandOutcome, ChildCommandResult, ChildRefusal, ChildRequest, ChildRequestRef,
     ChildSpawn, ChildSpawnOutcome, ChildSpawnResult, ChildUpdate, ChildUpdateBody, Cursor,
     EventBody, HostId, HostMessage, HubMessage, HubSessionsOutcome, Need, PermissionMode, Provider,
-    Seq, SessionId, SessionMessageOutcome, SessionStatus,
+    Seq, SessionAnswerOutcome, SessionId, SessionMessageOutcome, SessionStatus,
 };
 use herder_store::Session;
 use herder_tasktools::{
@@ -131,10 +131,12 @@ struct State {
     asks: HashMap<u64, Asked>,
 }
 
-/// An `overview` or `send_session` waiting for the hub.
+/// An `overview`, `send_session` or answer waiting for the hub.
 pub(super) enum Asked {
     Sessions(oneshot::Sender<HubSessionsOutcome>),
     Message(oneshot::Sender<SessionMessageOutcome>),
+    /// An agent's answer to a session's question or approval request.
+    Answer(oneshot::Sender<SessionAnswerOutcome>),
     /// A bot's prompt for a personal agent ([`super::bot_agents`]).
     Prompt(oneshot::Sender<AgentPromptOutcome>),
 }
