@@ -99,6 +99,12 @@ use crate::{
 
 /// Replication protocol version, exchanged in both hellos; peers with different versions
 /// disconnect.
+///
+/// Like a semver major version, it changes only when replication cannot change compatibly,
+/// because a bump cuts every machine on an older release off its hub. That takes away its
+/// relay, its secrets and every hub account, since those reach the hub's CLIProxyAPI over
+/// this connection. A change that can keep older peers working does so, and leaves this
+/// alone (`AGENTS.md`, Product rules).
 pub const REPLICATION_VERSION: u32 = 3;
 
 /// Most events one [`Batch`] may hold; the hub refuses a larger one as a bad request.

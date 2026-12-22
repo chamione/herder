@@ -99,12 +99,20 @@ cargo test --workspace --doc
   or see one. Members can drive sessions but never get a shell.
 - Failover is reactive-only; it rotates across the provider's available accounts. Never switch
   accounts pre-emptively.
+- A release never cuts off machines or apps on an older release. Peers check
+  `PROTOCOL_VERSION` (apps and daemon) and `REPLICATION_VERSION` (daemon and hub) for
+  equality, so bumping either one disconnects every peer that hasn't updated. Treat the two
+  numbers like a semver major version: grow the protocol compatibly instead. New fields get
+  `#[serde(default)]`, and the newer side keeps serving what older peers send and expect.
+  Bump a version only for a change that cannot be made compatible, in its own `[CONTRACT]`
+  work item that the owner approves, and note the bump in the release notes.
 
 ## Engineering principles
 
 - Build the simplest implementation that fully meets the current requirements.
 - No speculative abstractions, configuration or indirection.
-- No backward-compatibility shims. herder is pre-1.0: remove obsolete paths.
+- No backward-compatibility shims. herder is pre-1.0: remove obsolete paths. The exception is
+  the wire between released peers, which stays compatible (see Product rules).
 - Prefer well-maintained crates over reimplementing common functionality.
 - Grow in layers: each change lands on a product that already works end to end.
 
