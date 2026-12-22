@@ -1,7 +1,8 @@
 //! The web app in a headless browser, against a real daemon with the fake adapter: a person
 //! pastes the daemon's address and fingerprint on the welcome page, signs in with their
 //! passkey, and sees the machine and its session in the window; opened again, the app shows
-//! them without signing in.
+//! them without signing in. Then they start a session, send it a message, answer its approval
+//! and its question, and watch its reply stream in.
 //!
 //! The daemon is herder-client-core's `examples/browser_daemon.rs`, which a browser cannot
 //! start: run it first and build this test with the `HERDER_BROWSER_*` lines it prints in the
@@ -24,7 +25,7 @@ use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
-use web_sys::{Element, HtmlElement, HtmlInputElement, HtmlTextAreaElement};
+use web_sys::{Element, HtmlElement, HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
@@ -126,6 +127,42 @@ async fn find(root: &Element, selector: &str) -> Element {
     }
 }
 
+/// The first element under `root` that `selector` matches and whose text has `text`, once
+/// there is one.
+async fn find_text(root: &Element, selector: &str, text: &str) -> Element {
+    let started = js_sys::Date::now();
+    loop {
+        let all = root.query_selector_all(selector).unwrap();
+        for at in 0..all.length() {
+            let Some(node) = all.item(at) else { continue };
+            if node.text_content().unwrap_or_default().contains(text) {
+                return node.unchecked_into();
+            }
+        }
+        assert!(
+            js_sys::Date::now() - started < TIMEOUT.as_millis() as f64,
+            "no {selector} with {text:?} after {TIMEOUT:?}; the page: {}",
+            root.inner_html()
+        );
+        gloo_timers::future::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Clicks the first element under `root` that `selector` matches, once there is one.
+async fn click(root: &Element, selector: &str) {
+    find(root, selector)
+        .await
+        .unchecked_into::<HtmlElement>()
+        .click();
+}
+
+/// Signs in to the daemon on the welcome page, as a person pasting its address.
+async fn sign_in(root: &Element, daemon: &Daemon) {
+    type_into(&find(root, "textarea#paste").await, daemon.tunnel);
+    type_into(&find(root, "input#fingerprint").await, daemon.fingerprint);
+    click(root, "button[data-action=passkey]").await;
+}
+
 /// Types `text` into the field, as a person pasting it.
 fn type_into(field: &Element, text: &str) {
     if let Some(area) = field.dyn_ref::<HtmlTextAreaElement>() {
@@ -149,19 +186,21 @@ async fn a_person_signs_in_with_a_passkey_and_sees_their_machine() {
     let profile = format!("herder-web-test-{}", js_sys::Date::now());
 
     let (root, handle) = mount(&profile, passkeys(daemon.passkey));
-    type_into(&find(&root, "textarea#paste").await, daemon.tunnel);
-    type_into(&find(&root, "input#fingerprint").await, daemon.fingerprint);
-    find(&root, "button[data-action=passkey]")
-        .await
-        .unchecked_into::<HtmlElement>()
-        .click();
+    sign_in(&root, &daemon).await;
 
-    // The window lists the machine in the sidebar, and its session under it.
+    // The window lists the machine in the sidebar, and its session on the Board.
     let row = find(&root, "nav.sidebar .machines button[data-host]").await;
     assert_eq!(row.text_content().unwrap().trim(), "browser-test");
-    let session = format!("section.machine [data-session=\"{}\"]", daemon.session);
+    let session = format!(".board-section [data-session=\"{}\"]", daemon.session);
     find(&root, &session).await;
-    find(&root, "section.machine .reach.online").await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+    // And under its machine.
+    click(&root, "nav.sidebar .machines button[data-host]").await;
+    find(
+        &root,
+        &format!("section.machine [data-session=\"{}\"]", daemon.session),
+    )
+    .await;
     drop(handle);
     root.remove();
 
@@ -171,4 +210,63 @@ async fn a_person_signs_in_with_a_passkey_and_sees_their_machine() {
     assert!(root.query_selector("textarea#paste").unwrap().is_none());
     drop(handle);
     root.remove();
+}
+
+#[wasm_bindgen_test]
+async fn a_person_starts_a_session_answers_it_and_sees_its_reply_stream() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let profile = format!("herder-web-session-{}", js_sys::Date::now());
+    let (root, handle) = mount(&profile, passkeys(daemon.passkey));
+    sign_in(&root, &daemon).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+
+    // New session: a chat on the machine, on the account whose script this test follows.
+    click(&root, "button[data-action=new-session]").await;
+    click(&root, "button[data-target=\"chat:browser-host\"]").await;
+    click(&root, "button[data-action=model-menu]").await;
+    let account = find(&root, "select#picker-account").await;
+    account
+        .unchecked_ref::<HtmlSelectElement>()
+        .set_value("account-2");
+    fire(&account, "change");
+    type_into(&find(&root, "textarea.prompt").await, "Run the tests.");
+    // Send is enabled once the page has the prompt.
+    click(&root, "button.send[data-action=send]:enabled").await;
+
+    // The draft becomes the session: the message, then the tool call waiting on its approval.
+    find_text(
+        &root,
+        ".session-view[data-session] .entry.user",
+        "Run the tests.",
+    )
+    .await;
+    find_text(&root, ".entry.tool", "cargo test").await;
+    find_text(&root, ".request-card.approval", "Run cargo test").await;
+    click(&root, ".request-card.approval button[data-action=allow]").await;
+
+    // Allowed, the tool runs; then the agent asks.
+    find(&root, ".entry.tool .tool-state.done").await;
+    find_text(&root, ".request-card.question", "Which database").await;
+    click(&root, ".request-card.question button[data-choice=\"1\"]").await;
+
+    // The reply streams in, then stands in the transcript; the turn ends.
+    find_text(&root, ".entry.assistant.streaming", "All tests pass").await;
+    let reply = find_text(&root, ".entry.assistant:not(.streaming)", "on Postgres.").await;
+    assert!(reply.inner_html().contains("<strong>Postgres</strong>"));
+    find(&root, ".entry.turn-end").await;
+    assert!(root.query_selector(".request-card").unwrap().is_none());
+    find_text(&root, ".entry.notice", "allowed Bash").await;
+    drop(handle);
+    root.remove();
+}
+
+/// Fires `kind` on `element`, as the browser does once a person changed it.
+fn fire(element: &Element, kind: &str) {
+    let init = web_sys::EventInit::new();
+    init.set_bubbles(true);
+    let event = web_sys::Event::new_with_event_init_dict(kind, &init).unwrap();
+    element.dispatch_event(&event).unwrap();
 }

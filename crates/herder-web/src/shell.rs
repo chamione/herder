@@ -5,35 +5,51 @@ use herder_protocol::HostId;
 use leptos::prelude::*;
 
 use crate::app::Ctx;
-use crate::fleet::{self, Kind, Place, Reach};
+use crate::board::{Board, TaskRow};
+use crate::fleet::{self, Kind, Place, Reach, Target};
+use crate::new_session::{DraftSession, NewSession};
+use crate::session_view::{Opened, SessionView};
 use crate::welcome::AddMachine;
 
 /// What the content pane shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Page {
+    /// Every task of the fleet.
+    Board,
     /// Every machine with its sessions.
     Fleet,
     /// One machine with its sessions.
     Machine(HostId),
     /// Adding a machine or hub.
     Add,
+    /// Where a new session runs.
+    New,
+    /// A new session's draft.
+    Draft(Target),
+    /// A session.
+    Session(Opened),
 }
 
 /// The window: sidebar and content.
 // screen: shell
 #[component]
 pub fn Shell(ctx: Ctx) -> impl IntoView {
-    let page = RwSignal::new(Page::Fleet);
+    let page = RwSignal::new(Page::Board);
     // In a narrow window, whether the content shows rather than the sidebar.
     let content = RwSignal::new(true);
     let machines = ctx.machines;
+    let ctx_full = ctx.clone();
     let places = Memo::new(move |_| machines.with(|machines| fleet::places(machines)));
     let open = Callback::new(move |to: Page| {
         page.set(to);
         content.set(true);
     });
+    let open_session = Callback::new(move |opened: Opened| open.run(Page::Session(opened)));
     let title = move || match page.get() {
+        Page::Board => "Board".to_owned(),
         Page::Fleet => "Machines".to_owned(),
+        Page::New | Page::Draft(_) => "New session".to_owned(),
+        Page::Session(_) => String::new(),
         Page::Add => "Add a machine".to_owned(),
         Page::Machine(host) => places.with(|places| {
             places
@@ -42,28 +58,60 @@ pub fn Shell(ctx: Ctx) -> impl IntoView {
                 .map_or_else(|| "Machine".to_owned(), |place| place.name.clone())
         }),
     };
-    let body = move || match page.get() {
+    let body = move || {
+        match page.get() {
         Page::Add => view! {
             <div class="column">
                 <AddMachine ctx=ctx.clone() done=Callback::new(move |()| page.set(Page::Fleet)) />
             </div>
         }
         .into_any(),
-        Page::Fleet => view! { <FleetPage places=places only=None /> }.into_any(),
-        Page::Machine(host) => view! { <FleetPage places=places only=Some(host) /> }.into_any(),
+        Page::Board => view! { <Board places=places open=open_session /> }.into_any(),
+        Page::Fleet => view! { <FleetPage places=places only=None open=open_session /> }.into_any(),
+        Page::Machine(host) => {
+            view! { <FleetPage places=places only=Some(host) open=open_session /> }.into_any()
+        }
+        Page::New => view! {
+            <NewSession ctx=ctx.clone() pick=Callback::new(move |target| page.set(Page::Draft(target))) />
+        }
+        .into_any(),
+        // A session and a draft fill the pane: the transcript scrolls above the composer.
+        Page::Draft(_) | Page::Session(_) => ().into_any(),
+    }
     };
+    let full = move || {
+        let ctx = ctx_full.clone();
+        match page.get() {
+            Page::Draft(target) => Some(
+                view! { <DraftSession ctx=ctx target=target opened=open_session /> }.into_any(),
+            ),
+            Page::Session(opened) => Some(
+                view! {
+                    <SessionView ctx=ctx opened=opened back=Callback::new(move |()| content.set(false)) />
+                }
+                .into_any(),
+            ),
+            _ => None,
+        }
+    };
+    let filled = move || matches!(page.get(), Page::Draft(_) | Page::Session(_));
+    let headed = move || !matches!(page.get(), Page::Session(_));
     view! {
         <div class="shell" class:content-open=move || content.get()>
             <Sidebar places=places page=page open=open />
             <main class="content">
-                <header class="pane-header">
-                    <button class="back" on:click=move |_| content.set(false)>
-                        <span aria-hidden="true">"‹ "</span>
-                        "Back"
-                    </button>
-                    <h1>{title}</h1>
-                </header>
-                <div class="pane-body">{body}</div>
+                <Show when=headed>
+                    <header class="pane-header">
+                        <button class="back" on:click=move |_| content.set(false)>
+                            <span aria-hidden="true">"‹ "</span>
+                            "Back"
+                        </button>
+                        <h1>{title}</h1>
+                    </header>
+                </Show>
+                <Show when=filled fallback=move || view! { <div class="pane-body">{body.clone()}</div> }>
+                    {full.clone()}
+                </Show>
             </main>
         </div>
     }
@@ -115,6 +163,28 @@ fn Sidebar(places: Memo<Vec<Place>>, page: RwSignal<Page>, open: Callback<Page>)
                 <li>
                     <button
                         class="row"
+                        class:selected=move || matches!(page.get(), Page::New | Page::Draft(_))
+                        data-action="new-session"
+                        on:click=move |_| open.run(Page::New)
+                    >
+                        <span class="row-icon" aria-hidden="true">"✎"</span>
+                        <span class="row-name">"New session"</span>
+                    </button>
+                </li>
+                <li>
+                    <button
+                        class="row"
+                        class:selected=move || page.get() == Page::Board
+                        data-action="board"
+                        on:click=move |_| open.run(Page::Board)
+                    >
+                        <span class="row-icon" aria-hidden="true">"☰"</span>
+                        <span class="row-name">"Board"</span>
+                    </button>
+                </li>
+                <li>
+                    <button
+                        class="row"
                         class:selected=move || page.get() == Page::Fleet
                         on:click=move |_| open.run(Page::Fleet)
                     >
@@ -140,9 +210,13 @@ fn Sidebar(places: Memo<Vec<Place>>, page: RwSignal<Page>, open: Callback<Page>)
     }
 }
 
-/// The machines, or the one `only` names, each with its sessions, read-only.
+/// The machines, or the one `only` names, each with its sessions; a session opens.
 #[component]
-fn FleetPage(places: Memo<Vec<Place>>, only: Option<HostId>) -> impl IntoView {
+fn FleetPage(
+    places: Memo<Vec<Place>>,
+    only: Option<HostId>,
+    open: Callback<Opened>,
+) -> impl IntoView {
     move || {
         let shown: Vec<Place> = places
             .get()
@@ -154,7 +228,7 @@ fn FleetPage(places: Memo<Vec<Place>>, only: Option<HostId>) -> impl IntoView {
         }
         shown
             .into_iter()
-            .map(|place| view! { <MachineCard place=place /> })
+            .map(|place| view! { <MachineCard place=place open=open /> })
             .collect_view()
             .into_any()
     }
@@ -162,7 +236,7 @@ fn FleetPage(places: Memo<Vec<Place>>, only: Option<HostId>) -> impl IntoView {
 
 /// One machine: its name, what it is, whether it is reached, and its sessions.
 #[component]
-fn MachineCard(place: Place) -> impl IntoView {
+fn MachineCard(place: Place, open: Callback<Opened>) -> impl IntoView {
     let kind = match &place.kind {
         Kind::Machine => "Machine".to_owned(),
         Kind::Hub => "Hub".to_owned(),
@@ -182,15 +256,7 @@ fn MachineCard(place: Place) -> impl IntoView {
     let sessions = place
         .sessions
         .iter()
-        .map(|row| {
-            view! {
-                <li class="session" data-session=row.id.clone()>
-                    <span class=format!("glyph {}", fleet::status_class(row.status)) aria-hidden="true"></span>
-                    <span class="session-title">{row.title.clone()}</span>
-                    <span class="session-status">{fleet::status_text(row.status)}</span>
-                </li>
-            }
-        })
+        .map(|row| view! { <TaskRow row=row.clone() machine=place.name.clone() open=open /> })
         .collect_view();
     view! {
         <section class="card machine" data-host=place.host_id.to_string()>

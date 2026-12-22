@@ -1,0 +1,16 @@
+# The web app's session (herder-web's tests/browser.rs): a tool call that waits on an approval,
+# a question, then a reply that streams.
+{"expect": {"type": "send_prompt", "turn_id": "turn-1", "text": "Run the tests."}}
+{"emit": {"type": "turn_started", "turn_id": "turn-1"}}
+{"emit": {"type": "item_completed", "item": {"id": "item-1", "turn_id": "turn-1", "body": {"type": "tool_call", "name": "Bash", "input": {"command": "cargo test"}}}}}
+{"emit": {"type": "approval_requested", "approval_id": "approval-1", "turn_id": "turn-1", "tool_call_id": "item-1", "summary": "Run cargo test"}}
+{"expect": {"type": "answer_approval", "approval_id": "approval-1", "decision": "allow"}}
+{"emit": {"type": "item_completed", "item": {"id": "item-2", "turn_id": "turn-1", "body": {"type": "tool_result", "call_id": "item-1", "output": "test result: ok", "is_error": false}}}}
+{"emit": {"type": "question_asked", "question_id": "question-1", "turn_id": "turn-1", "text": "Which database should the migration target?", "choices": ["SQLite", "Postgres"], "multi_select": false}}
+{"expect": {"type": "answer_question", "question_id": "question-1", "answer": {"type": "choice", "index": 1}}}
+{"emit": {"type": "item_started", "item": {"id": "item-3", "turn_id": "turn-1", "body": {"type": "assistant_message", "text": ""}}}}
+{"emit": {"type": "item_delta", "item_id": "item-3", "text": "All tests pass"}}
+{"sleep_ms": 2000}
+{"emit": {"type": "item_delta", "item_id": "item-3", "text": ", on **Postgres**."}}
+{"emit": {"type": "item_completed", "item": {"id": "item-3", "turn_id": "turn-1", "body": {"type": "assistant_message", "text": "All tests pass, on **Postgres**."}}}}
+{"emit": {"type": "turn_completed", "turn_id": "turn-1"}}

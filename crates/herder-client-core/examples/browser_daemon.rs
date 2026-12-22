@@ -2,7 +2,8 @@
 //! headless browser and so cannot start one itself.
 //!
 //! It puts the person `alice` on the daemon with the recorded test passkey, as their owner,
-//! and a session, both through a native client; then prints what the browser needs as
+//! and a session, both through a native client. Its second account, `account-2`, runs
+//! `fixtures/web_turn.jsonl` for the session the web app starts. It then prints what the browser needs as
 //! `NAME=value` lines and serves until killed:
 //!
 //! - `HERDER_BROWSER_TUNNEL`: the `ws://` address of the daemon's tunnel listener;
@@ -84,7 +85,7 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Starts a daemon in `dir` with one account of the fake provider: its address, its tunnel
+/// Starts a daemon in `dir` with two accounts of fake providers: its address, its tunnel
 /// listener's, its certificate's fingerprint and its auth.
 async fn start(dir: &Path) -> anyhow::Result<(SocketAddr, SocketAddr, String, Arc<Auth>)> {
     std::fs::create_dir_all(dir.join("tls"))?;
@@ -92,35 +93,37 @@ async fn start(dir: &Path) -> anyhow::Result<(SocketAddr, SocketAddr, String, Ar
     let auth = Arc::new(Auth::open(dir)?);
     let fanout = Arc::new(Fanout::default());
     fanout.set_failover(FailoverSettings { pin: true });
-    let fake = Provider::Other("fake".into());
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let mut adapters = Adapters::new();
-    adapters.register(
-        fake.clone(),
-        Arc::new(FakeAdapter::new(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/mid_turn.jsonl"),
-        )),
-    );
     let mut accounts = Accounts::new();
-    accounts.insert(
-        AccountId::new("account-1"),
-        AccountConfig {
-            provider: fake,
-            label: "Account 1".into(),
-            config_dir: Some(dir.join("account")),
-            fallback: false,
-            endpoint: None,
-        },
-    );
-    let turns = std::sync::atomic::AtomicU64::new(0);
+    for (n, provider, script) in [
+        (1, "fake", "mid_turn.jsonl"),
+        (2, "fake-web", "web_turn.jsonl"),
+    ] {
+        let provider = Provider::Other(provider.into());
+        adapters.register(
+            provider.clone(),
+            Arc::new(FakeAdapter::new(fixtures.join(script))),
+        );
+        accounts.insert(
+            AccountId::new(format!("account-{n}")),
+            AccountConfig {
+                provider,
+                label: format!("Account {n}"),
+                config_dir: Some(dir.join(format!("account-{n}"))),
+                fallback: false,
+                endpoint: None,
+            },
+        );
+    }
     let setup = Setup {
         store: Store::open(dir.join("herder.db"))?,
         adapters,
         accounts,
         sink: Arc::clone(&fanout) as Arc<dyn session::EventSink>,
-        turn_ids: Box::new(move || {
-            let turn = turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-            TurnId::new(format!("turn-{turn}"))
-        }),
+        // Each session here runs one turn at most, which its script names `turn-1`; so does a
+        // session a rerun of the browser test starts against the same daemon.
+        turn_ids: Box::new(|| TurnId::new("turn-1")),
         worktrees: Worktrees::new(dir.join("worktrees")),
         attachments: dir.join("attachments"),
         chats: dir.join("chats"),

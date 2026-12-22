@@ -52,70 +52,70 @@ id = "board"
 name = "Board"
 apple = "BoardView"
 linux = "linux/src/window.rs:show_lists"
-web = { todo = "P40.5" }
+web = "crates/herder-web/src/board.rs:Board"
 
 [[screen]]
 id = "project-sessions"
 name = "A project's tasks, and Chats"
 apple = "ProjectSessions"
 linux = "linux/src/window.rs:show_lists"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "task-row"
 name = "Task row"
 apple = "TaskListRow"
 linux = "linux/src/window.rs:task_row"
-web = { todo = "P40.5" }
+web = "crates/herder-web/src/board.rs:TaskRow"
 
 [[screen]]
 id = "personal-agent-row"
 name = "The personal agent's row, pinned at the top of the Board and the chats"
 apple = "PersonalAgentRow"
 linux = "linux/src/personal_agent.rs:row"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "request-card"
 name = "Approval and question card"
 apple = "RequestCard"
 linux = "linux/src/window.rs:request_card"
-web = { todo = "P40.5" }
+web = "crates/herder-web/src/session_view.rs:RequestCard"
 
 [[screen]]
 id = "board-sort"
 name = "Sort menu"
 apple = "BoardSortMenu"
 linux = "linux/src/window.rs:show_sort"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "stalled-work"
 name = "Stalled work line"
 apple = "StalledWork"
 linux = "linux/src/window.rs:show_stalled_work"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "acts-for"
 name = "Acts-for banner"
 apple = "ActsForBanner"
 linux = "linux/src/session_view.rs:redraw_acts_for"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "demo-banner"
 name = "Demo banner"
 apple = "DemoBanner"
 linux = "linux/src/window.rs:set_demo"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "splash"
 name = "Launch splash"
 apple = "Splash"
 linux = "linux/src/splash.rs:Splash"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "welcome"
@@ -138,28 +138,28 @@ id = "new-session"
 name = "New session"
 apple = "ProjectPicker"
 linux = "linux/src/new_session.rs:dialog"
-web = { todo = "P40.5" }
+web = "crates/herder-web/src/new_session.rs:NewSession"
 
 [[screen]]
 id = "draft-session"
 name = "A new session's empty chat, and its wait for the best machine"
 apple = "DraftSessionView"
 linux = "linux/src/draft.rs:DraftPage"
-web = { todo = "P40.5" }
+web = "crates/herder-web/src/new_session.rs:DraftSession"
 
 [[screen]]
 id = "folder-browser"
 name = "Folder browser"
 apple = "FolderBrowser"
 linux = "linux/src/folders.rs:FolderBrowser"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "skill-picker"
 name = "Skill mentions in the prompt"
 apple = "SkillPicker"
 linux = "linux/src/skill_picker.rs:SkillPicker"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 # A session
 
@@ -168,7 +168,7 @@ id = "session"
 name = "Session view"
 apple = "SessionView"
 linux = "linux/src/session_view.rs:SessionView"
-web = { todo = "P40.5" }
+web = "crates/herder-web/src/session_view.rs:SessionView"
 
 [[screen]]
 id = "composer"
@@ -177,14 +177,14 @@ id = "composer"
 name = "Composer"
 apple = "ComposerBox"
 linux = "linux/src/session_view.rs:Composer"
-web = { todo = "P40.5" }
+web = "crates/herder-web/src/composer.rs:Composer"
 
 [[screen]]
 id = "model-picker"
 name = "Account, model and permission pickers"
 apple = "ModelPicker"
 linux = "linux/src/session_view.rs:fill_pickers"
-web = { todo = "P40.5" }
+web = "crates/herder-web/src/composer.rs:ModelPicker"
 
 [[screen]]
 id = "dictation"
@@ -198,91 +198,91 @@ id = "message-images"
 name = "A message's images, and the image viewer"
 apple = "MessageImages"
 linux = "linux/src/images.rs:Gallery"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "pull-requests"
 name = "Pull requests"
 apple = "PRList"
 linux = "linux/src/prs.rs:row"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "queue-tray"
 name = "Queued messages"
 apple = "QueueTray"
 linux = "linux/src/queue.rs:QueueTray"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "checkpoints"
 name = "Checkpoint rail"
 apple = "CheckpointRail"
 linux = "linux/src/checkpoints.rs:CheckpointRail"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "find"
 name = "Find in the transcript"
 apple = "FindBar"
 linux = "linux/src/find.rs:FindBar"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "inspector"
 name = "Session inspector"
 apple = "SessionInspector"
 linux = "linux/src/inspector.rs:Inspector"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "children-card"
 name = "Child sessions card"
 apple = "ChildrenCard"
 linux = "linux/src/children.rs:card"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "helper-card"
 name = "A personal agent's helper card: Open, or Promote to a session of its own"
 apple = "HelperCard"
 linux = "linux/src/personal_agent.rs:helper_card"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "agents-reported"
 name = "Agents reported line"
 apple = "AgentsReported"
 linux = "linux/src/children.rs:reported"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "agent-reports"
 name = "Inspector's agents and their reports"
 apple = "AgentReports"
 linux = "linux/src/children.rs:agents"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "failure-card"
 name = "Failure card"
 apple = "FailureCardView"
 linux = "linux/src/failures.rs:card"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "artifacts"
 name = "Artifact viewer"
 apple = "ArtifactViewer"
 linux = "linux/src/artifacts.rs:Viewer"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "native-agent"
 name = "Sub-agent page"
 apple = "NativeAgentPage"
 linux = "linux/src/agents.rs:AgentPage"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "terminal"
@@ -296,14 +296,14 @@ id = "secret-request"
 name = "Secret request card"
 apple = "SecretRequestAsk"
 linux = "linux/src/secrets.rs:request_card"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 [[screen]]
 id = "secret-store"
 name = "Store-secret card"
 apple = "SecretStoreAsk"
 linux = "linux/src/secrets.rs:store_ask"
-web = { todo = "P40.5" }
+web = { todo = "P40.11" }
 
 # Hub and machines
 
