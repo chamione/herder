@@ -5,6 +5,8 @@ import SwiftUI
 /// menu lead to it.
 enum SidebarItem: Hashable {
     case board, machines, chats, skills, providers, hub
+    /// Tasks: the Basecamp to-dos and Jira issues assigned to you and to the agent.
+    case tasks
     /// Integrations: connected services and web artifacts, for owners (`Fleet.showsIntegrations`).
     case integrations
     case project(String)
@@ -20,7 +22,7 @@ enum CompactTab: Hashable, CaseIterable {
     /// The tab that shows a sidebar entry.
     init(_ item: SidebarItem) {
         switch item {
-        case .project: self = .projects
+        case .project, .tasks: self = .projects
         case .chats, .bots: self = .chats
         case .board: self = .board
         case .machines, .skills, .providers, .hub: self = .hub
@@ -689,6 +691,7 @@ struct FleetView: View {
                 ProjectsTab(fleet: fleet)
                     .toolbar {
                         ActivityToolbarButton(fleet: fleet) { sheet = .activity }
+                        Button("Tasks", systemImage: TaskWords.symbol) { projectsPath.append(.page(.tasks(projectId: nil))) }
                         Button("Add project", systemImage: "plus") { sheet = .newProject }
                     }
                     .navigationDestination(for: NavRoute.self, destination: destination)
@@ -881,10 +884,12 @@ struct ProjectView: View {
         .alwaysSearchable(text: $query, prompt: "Sessions")
         .background(.ground)
         .refreshable { fleet.wake() }
+        .pollsTasks(fleet)
         .navigationTitle(project?.name ?? "Project")
         .toolbar {
             BoardSortMenu(BoardSort.sessions, key: BoardSort.sessionsKey)
             if let projectId = project?.projectId {
+                ProjectTaskCount(fleet: fleet, projectId: projectId)
                 Button("Project settings", systemImage: "gearshape") { pages.open(.projectSettings(projectId: id)) }
                 let started = Draft.inProject(projectId, fleet: fleet)
                 Button("New session", systemImage: "plus") { draft = started }

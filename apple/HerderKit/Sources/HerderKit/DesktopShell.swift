@@ -83,6 +83,7 @@ struct DesktopShell: View {
         let lists = fleet.lists
         let root = switch item {
         case .board: "Sessions"
+        case .tasks: "Tasks"
         case .machines: "Machines"
         case .chats: "Chats"
         case .skills: "Skills"
@@ -120,6 +121,9 @@ struct DesktopShell: View {
                         }
                     }
                 } actions: {
+                    if let projectId = project?.projectId {
+                        ProjectTaskCount(fleet: fleet, projectId: projectId)
+                    }
                     BoardSortMenu(BoardSort.sessions, key: BoardSort.sessionsKey, inHeader: true)
                     PaneButton(title: "New session", symbol: "plus", prominent: true) { draft = Draft.inProject(id, fleet: fleet) }
                     HeaderButton(symbol: "gearshape") { pages.open(.projectSettings(projectId: id)) }
@@ -127,6 +131,7 @@ struct DesktopShell: View {
                         .accessibilityLabel("Project settings")
                 }
             }
+            .pollsTasks(fleet)
         case .chats:
             ListAndSession(fleet: fleet, session: $session, draft: $draft, typed: $typed, opened: opened,
                            start: ("New chat", { perform(.newSession) })) {
@@ -172,6 +177,12 @@ struct DesktopShell: View {
                     BoardSortMenu(inHeader: true)
                     PaneButton(title: "New session", symbol: "plus", prominent: true) { sheet = .newSession }
                 }
+            }
+        case .tasks:
+            Pane(fleet: fleet, title: "Tasks", switcher: switcher) {
+                TasksView(fleet: fleet)
+            } actions: {
+                EmptyView()
             }
         case .machines:
             Pane(fleet: fleet, title: "Machines", status: MachinesView.connections(lists.machines), switcher: switcher) {
@@ -400,6 +411,7 @@ struct Switcher {
 
     @MainActor @ViewBuilder var items: some View {
         Button("Sessions", systemImage: Self.sessionsSymbol) { go(.board) }
+        Button("Tasks", systemImage: TaskWords.symbol) { go(.tasks) }
         Button("Machines", systemImage: Self.machinesSymbol) { go(.machines) }
         Button("Providers", systemImage: Self.providersSymbol) { go(.providers) }
         Button("Hub", systemImage: Self.hubSymbol) { go(.hub) }
@@ -442,17 +454,19 @@ struct Sidebar: View {
         let symbol: String
     }
 
-    /// The sections, in order; Integrations after Hub for those who own a machine.
+    /// The sections, in order, Tasks after Sessions; Integrations after Hub for those who own a
+    /// machine.
     @MainActor static func sections(_ fleet: Fleet) -> [Entry] {
         var sections = [
             Entry(item: .board, title: "Sessions", symbol: Switcher.sessionsSymbol),
+            Entry(item: .tasks, title: "Tasks", symbol: TaskWords.symbol),
             Entry(item: .machines, title: "Machines", symbol: Switcher.machinesSymbol),
             Entry(item: .providers, title: "Providers", symbol: Switcher.providersSymbol),
             Entry(item: .hub, title: "Hub", symbol: Switcher.hubSymbol),
             Entry(item: .bots(nil), title: "Bots", symbol: Switcher.botsSymbol),
         ]
         if fleet.showsIntegrations {
-            sections.insert(Entry(item: .integrations, title: "Integrations", symbol: Switcher.integrationsSymbol), at: 4)
+            sections.insert(Entry(item: .integrations, title: "Integrations", symbol: Switcher.integrationsSymbol), at: 5)
         }
         return sections
     }

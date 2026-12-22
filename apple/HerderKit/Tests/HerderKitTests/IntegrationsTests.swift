@@ -64,7 +64,7 @@ import Testing
                                      machine("devbox", name: "devbox", sessions: [])])
         #expect(fleet.showsIntegrations)
         // Owners find it in the sidebar, after Hub.
-        #expect(Sidebar.sections(fleet).map(\.title) == ["Sessions", "Machines", "Providers", "Hub", "Integrations", "Bots"])
+        #expect(Sidebar.sections(fleet).map(\.title) == ["Sessions", "Tasks", "Machines", "Providers", "Hub", "Integrations", "Bots"])
         #expect(try Fleet.demo().showsIntegrations)
         #expect(Page.integrations.title(in: fleet) == "Integrations")
         // Its own tab on iPhone, for owners only.

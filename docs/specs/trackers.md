@@ -350,6 +350,28 @@ The owner has not reviewed these yet. Change them here before they are built:
   that is no longer the agent's, such as one handed back, is never closed in tracker by the
   poll or at its end, and Start clears a task's closed mark.
 
+### Decided in P42.8
+
+- **Where Tasks is.** On the Mac and Linux it is a sidebar section after Sessions. On iPhone
+  it is a page of the Projects tab, from its toolbar.
+- **Which hubs.** Tasks asks every connected hub this device is on with `list_tasks` when it
+  or a project's list shows, on pull to refresh or Reload, every 30 seconds while either
+  shows, and after a Start. A hub too old for tasks lists none; one that fails says so over
+  the tasks, which keep what it listed before.
+- **Groups.** In each section, a herder project's tasks are under its name, the projects in
+  name order; a tracker project no herder project takes tasks from is under "Basecamp ·
+  Website" (its tracker and name), after them. A task keeps the order its hub listed it in.
+- **A task's row** shows its tracker's logo, its title, and its state, with the tracker
+  project when the group does not name it, the hub when there are several, and why it
+  failed. **Session** opens its run's session in herder, **Pull request** its pull request,
+  and the row its page on the tracker.
+- **Start** shows on new, PR open, failed and closed in tracker tasks; the hub refuses a
+  queued or running one. On a task of an unlinked tracker project it is a menu of the herder
+  projects to run it in. A refusal shows over the tasks as "Couldn’t start “<title>”." and the
+  hub's reason as a sentence.
+- **A project's count** is its agent tasks that are new, queued or running, shown in its
+  header only when there are some; it opens Tasks filtered to the project, with **Show all**.
+
 ## Work items
 
 | Item | Scope |

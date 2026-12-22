@@ -6059,3 +6059,265 @@ fn a_source_is_picked_from_the_trackers_projects() {
         tracker: herder_protocol::Tracker::Basecamp
     }));
 }
+
+/// The window over `jobs_fleet`, home-hub listing a task in every state (`tasks::fixtures`)
+/// and office-hub none. Start queues a task, but is refused on the failed one. Returns the
+/// commands it sent and the addresses it opened.
+pub(crate) fn tasks_window() -> (MainWindow, Sent, Opened) {
+    use herder_protocol::{ErrorCode, TaskState};
+    adw::init().expect("libadwaita initializes");
+    let window = MainWindow::new(None);
+    let sent: Sent = Rc::new(RefCell::new(Vec::new()));
+    let opened: Opened = Rc::default();
+    let log = Rc::clone(&sent);
+    let listed = Rc::new(RefCell::new(crate::tasks::fixtures::tasks(
+        crate::jobs::fixtures::PROJECT,
+    )));
+    window.set_sender(Rc::new(move |host_id: HostId, command| {
+        let answer: Result<CommandResult, String> = match &command {
+            CommandBody::ListTasks if host_id.as_str() == "home-hub" => Ok(CommandResult::Tasks {
+                tasks: listed.borrow().clone(),
+            }),
+            CommandBody::ListTasks => Ok(CommandResult::Tasks { tasks: Vec::new() }),
+            CommandBody::StartTask { task_id, .. } if task_id == "7004" => {
+                let refused = herder_protocol::ErrorInfo {
+                    code: ErrorCode::Conflict,
+                    message: "Basecamp task 7004 is already running".to_owned(),
+                };
+                Err(crate::app::describe(herder_client_core::Error::Rejected {
+                    info: refused,
+                }))
+            }
+            CommandBody::StartTask {
+                task_id,
+                project_id,
+                ..
+            } => {
+                let mut all = listed.borrow_mut();
+                let task = all
+                    .iter_mut()
+                    .find(|t| &t.task.task_id == task_id)
+                    .expect("a listed task");
+                task.state = TaskState::Queued;
+                task.project_id = task.project_id.clone().or_else(|| project_id.clone());
+                Ok(CommandResult::Task { task: task.clone() })
+            }
+            _ => crate::jobs::fixtures::answer(&command).ok_or_else(|| "unsupported".to_owned()),
+        };
+        if matches!(command, CommandBody::StartTask { .. }) {
+            log.borrow_mut().push((host_id, command));
+        }
+        Box::pin(async move { answer })
+    }));
+    let urls = Rc::clone(&opened);
+    window.set_open_url_for_test(Rc::new(move |url: &str| {
+        urls.borrow_mut().push(url.to_owned());
+    }));
+    window.set_ops(Rc::new(FakeOps(Rc::default(), Rc::default())));
+    window.show_machines(&jobs_fleet());
+    window.pick_for_test(crate::lists::Section::Tasks);
+    window.root().present();
+    (window, sent, opened)
+}
+
+/// The button on Tasks labelled `label` in the row of the task titled `title`.
+fn task_button(window: &MainWindow, title: &str, label: &str) -> gtk::Widget {
+    find_task_button(window, title, label).unwrap_or_else(|| panic!("a {label} button on {title}"))
+}
+
+fn find_task_button(window: &MainWindow, title: &str, label: &str) -> Option<gtk::Widget> {
+    let mut rows: Vec<adw::ActionRow> = Vec::new();
+    crate::window::find_all_for_test(&window.tasks_page_for_test(), &mut rows);
+    let row = rows
+        .into_iter()
+        .find(|row| {
+            let mut texts = Vec::new();
+            crate::window::collect_labels_for_test(row.upcast_ref(), &mut texts);
+            texts.first().is_some_and(|first| first == title)
+        })
+        .unwrap_or_else(|| panic!("the row of {title}"));
+    let mut buttons: Vec<gtk::Button> = Vec::new();
+    crate::window::find_all_for_test(row.upcast_ref(), &mut buttons);
+    let mut menus: Vec<gtk::MenuButton> = Vec::new();
+    crate::window::find_all_for_test(row.upcast_ref(), &mut menus);
+    menus
+        .into_iter()
+        .find(|menu| menu.label().as_deref() == Some(label))
+        .map(|menu| menu.upcast())
+        .or_else(|| {
+            buttons
+                .into_iter()
+                .find(|button| button.label().as_deref() == Some(label))
+                .map(|button| button.upcast())
+        })
+}
+
+pub(crate) fn press_task(window: &MainWindow, title: &str, label: &str) {
+    task_button(window, title, label)
+        .downcast::<gtk::Button>()
+        .expect("a button")
+        .emit_clicked();
+}
+
+#[gtk::test]
+fn tasks_lists_both_sections_by_project_with_every_state() {
+    let (window, _, _) = tasks_window();
+    until("the tasks", || {
+        settle(Duration::from_millis(10));
+        has(&window.tasks_texts(), "Fix the login redirect")
+    });
+    let texts = window.tasks_texts();
+    let at = |wanted: &str| {
+        texts
+            .iter()
+            .position(|t| t == wanted)
+            .unwrap_or_else(|| panic!("{wanted} in {texts:?}"))
+    };
+    // Assigned to me first, its herder project before the unlinked tracker project.
+    assert!(at("Assigned to me") < at("herder"));
+    assert!(at("herder") < at("Fix the login redirect"));
+    assert!(at("Fix the login redirect") < at("Jira · WEB"));
+    assert!(at("Jira · WEB") < at("Cache the avatars"));
+    assert!(at("Cache the avatars") < at("For the agent"));
+    assert!(at("For the agent") < at("Add a dark mode toggle"));
+    for wanted in [
+        "2 assigned to you · 6 for the agent",
+        "Feeds no herder project",
+        "New · WEB · on home-hub",
+        "Running · Website · on home-hub",
+        "Queued · Website · on home-hub",
+        "PR open · Website · on home-hub",
+        "Failed · Website · on home-hub · the run ended without a pull request",
+        "Closed in tracker · Website · on home-hub",
+    ] {
+        assert!(has(&texts, wanted), "{wanted} in {texts:?}");
+    }
+}
+
+#[gtk::test]
+fn a_task_links_to_its_session_pull_request_and_page_and_starts_when_not_running() {
+    let (window, _, opened) = tasks_window();
+    until("the tasks", || {
+        settle(Duration::from_millis(10));
+        has(&window.tasks_texts(), "Add a dark mode toggle")
+    });
+    // Start sits on every task but the queued and running ones.
+    for title in [
+        "Fix the login redirect",
+        "Update the pricing table",
+        "Retire the old API keys",
+    ] {
+        task_button(&window, title, "Start");
+    }
+    for title in ["Add a dark mode toggle", "Translate the settings page"] {
+        assert!(
+            find_task_button(&window, title, "Start").is_none(),
+            "{title} has no Start"
+        );
+    }
+    press_task(&window, "Update the pricing table", "Pull request");
+    assert_eq!(
+        opened.borrow().last().map(String::as_str),
+        Some("https://github.com/herder-sh/herder/pull/1400")
+    );
+    let mut rows: Vec<adw::ActionRow> = Vec::new();
+    crate::window::find_all_for_test(&window.tasks_page_for_test(), &mut rows);
+    rows.iter()
+        .find(|row| {
+            let mut texts = Vec::new();
+            crate::window::collect_labels_for_test(row.upcast_ref(), &mut texts);
+            texts.first().is_some_and(|t| t == "Index the search page")
+        })
+        .expect("the row")
+        .emit_by_name::<()>("activated", &[]);
+    assert_eq!(
+        opened.borrow().last().map(String::as_str),
+        Some("https://acme.atlassian.net/browse/WEB-40")
+    );
+    press_task(&window, "Add a dark mode toggle", "Session");
+    until("the session", || {
+        settle(Duration::from_millis(10));
+        window.shows_session()
+    });
+    assert_eq!(window.section_for_test(), crate::lists::Section::Board);
+}
+
+#[gtk::test]
+fn start_runs_a_task_and_asks_for_the_project_of_an_unlinked_one() {
+    let (window, sent, _) = tasks_window();
+    until("the tasks", || {
+        settle(Duration::from_millis(10));
+        has(&window.tasks_texts(), "Cache the avatars")
+    });
+    press_task(&window, "Fix the login redirect", "Start");
+    until("it queued", || {
+        settle(Duration::from_millis(10));
+        has(&window.tasks_texts(), "Queued · WEB · on home-hub")
+    });
+    // An unlinked task's Start is a menu of the herder projects.
+    let menu = task_button(&window, "Cache the avatars", "Start")
+        .downcast::<gtk::MenuButton>()
+        .expect("a menu");
+    let popover = menu.popover().expect("its projects");
+    let mut entries: Vec<gtk::Button> = Vec::new();
+    crate::window::find_all_for_test(popover.upcast_ref(), &mut entries);
+    entries
+        .iter()
+        .find(|b| b.label().as_deref() == Some("herder"))
+        .expect("the herder project")
+        .emit_clicked();
+    until("both started", || {
+        settle(Duration::from_millis(10));
+        sent.borrow().len() == 2
+    });
+    let project = herder_protocol::ProjectId::new(crate::jobs::fixtures::PROJECT);
+    assert_eq!(
+        commands(&sent),
+        vec![
+            CommandBody::StartTask {
+                tracker: herder_protocol::Tracker::Jira,
+                task_id: "WEB-12".to_owned(),
+                project_id: None,
+            },
+            CommandBody::StartTask {
+                tracker: herder_protocol::Tracker::Jira,
+                task_id: "WEB-31".to_owned(),
+                project_id: Some(project),
+            },
+        ]
+    );
+    // A refusal says why, in plain words.
+    press_task(&window, "Retire the old API keys", "Start");
+    until("the refusal", || {
+        settle(Duration::from_millis(10));
+        has(
+            &window.tasks_texts(),
+            "Couldn’t start “Retire the old API keys”. Basecamp task 7004 is already running.",
+        )
+    });
+}
+
+#[gtk::test]
+fn a_project_counts_its_open_agent_tasks_and_opens_them() {
+    let (window, _, _) = tasks_window();
+    let project = herder_protocol::ProjectId::new(crate::jobs::fixtures::PROJECT);
+    until("the tasks", || {
+        settle(Duration::from_millis(10));
+        has(&window.tasks_texts(), "Fix the login redirect")
+    });
+    window.pick_for_test(crate::lists::Section::Project(project.clone()));
+    let count = window.project_tasks_for_test().expect("the count");
+    assert_eq!(count.label().as_deref(), Some("3 agent tasks"));
+    count.emit_clicked();
+    assert_eq!(window.section_for_test(), crate::lists::Section::Tasks);
+    let texts = window.tasks_texts();
+    assert!(has(&texts, "Only herder’s tasks"), "{texts:?}");
+    assert!(!has(&texts, "Cache the avatars"), "{texts:?}");
+    assert!(has(&texts, "Fix the login redirect"), "{texts:?}");
+    // Tasks from the sidebar shows them all again.
+    window.pick_for_test(crate::lists::Section::Tasks);
+    assert!(has(&window.tasks_texts(), "Cache the avatars"));
+    // Other projects, and other sections, show no count.
+    window.pick_for_test(crate::lists::Section::Board);
+    assert!(window.project_tasks_for_test().is_none());
+}

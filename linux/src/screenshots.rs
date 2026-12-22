@@ -3338,6 +3338,64 @@ fn trackers_screenshots() {
     capture(&window.root(), &dir.join("task-source.png"));
 }
 
+/// Tasks (P42.8), against a hub listing a task in every state: both sections in dark and
+/// light, Start's project menu on an unlinked task, a refused Start, and a project's count
+/// with Tasks filtered to it: `cargo test -p herder-gtk tasks_screenshots -- --ignored` writes
+/// them to `docs/screenshots/linux-tasks/`.
+#[gtk::test]
+#[ignore = "writes the PR's screenshots; needs a display"]
+fn tasks_screenshots() {
+    crate::theme::load();
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
+    let dir = out_dir("linux-tasks");
+    let style = adw::StyleManager::default();
+    let (window, _, _) = crate::view_tests::tasks_window();
+    window.set_size(1280, 1000);
+    settle(Duration::from_millis(1000));
+    for (scheme, name) in [
+        (adw::ColorScheme::ForceDark, "dark"),
+        (adw::ColorScheme::ForceLight, "light"),
+    ] {
+        style.set_color_scheme(scheme);
+        window.pick_for_test(crate::lists::Section::Tasks);
+        settle(Duration::from_millis(800));
+        capture(&window.root(), &dir.join(format!("tasks-{name}.png")));
+    }
+    style.set_color_scheme(adw::ColorScheme::ForceDark);
+    let mut menus: Vec<gtk::MenuButton> = Vec::new();
+    crate::window::find_all_for_test(&window.tasks_page_for_test(), &mut menus);
+    let menu = menus
+        .into_iter()
+        .find(|m| m.label().as_deref() == Some("Start"))
+        .expect("an unlinked task's Start");
+    menu.popup();
+    settle(Duration::from_millis(800));
+    // The popover is a surface of its own, drawn apart from the window.
+    capture(
+        &menu.popover().expect("its projects"),
+        &dir.join("start-in-project.png"),
+    );
+    menu.popdown();
+    settle(Duration::from_millis(300));
+    // The failed task's Start, which the hub refuses.
+    crate::view_tests::press_task(&window, "Retire the old API keys", "Start");
+    settle(Duration::from_millis(800));
+    capture(&window.root(), &dir.join("start-refused.png"));
+    window.pick_for_test(crate::lists::Section::Project(
+        herder_protocol::ProjectId::new(crate::jobs::fixtures::PROJECT),
+    ));
+    settle(Duration::from_millis(800));
+    capture(&window.root(), &dir.join("project-count.png"));
+    window
+        .project_tasks_for_test()
+        .expect("the project's count")
+        .emit_clicked();
+    settle(Duration::from_millis(800));
+    capture(&window.root(), &dir.join("tasks-filtered.png"));
+}
+
 /// The person `p1`'s personal agent, Juniper (P39.7): on `box` (h1), paired here and backing
 /// up to the hub `hub`, the agent `s-agent`, a chat, with its helper `s-helper`, and the
 /// person's own session `s-theme`; each with a summary. Returns the machines and each
