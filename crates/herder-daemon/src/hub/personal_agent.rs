@@ -268,7 +268,7 @@ fn put_fact(
 }
 
 /// `text` on one line, without the whitespace around it.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
