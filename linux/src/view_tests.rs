@@ -3791,7 +3791,10 @@ fn a_draft_on_the_best_machine_waits_with_why_cancels_and_opens_once_placed() {
     let sent = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&sent);
     window.set_sender(Rc::new(move |host, command| {
-        log.borrow_mut().push((host, command.clone()));
+        // The hub's personal agent is asked for on its own; this test follows the placement.
+        if !matches!(command, CommandBody::GetPersonalAgent) {
+            log.borrow_mut().push((host, command.clone()));
+        }
         Box::pin(async move {
             Ok(match command {
                 CommandBody::PlaceSession { .. } => CommandResult::Placement {
