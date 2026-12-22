@@ -2,9 +2,9 @@
 //! (`docs/specs/scheduled-jobs.md`), opened from Integrations. While it is off, owners turn it
 //! on; members are told it is off. Its runs go to the hub's owners' machines marked 24/7, on
 //! each machine's page. While it is on: the Jobs list, with each job's schedule in words, its
-//! next run and how its last run went, and Turn off; a job's page with its
-//! schedule, next run and run history, each run opening its session; and the sheet that
-//! creates or edits one. Owners create, edit, pause, resume, run now and delete; members
+//! next run and how its last run went, the 24/7 machines it runs on, and Turn off; a job's
+//! page with its schedule, next run and run history, each run opening its session; and the
+//! sheet that creates or edits one. Owners create, edit, pause, resume, run now and delete; members
 //! see the same pages without the actions.
 //!
 //! The hub answers `get_scheduled_jobs`, `list_schedules` and `get_schedule`; the pages ask
@@ -291,6 +291,10 @@ pub type OpenSession = Rc<dyn Fn(&HostId, &SessionId)>;
 /// A job and its runs, newest first.
 type JobAndRuns = (ScheduleSummary, Vec<ScheduleRun>);
 
+/// What the Jobs page says of its 24/7 machines.
+pub const MACHINES_CAPTION: &str =
+    "Each run goes to one of the hub owners’ machines marked 24/7 that has the job’s project.";
+
 /// What the Jobs pages need from Hub.
 pub struct Context {
     pub hub: HostId,
@@ -305,6 +309,11 @@ pub struct Context {
     pub nav: adw::NavigationView,
     /// Opens a run's session: its host, then its id.
     pub open_session: OpenSession,
+    /// The hub and the fleet's machines as the page opened, for its 24/7 machines.
+    pub machine: herder_client_core::Machine,
+    pub machines: Vec<herder_client_core::Machine>,
+    /// Opens a 24/7 machine's page.
+    pub open_machine: Option<crate::always_on::OpenMachine>,
 }
 
 impl Context {
@@ -316,6 +325,7 @@ impl Context {
         sender: Sender,
         nav: adw::NavigationView,
         open_session: OpenSession,
+        open_machine: Option<crate::always_on::OpenMachine>,
     ) -> Option<Self> {
         let machine = machines.iter().find(|m| &m.host_id == hub)?;
         let mut projects: Vec<(ProjectId, String)> = Vec::new();
@@ -343,6 +353,9 @@ impl Context {
             hosts,
             nav,
             open_session,
+            machine: machine.clone(),
+            machines: machines.to_vec(),
+            open_machine,
         })
     }
 
@@ -471,17 +484,25 @@ pub struct JobsPage {
     jobs: Rc<RefCell<Load<Vec<ScheduleSummary>>>>,
     /// Why the last change to the integration failed.
     error: Rc<RefCell<Option<String>>>,
+    /// The 24/7 machines its runs go to, shown while it is on.
+    always_on: crate::always_on::AlwaysOn,
 }
 
 impl JobsPage {
     /// Opens the Scheduled jobs of `context`'s hub on its navigation.
     pub fn open(context: Context) -> Self {
+        let always_on = crate::always_on::AlwaysOn::new(
+            MACHINES_CAPTION,
+            context.sender.clone(),
+            context.open_machine.clone(),
+        );
         let page = Self {
             root: column(),
             context: Rc::new(context),
             integration: Rc::new(RefCell::new(Load::Asking)),
             jobs: Rc::new(RefCell::new(Load::Asking)),
             error: Rc::default(),
+            always_on,
         };
         let reload = design::icon_button("view-refresh-symbolic", "Reload");
         {
@@ -502,8 +523,11 @@ impl JobsPage {
         page
     }
 
-    /// Asks the hub how the integration stands, then, while it is on, for its jobs.
+    /// Asks the hub how the integration stands, then, while it is on, for its jobs; and the
+    /// machines which of them are marked 24/7.
     pub fn reload(&self) {
+        self.always_on
+            .ask(&self.context.machine, &self.context.machines);
         let page = self.clone();
         let ask = (self.context.sender)(self.context.hub.clone(), CommandBody::GetScheduledJobs);
         glib::spawn_future_local(async move {
@@ -604,6 +628,7 @@ impl JobsPage {
             Load::Loaded(integration) if !integration.enabled => self.setup(),
             Load::Loaded(_) => {
                 self.list();
+                self.root.append(self.always_on.widget());
                 if self.context.owned {
                     self.turn_off();
                 }

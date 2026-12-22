@@ -48,6 +48,8 @@ enum Page: Hashable {
     case trackerHubs(Tracker)
     /// A project's tasks on a hub, opened from its settings.
     case projectTasks(hub: HostId, projectId: ProjectId)
+    /// The Personal agent integration on the person's hub, opened from Integrations.
+    case personalAgent
 }
 
 extension Page {
@@ -115,6 +117,8 @@ extension Page {
             return tracker.name
         case .projectTasks:
             return "Tasks"
+        case .personalAgent:
+            return "Personal agent"
         }
     }
 
@@ -141,6 +145,7 @@ extension Page {
         case .tracker(let hub, let tracker): TrackerPage(fleet: fleet, hub: hub, tracker: tracker)
         case .trackerHubs(let tracker): TrackerHubsPage(fleet: fleet, tracker: tracker)
         case .projectTasks(let hub, let projectId): ProjectTasksPage(fleet: fleet, hub: hub, projectId: projectId)
+        case .personalAgent: PersonalAgentPage(fleet: fleet)
         }
     }
 }

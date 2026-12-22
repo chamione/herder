@@ -660,6 +660,10 @@ pub const FLEET: &[Keys] = &[
         &[ch('t')],
         "the machine's sharing of diagnostics: on or off, never your work",
     ),
+    keys(
+        &[ch('c')],
+        "mark the machine 24/7, or not: its hub runs scheduled jobs and personal agents on it",
+    ),
     keys(&[ch('d')], "forget the machine"),
     keys(&[ch('b')], "backups"),
     keys(&[ch('s')], "a hub's secrets"),

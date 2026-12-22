@@ -1,8 +1,9 @@
 //! The signed-in person's personal agent (`docs/specs/personal-agent.md`), as the Mac's
-//! `PersonalAgentRow`, `HelperCard` and `PersonalAgentSection`: pinned at the top of the
-//! Board and the chats under its name, its hidden helpers as cards in its transcript that open
-//! and promote, and on a hub's page the agent's name and, for owners, the hub's default name
-//! and agent prompt.
+//! `PersonalAgentRow`, `HelperCard`, `PersonalAgentSection` and `PersonalAgentPage`: pinned at
+//! the top of the Board and the chats under its name, its hidden helpers as cards in its
+//! transcript that open and promote, on a hub's page the agent's name, and the Personal agent
+//! integration's page: on or off, for owners the hub's default name and agent prompt, and
+//! the hub's 24/7 machines.
 //!
 //! The agent's session is the newest live one a machine lists as the person's agent
 //! ([`crate::lists::Lists::agent`]). Its name and why none runs come from the hub, with
@@ -183,17 +184,14 @@ pub fn helper_card(
     frame
 }
 
-/// The agent's settings on a hub's page: the person's agent's name, and for owners the
-/// hub's default name and agent prompt. Built once per page, so what is typed survives the
-/// page's redraws. Cheap to clone.
+/// The person's own agent on a hub's page: its name, blank for the hub's default. What every
+/// agent on the hub shares is on the Personal agent integration's page ([`IntegrationPage`]).
+/// Built once per page, so what is typed survives the page's redraws. Cheap to clone.
 // screen: personal-agent-settings
 #[derive(Clone)]
 pub struct Settings {
     root: gtk::Box,
     name: adw::EntryRow,
-    defaults: adw::PreferencesGroup,
-    default_name: adw::EntryRow,
-    prompt: gtk::TextView,
     error: gtk::Label,
     state: Rc<RefCell<SettingsState>>,
 }
@@ -224,10 +222,192 @@ impl Settings {
             .build();
         yours.add(&name);
         root.append(&yours);
+        let error = error_label();
+        root.append(&error);
+        let settings = Self {
+            root,
+            name,
+            error,
+            state: Rc::new(RefCell::new(SettingsState {
+                hub,
+                sender,
+                on_agent,
+            })),
+        };
+        let page = settings.clone();
+        settings.name.connect_apply(move |row| {
+            let name = row.text().trim().to_owned();
+            page.send(CommandBody::SetPersonalAgentName {
+                name: (!name.is_empty()).then_some(name),
+            });
+        });
+        settings
+    }
+
+    pub fn widget(&self) -> &gtk::Box {
+        &self.root
+    }
+
+    /// Asks the hub for the agent.
+    pub fn load(&self) {
+        self.send(CommandBody::GetPersonalAgent);
+    }
+
+    /// Shows what the hub said of the agent.
+    pub fn show(&self, agent: &PersonalAgent) {
+        self.name
+            .set_text(if agent.named { &agent.name } else { "" });
+        // The hub's default shows as the hint of an empty name, as on the Mac.
+        self.name.set_title(&format!(
+            "Your agent's name (default: {})",
+            agent.default_name
+        ));
+    }
+
+    fn send(&self, command: CommandBody) {
+        let (sender, hub, on_agent) = {
+            let state = self.state.borrow();
+            (
+                state.sender.clone(),
+                state.hub.clone(),
+                state.on_agent.clone(),
+            )
+        };
+        let Some(sender) = sender else {
+            return;
+        };
+        let page = self.clone();
+        glib::spawn_future_local(async move {
+            match ask(&sender, hub, command).await {
+                Ok(agent) => {
+                    page.error.set_visible(false);
+                    page.show(&agent);
+                    if let Some(on_agent) = on_agent {
+                        on_agent(agent);
+                    }
+                }
+                Err(error) => show_error(&page.error, &error),
+            }
+        });
+    }
+}
+
+/// Sends a personal agent command to `hub`; the agent it answers with.
+async fn ask(sender: &Sender, hub: HostId, command: CommandBody) -> Result<PersonalAgent, String> {
+    match sender(hub, command).await {
+        Ok(CommandResult::PersonalAgent { agent }) => Ok(agent),
+        Ok(_) => Err("The hub did not answer with the agent.".to_owned()),
+        Err(error) => Err(error),
+    }
+}
+
+fn error_label() -> gtk::Label {
+    gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .visible(false)
+        .css_classes(["error"])
+        .build()
+}
+
+fn show_error(label: &gtk::Label, error: &str) {
+    label.set_label(error);
+    label.set_visible(true);
+}
+
+/// What the Personal agent integration's page says it is.
+pub const ABOUT: &str = "Each person on the hub gets one chat, their personal agent, pinned at the top of \
+                         their sessions. It starts and follows their work in herder, and answers \
+                         them in Slack and Telegram.";
+/// What its 24/7 machines are for.
+pub const MACHINES_CAPTION: &str =
+    "Agents run on the hub owners’ machines marked 24/7 that have their person on them.";
+
+/// The Personal agent integration, opened from Integrations, on the hub the person's agent lives
+/// on, as the Mac's `PersonalAgentPage`: on or off, which owners switch; why no agent runs,
+/// when the hub says; for owners the default name and agent prompt every agent on the hub gets;
+/// and the hub's machines marked 24/7, each opening its page. Off by default. Cheap to clone.
+// screen: personal-agent-integration
+#[derive(Clone)]
+pub struct IntegrationPage {
+    switch: adw::SwitchRow,
+    waiting: gtk::Box,
+    default_name: adw::EntryRow,
+    prompt: gtk::TextView,
+    error: gtk::Label,
+    state: Rc<RefCell<PageState>>,
+}
+
+struct PageState {
+    hub: HostId,
+    sender: Sender,
+    on_agent: Option<Rc<dyn Fn(PersonalAgent)>>,
+    /// Whether this device's user owns the hub: only owners switch it.
+    owner: bool,
+    /// Set while the page shows what the hub said, so the switch sends nothing.
+    showing: bool,
+}
+
+impl IntegrationPage {
+    /// Opens the page on `nav` for `hub`, among `machines`, and asks the hub for the agent.
+    pub fn open(
+        nav: &adw::NavigationView,
+        hub: &Machine,
+        machines: &[Machine],
+        sender: Sender,
+        on_agent: Option<Rc<dyn Fn(PersonalAgent)>>,
+        open_machine: Option<crate::always_on::OpenMachine>,
+    ) -> Self {
+        let owner = hub.role == Some(Role::Owner);
+        let column = vbox(18);
+        column.set_margin_top(18);
+        column.set_margin_bottom(24);
+        column.set_margin_start(12);
+        column.set_margin_end(12);
+        let heading = vbox(4);
+        heading.append(&crate::name_label::NameLabel::new(
+            "Personal agent",
+            &["title-2"],
+        ));
+        let on = gtk::Label::builder()
+            .label(format!("on {}", hub.name))
+            .xalign(0.0)
+            .css_classes(["dim-label"])
+            .build();
+        heading.append(&on);
+        column.append(&heading);
+        column.append(
+            &gtk::Label::builder()
+                .label(ABOUT)
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+        let group = adw::PreferencesGroup::new();
+        let switch = adw::SwitchRow::builder()
+            .title("Personal agent")
+            .subtitle(if owner {
+                "Off by default"
+            } else {
+                "Only the hub's owners turn it on or off"
+            })
+            .sensitive(false)
+            .build();
+        group.add(&switch);
+        column.append(&group);
+        let waiting = vbox(0);
+        waiting.set_visible(false);
+        column.append(&waiting);
+        let error = error_label();
+        column.append(&error);
         let defaults = adw::PreferencesGroup::builder()
             .title("Every agent on this hub")
-            .description("Only owners change these. Every personal agent here gets the prompt.")
-            .visible(false)
+            .description(
+                "Only owners change these. Each person can rename their own agent on the hub's \
+                 page.",
+            )
+            .visible(owner)
             .build();
         let default_name = adw::EntryRow::builder().title("Default name").build();
         defaults.add(&default_name);
@@ -253,103 +433,125 @@ impl Settings {
             .margin_top(8)
             .css_classes(["suggested-action"])
             .build();
-        let column = vbox(0);
-        column.append(&prompt_label);
-        column.append(&prompt);
-        column.append(&save);
-        defaults.add(&column);
-        root.append(&defaults);
-        let error = gtk::Label::builder()
-            .xalign(0.0)
-            .wrap(true)
-            .visible(false)
-            .css_classes(["error"])
-            .build();
-        root.append(&error);
-        let settings = Self {
-            root,
-            name,
-            defaults,
+        let prompt_column = vbox(0);
+        prompt_column.append(&prompt_label);
+        prompt_column.append(&prompt);
+        prompt_column.append(&save);
+        defaults.add(&prompt_column);
+        column.append(&defaults);
+        let always_on =
+            crate::always_on::AlwaysOn::new(MACHINES_CAPTION, sender.clone(), open_machine);
+        always_on.ask(hub, machines);
+        column.append(always_on.widget());
+        let page = Self {
+            switch,
+            waiting,
             default_name,
             prompt,
             error,
-            state: Rc::new(RefCell::new(SettingsState {
-                hub,
+            state: Rc::new(RefCell::new(PageState {
+                hub: hub.host_id.clone(),
                 sender,
                 on_agent,
+                owner,
+                showing: false,
             })),
         };
-        let page = settings.clone();
-        settings.name.connect_apply(move |row| {
-            let name = row.text().trim().to_owned();
-            page.send(CommandBody::SetPersonalAgentName {
-                name: (!name.is_empty()).then_some(name),
+        let this = page.clone();
+        page.switch.connect_active_notify(move |row| {
+            if this.state.borrow().showing {
+                return;
+            }
+            this.send(CommandBody::SetPersonalAgentEnabled {
+                enabled: row.is_active(),
             });
         });
-        let page = settings.clone();
+        let this = page.clone();
         save.connect_clicked(move |_| {
-            let buffer = page.prompt.buffer();
+            let buffer = this.prompt.buffer();
             let prompt = buffer
                 .text(&buffer.start_iter(), &buffer.end_iter(), false)
                 .to_string();
-            page.send(CommandBody::SetPersonalAgentDefaults {
-                default_name: page.default_name.text().trim().to_owned(),
+            this.send(CommandBody::SetPersonalAgentDefaults {
+                default_name: this.default_name.text().trim().to_owned(),
                 prompt,
             });
         });
-        settings
-    }
-
-    pub fn widget(&self) -> &gtk::Box {
-        &self.root
-    }
-
-    /// Asks the hub for the agent, and shows the hub's defaults to owners only.
-    pub fn load(&self, role: Option<Role>) {
-        self.defaults.set_visible(role == Some(Role::Owner));
-        self.send(CommandBody::GetPersonalAgent);
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(
+                    &adw::Clamp::builder()
+                        .maximum_size(920)
+                        .child(&column)
+                        .build(),
+                )
+                .build(),
+        ));
+        nav.push(
+            &adw::NavigationPage::builder()
+                .title("Personal agent")
+                .tag("personal-agent")
+                .child(&view)
+                .build(),
+        );
+        // Owners switch it once the hub said how it stands.
+        page.send(CommandBody::GetPersonalAgent);
+        page
     }
 
     /// Shows what the hub said of the agent.
     pub fn show(&self, agent: &PersonalAgent) {
-        self.name
-            .set_text(if agent.named { &agent.name } else { "" });
-        // The hub's default shows as the hint of an empty name, as on the Mac.
-        self.name.set_title(&format!(
-            "Your agent's name (default: {})",
-            agent.default_name
-        ));
+        self.state.borrow_mut().showing = true;
+        self.switch.set_active(agent.enabled);
+        self.state.borrow_mut().showing = false;
+        let owner = self.state.borrow().owner;
+        self.switch.set_sensitive(owner);
+        while let Some(child) = self.waiting.first_child() {
+            self.waiting.remove(&child);
+        }
+        if let Some(waiting) = &agent.waiting {
+            self.waiting.append(&crate::design::callout(
+                crate::design::Tone::Warning,
+                "Waiting",
+                waiting,
+                &[],
+            ));
+        }
+        self.waiting.set_visible(agent.waiting.is_some());
         self.default_name.set_text(&agent.default_name);
         self.prompt.buffer().set_text(&agent.prompt);
     }
 
     fn send(&self, command: CommandBody) {
-        let (sender, hub) = {
+        let (sender, hub, on_agent) = {
             let state = self.state.borrow();
-            (state.sender.clone(), state.hub.clone())
-        };
-        let Some(sender) = sender else {
-            return;
+            (
+                state.sender.clone(),
+                state.hub.clone(),
+                state.on_agent.clone(),
+            )
         };
         let page = self.clone();
         glib::spawn_future_local(async move {
-            match sender(hub, command).await {
-                Ok(CommandResult::PersonalAgent { agent }) => {
+            match ask(&sender, hub.clone(), command).await {
+                Ok(agent) => {
                     page.error.set_visible(false);
                     page.show(&agent);
-                    let on_agent = page.state.borrow().on_agent.clone();
                     if let Some(on_agent) = on_agent {
                         on_agent(agent);
                     }
                 }
-                Ok(_) => page.fail("The hub did not answer with the agent."),
-                Err(error) => page.fail(&error),
+                Err(error) => {
+                    show_error(&page.error, &error);
+                    // The switch goes back to what the hub has.
+                    if let Ok(agent) = ask(&sender, hub, CommandBody::GetPersonalAgent).await {
+                        page.show(&agent);
+                    }
+                }
             }
         });
-    }
-
-    fn fail(&self, error: &str) {
-        self.error.set_label(error);
-        self.error.set_visible(true);
     }
 }

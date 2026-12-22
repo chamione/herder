@@ -53,6 +53,21 @@ struct HubWorkTests {
         #expect(settings == lower)
     }
 
+    @Test func markingTheMachine247KeepsItsHighestPermission() async throws {
+        let host = FakeHubWorkHost()
+        host.settings = HubWorkSettings(maxPermission: .autoEdit)
+        let work = host.model()
+        await work.reload()
+        guard case .loaded(var settings) = work.settings else {
+            Issue.record("not loaded")
+            return
+        }
+        #expect(!settings.alwaysOn)
+        settings.alwaysOn = true
+        try await work.apply(settings)
+        #expect(host.sent.last == .setHubWork(settings: HubWorkSettings(maxPermission: .autoEdit, alwaysOn: true)))
+    }
+
     @Test func aRefusedChangeGoesBackToWhatTheMachineHas() async {
         let host = FakeHubWorkHost()
         host.refusal = "cannot write daemon.toml"

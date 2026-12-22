@@ -137,14 +137,11 @@ fn row<'a>(app: &App, ui: Ui, choice: &Choice) -> Row<'a> {
             Span::styled("+ ", ui.accent()),
             Span::styled("a repository by path", ui.text()),
         ])),
-        Choice::Best(hub) => Row::item(Line::from(vec![
+        Choice::Best(_) => Row::item(Line::from(vec![
             Span::styled("* ", ui.accent()),
             Span::styled("best machine", ui.text()),
         ]))
-        .right(Span::styled(
-            format!("{} picks", app.machine_name(hub)),
-            ui.muted(),
-        )),
+        .right(Span::styled("your 24/7 machines", ui.muted())),
         Choice::Machine(host_id, repo) => {
             let machine = app.machines.iter().find(|m| m.host_id == *host_id);
             let name = machine.map_or_else(|| host_id.to_string(), |m| m.name.clone());

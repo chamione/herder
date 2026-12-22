@@ -1297,8 +1297,8 @@ fn integrations_lists_the_machines_bots_then_the_catalog() {
     until("the bots", || {
         has(&window.integrations_texts(), "1 workspace · Connected")
     });
-    // One row each for Slack, Telegram, web artifacts, Scheduled jobs, Basecamp and Jira,
-    // whatever number of bots; the eight others are named on one coming-soon line.
+    // One row each for Slack, Telegram, web artifacts, Scheduled jobs, Basecamp, Jira and the
+    // personal agent, whatever number of bots; the eight others are named on one coming-soon line.
     let texts = window.integrations_texts();
     for wanted in [
         "Slack",
@@ -1321,7 +1321,7 @@ fn integrations_lists_the_machines_bots_then_the_catalog() {
     );
     assert!(texts.iter().any(|text| text.starts_with("GitHub, Linear")));
     let rows = window.integrations_rows();
-    assert_eq!(rows.len(), 6, "one row per integration");
+    assert_eq!(rows.len(), 7, "one row per integration");
     assert!(window.integrations_row("GitHub").is_none());
 
     // Telegram's page lists the bot this device can't manage, which does not open.
@@ -1593,6 +1593,27 @@ fn a_machine_page_sets_its_highest_permission_for_hub_work() {
             always_on: true,
         }),
         "the cap keeps the machine's 24/7 mark"
+    );
+
+    // The 24/7 switch, next to the cap, keeps the cap.
+    until("the cap taken", || {
+        settle(Duration::from_millis(10));
+        row("Highest permission for hub work")
+            .and_then(|r| r.downcast::<adw::ComboRow>().ok())
+            .is_some_and(|cap| cap.selected() == 2)
+    });
+    let always_on: adw::SwitchRow = row("24/7").unwrap().downcast().unwrap();
+    assert!(always_on.is_active(), "marked, as the machine has it");
+    always_on.set_active(false);
+    until("the mark sent", || {
+        set(&sent.borrow()).is_some_and(|settings| !settings.always_on)
+    });
+    assert_eq!(
+        set(&sent.borrow()),
+        Some(herder_protocol::HubWorkSettings {
+            max_permission: PermissionMode::AutoEdit,
+            always_on: false,
+        })
     );
 }
 
@@ -3942,6 +3963,57 @@ fn a_draft_on_the_best_machine_waits_with_why_cancels_and_opens_once_placed() {
 }
 
 #[gtk::test]
+fn a_projects_draft_is_on_the_best_machine_while_a_hub_is_connected() {
+    adw::init().expect("libadwaita initializes");
+    let (window, sent) = drafting();
+    let mut fleet = machines(SessionStatus::Idle);
+    fleet[0]
+        .projects
+        .push(crate::lists::tests::project("p-api", "api"));
+    with_hub(&mut fleet);
+    window.show_machines(&fleet);
+    let draft = crate::draft::Draft {
+        host_id: HostId::new("h1"),
+        project_id: Some(herder_protocol::ProjectId::new("p-api")),
+    };
+    window.open_draft(draft.clone());
+    let page = window.draft_page();
+    // Nothing picked: the hub places it, so only the prompt is typed.
+    for wanted in ["Best machine", "Any Claude account"] {
+        assert!(has(&page.texts(), wanted), "{wanted} in {:?}", page.texts());
+    }
+    page.start_with("Add a health endpoint");
+    let asked = |sent: &[CommandBody], placed: bool| {
+        sent.iter().any(|command| match command {
+            CommandBody::PlaceSession { .. } => placed,
+            CommandBody::CreateSession { .. } => !placed,
+            _ => false,
+        })
+    };
+    until("the request", || asked(&sent.borrow(), true));
+    assert!(!asked(&sent.borrow(), false), "{:?}", sent.borrow());
+
+    // Picking a machine stays possible, and starts it there.
+    sent.borrow_mut().clear();
+    window.open_draft(draft);
+    let page = window.draft_page();
+    page.pick("machine", "h1");
+    assert!(!has(&page.texts(), "Best machine"), "{:?}", page.texts());
+    page.start_with("Add a health endpoint");
+    until("the session", || asked(&sent.borrow(), false));
+    assert!(!asked(&sent.borrow(), true), "{:?}", sent.borrow());
+
+    // A chat has no Best machine: placement needs a project.
+    sent.borrow_mut().clear();
+    window.open_draft(crate::draft::Draft {
+        host_id: HostId::new("h1"),
+        project_id: None,
+    });
+    let page = window.draft_page();
+    assert!(!has(&page.texts(), "Best machine"), "{:?}", page.texts());
+}
+
+#[gtk::test]
 fn a_request_still_waiting_shows_again_when_its_draft_opens() {
     adw::init().expect("libadwaita initializes");
     let (window, _) = drafting();
@@ -4972,6 +5044,13 @@ pub(crate) fn jobs_window_with(enabled: bool) -> (MainWindow, Sent) {
             CommandBody::ListBots => Some(Ok(CommandResult::Bots { bots: Vec::new() })),
             CommandBody::GetBotStatus => Some(Ok(CommandResult::BotStatus { bots: Vec::new() })),
             CommandBody::GetWebArtifacts => Some(Err(crate::app::NEWER_HERDER.to_owned())),
+            // devbox is marked 24/7.
+            CommandBody::GetHubWork => Some(Ok(CommandResult::HubWork {
+                settings: herder_protocol::HubWorkSettings {
+                    max_permission: PermissionMode::FullAccess,
+                    always_on: host_id.as_str() == "devbox",
+                },
+            })),
             _ => None,
         };
         if let Some(rest) = rest {
@@ -5158,6 +5237,16 @@ fn an_owner_sees_the_hubs_jobs_opens_one_and_runs_pauses_and_opens_its_runs() {
     ] {
         assert!(has(&texts, wanted), "{wanted} in {texts:?}");
     }
+    // The 24/7 machines it runs on, in place of machines to tick: devbox, not laptop, which
+    // is asleep, nor studio, another hub's.
+    until("the 24/7 machines", || {
+        settle(Duration::from_millis(10));
+        window.integrations_row("devbox").is_some()
+    });
+    let texts = window.integrations_texts();
+    assert!(has(&texts, crate::always_on::TITLE), "{texts:?}");
+    assert!(window.integrations_row("laptop").is_none(), "{texts:?}");
+    assert!(no_checkboxes(&window));
     activate_jobs_row(&window, "Nightly fixes");
     until("the job's runs", || {
         settle(Duration::from_millis(10));
@@ -5215,6 +5304,9 @@ fn a_member_sees_the_jobs_without_changing_them() {
     }
 }
 
+/// Why no agent runs while the Personal agent is off, as the hub says.
+const AGENT_OFF: &str = "the personal agent is off on this hub: an owner turns it on in the herder app, under Integrations";
+
 /// The window over [`crate::screenshots::agent_fleet`], the hub answering
 /// `get_personal_agent` with Juniper, and every command it sends.
 fn agent_window(owner: bool) -> (MainWindow, Sent) {
@@ -5223,21 +5315,35 @@ fn agent_window(owner: bool) -> (MainWindow, Sent) {
     let window = MainWindow::new(None);
     let sent: Sent = Rc::default();
     let log = Rc::clone(&sent);
-    window.set_sender(Rc::new(move |host_id, command| {
-        log.borrow_mut().push((host_id, command.clone()));
+    // Off until an owner turns it on, as on a new hub.
+    let enabled = Rc::new(std::cell::Cell::new(false));
+    window.set_sender(Rc::new(move |host_id: HostId, command| {
+        log.borrow_mut().push((host_id.clone(), command.clone()));
+        if let CommandBody::SetPersonalAgentEnabled { enabled: on } = command {
+            enabled.set(on);
+        }
+        let on = enabled.get();
         Box::pin(async move {
             Ok(match command {
                 CommandBody::GetPersonalAgent
                 | CommandBody::SetPersonalAgentName { .. }
-                | CommandBody::SetPersonalAgentDefaults { .. } => CommandResult::PersonalAgent {
+                | CommandBody::SetPersonalAgentDefaults { .. }
+                | CommandBody::SetPersonalAgentEnabled { .. } => CommandResult::PersonalAgent {
                     agent: PersonalAgent {
-                        enabled: true,
+                        enabled: on,
                         name: "Juniper".into(),
                         named: true,
                         default_name: "Collie".into(),
                         prompt: "Merge once CI is green.".into(),
                         session: None,
-                        waiting: None,
+                        waiting: (!on).then(|| AGENT_OFF.to_owned()),
+                    },
+                },
+                // box is marked 24/7.
+                CommandBody::GetHubWork => CommandResult::HubWork {
+                    settings: herder_protocol::HubWorkSettings {
+                        max_permission: PermissionMode::FullAccess,
+                        always_on: host_id.as_str() == "h1",
                     },
                 },
                 _ => CommandResult::Applied,
@@ -5326,7 +5432,7 @@ fn a_helper_is_a_card_in_its_agents_transcript_that_promotes_it() {
 }
 
 #[gtk::test]
-fn the_hubs_page_names_the_agent_and_owners_set_its_defaults() {
+fn the_hubs_page_names_the_agent() {
     let (window, sent) = agent_window(true);
     window.open_hub_for_test(&HostId::new("hub"));
     settle(Duration::from_millis(200));
@@ -5336,8 +5442,8 @@ fn the_hubs_page_names_the_agent_and_owners_set_its_defaults() {
         "{texts:?}"
     );
     assert!(texts.iter().any(|text| text == "Juniper"), "{texts:?}");
-    assert!(has(&texts, "Agent prompt"), "{texts:?}");
-    assert!(texts.iter().any(|text| text == "Collie"), "{texts:?}");
+    // What every agent shares is on the Personal agent integration's page.
+    assert!(!has(&texts, "Agent prompt"), "{texts:?}");
     sent.borrow_mut().clear();
     let page = window.hub_page_for_test().expect("the hub's page");
     let mut entries: Vec<adw::EntryRow> = Vec::new();
@@ -5360,12 +5466,95 @@ fn the_hubs_page_names_the_agent_and_owners_set_its_defaults() {
     );
 }
 
+/// The Personal agent's page, opened from its row of Integrations.
+fn open_agent_page(window: &MainWindow) {
+    window.pick_for_test(crate::lists::Section::Integrations);
+    window.open_personal_agent_for_test();
+    until("the page", || {
+        settle(Duration::from_millis(10));
+        has(
+            &window.integrations_texts(),
+            crate::personal_agent::MACHINES_CAPTION,
+        )
+    });
+}
+
+/// The switch of the Personal agent's page.
+fn agent_switch(window: &MainWindow) -> adw::SwitchRow {
+    window
+        .integrations_row("Personal agent")
+        .expect("the switch")
+        .downcast()
+        .expect("a switch")
+}
+
 #[gtk::test]
-fn a_member_sees_no_defaults_to_change() {
-    let (window, _) = agent_window(false);
-    window.open_hub_for_test(&HostId::new("hub"));
-    settle(Duration::from_millis(200));
-    let page = window.hub_page_for_test().expect("the hub's page");
+fn the_personal_agent_is_an_integration_owners_turn_on_with_its_247_machines() {
+    let (window, sent) = agent_window(true);
+    window.pick_for_test(crate::lists::Section::Integrations);
+    until("the row", || {
+        settle(Duration::from_millis(10));
+        window
+            .integrations_row("Personal agent")
+            .is_some_and(|row| {
+                let mut texts = Vec::new();
+                crate::window::collect_labels_for_test(row.upcast_ref(), &mut texts);
+                has(&texts, "Off") && has(&texts, "Set up")
+            })
+    });
+    open_agent_page(&window);
+    until("the hub's answer", || {
+        settle(Duration::from_millis(10));
+        window.integrations_row("box").is_some() && has(&window.integrations_texts(), AGENT_OFF)
+    });
+    let texts = window.integrations_texts();
+    for wanted in [
+        "Waiting",
+        AGENT_OFF,
+        "Agent prompt",
+        crate::always_on::TITLE,
+        crate::personal_agent::MACHINES_CAPTION,
+    ] {
+        assert!(has(&texts, wanted), "{wanted} in {texts:?}");
+    }
+    let switch = agent_switch(&window);
+    assert!(!switch.is_active() && switch.is_sensitive());
+
+    sent.borrow_mut().clear();
+    switch.set_active(true);
+    until("on", || {
+        settle(Duration::from_millis(10));
+        !has(&window.integrations_texts(), AGENT_OFF)
+    });
+    assert!(sent.borrow().contains(&(
+        HostId::new("hub"),
+        CommandBody::SetPersonalAgentEnabled { enabled: true }
+    )));
+    assert!(agent_switch(&window).is_active());
+
+    // The defaults are saved together.
+    press(&window, "Save");
+    until("the defaults", || {
+        sent.borrow().iter().any(|(_, command)| {
+            matches!(command, CommandBody::SetPersonalAgentDefaults { default_name, prompt }
+                if default_name == "Collie" && prompt == "Merge once CI is green.")
+        })
+    });
+
+    // A 24/7 machine opens its page.
+    activate_jobs_row(&window, "box");
+    settle(Duration::from_millis(50));
+    assert_eq!(window.section_for_test(), crate::lists::Section::Hub);
+}
+
+#[gtk::test]
+fn a_member_sees_the_personal_agent_without_changing_it() {
+    let (window, sent) = agent_window(false);
+    open_agent_page(&window);
+    settle(Duration::from_millis(100));
+    let page = window
+        .integrations_page_for_test()
+        .expect("the agent's page");
     let mut groups: Vec<adw::PreferencesGroup> = Vec::new();
     crate::window::find_all_for_test(page.upcast_ref(), &mut groups);
     let defaults = groups
@@ -5373,10 +5562,17 @@ fn a_member_sees_no_defaults_to_change() {
         .find(|group| group.title() == "Every agent on this hub")
         .expect("the defaults");
     assert!(!defaults.is_visible());
+    assert!(!agent_switch(&window).is_sensitive());
+    // A machine tells only its owners whether it is marked 24/7.
+    assert!(has(
+        &window.integrations_texts(),
+        crate::always_on::MEMBERS_ONLY
+    ));
     assert!(
-        groups
+        !sent
+            .borrow()
             .iter()
-            .any(|group| group.title() == "Personal agent" && group.is_visible())
+            .any(|(_, command)| *command == CommandBody::GetHubWork)
     );
 }
 

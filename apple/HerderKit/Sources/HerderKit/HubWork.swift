@@ -1,9 +1,8 @@
 import Herder
 import SwiftUI
 
-/// A machine's hub work, for its owners: the most the scheduled jobs and agents' work its hub
-/// sends it may do there. Which machines get that work is their 24/7 mark, which a change
-/// keeps as it is. A change goes to the
+/// A machine's hub work, for its owners: whether it is marked 24/7, so its hub runs scheduled
+/// jobs and personal agents on it, and the most that work may do there. A change goes to the
 /// machine, which writes it to its config and tells its hub at once; on a refusal, this goes
 /// back to what the machine has.
 @MainActor @Observable
@@ -54,7 +53,8 @@ final class MachineHubWork {
     }
 }
 
-/// A machine's Hub work: the highest permission for it, set on the machine when changed.
+/// A machine's Hub work: its 24/7 mark and the highest permission for it, each set on the
+/// machine when changed. Owners only: a machine tells only its owners how it takes hub work.
 // screen: machine-hub-work
 struct HubWorkSection: View {
     let machine: Machine
@@ -62,6 +62,7 @@ struct HubWorkSection: View {
     @State private var saves = Autosave()
 
     static let caption = "Scheduled jobs and agents’ work your hub sends to this machine."
+    static let alwaysOnHint = "On around the clock: runs scheduled jobs and personal agents"
     static let modes: [PermissionMode] = [.readOnly, .ask, .autoEdit, .fullAccess]
 
     init(fleet: Fleet, machine: Machine) {
@@ -77,10 +78,20 @@ struct HubWorkSection: View {
         SettingsList(title: "Hub work", caption: Self.caption) {
             switch work.settings {
             case .asking:
-                SettingRow(label: "Highest permission for hub work") { ProgressView().controlSize(.small) }
+                SettingRow(label: "24/7") { ProgressView().controlSize(.small) }
             case .failed(let message):
                 Callout(.danger, title: "Couldn’t read the hub work", message: message)
             case .loaded(let settings):
+                SettingRow(label: "24/7", hint: Self.alwaysOnHint, saved: saves["always-on"]) {
+                    Toggle("24/7", isOn: Binding(get: { settings.alwaysOn }, set: { on in
+                        var changed = settings
+                        changed.alwaysOn = on
+                        apply(changed, row: "always-on")
+                    }))
+                    .labelsHidden().toggleStyle(.settings)
+                }
+                .accessibilityIdentifier("hub-work-always-on")
+                RowDivider()
                 SettingRow(label: "Highest permission for hub work", hint: "Hub work never runs with more",
                            saved: saves["permission"]) {
                     ValueMenu(title: "Highest permission for hub work", selection: Binding(get: { settings.maxPermission }, set: { mode in

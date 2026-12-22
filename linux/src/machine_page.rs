@@ -153,6 +153,8 @@ const HERDER: usize = 9;
 
 /// What the Hub work section is about.
 const HUB_WORK_CAPTION: &str = "Scheduled jobs and agents’ work your hub sends to this machine.";
+/// What the 24/7 switch says it does.
+const ALWAYS_ON_HINT: &str = "On around the clock: runs scheduled jobs and personal agents";
 
 impl Sections {
     pub fn set_sender(&self, sender: Sender) {
@@ -1160,9 +1162,9 @@ impl Sections {
         });
     }
 
-    /// A machine's Hub work: the most the scheduled jobs and agents' work its hub sends it
-    /// may do there, set on the machine when changed. Whether the hub sends it any is its 24/7
-    /// mark, kept as it is here.
+    /// A machine's Hub work, for its owners: its 24/7 mark, whether its hub runs scheduled
+    /// jobs and personal agents on it, and the most that work may do there, each set on the
+    /// machine when changed.
     // screen: machine-hub-work
     fn hub_work(
         &self,
@@ -1175,9 +1177,7 @@ impl Sections {
             .build();
         match asked {
             None | Some(Asked::Asking) => {
-                let row = adw::ActionRow::builder()
-                    .title("Highest permission for hub work")
-                    .build();
+                let row = adw::ActionRow::builder().title("24/7").build();
                 row.add_suffix(&gtk::Spinner::builder().spinning(true).build());
                 group.add(&row);
             }
@@ -1191,6 +1191,21 @@ impl Sections {
             }
             Some(Asked::Answered(settings)) => {
                 let settings = *settings;
+                let always_on = adw::SwitchRow::builder()
+                    .title("24/7")
+                    .subtitle(ALWAYS_ON_HINT)
+                    .active(settings.always_on)
+                    .build();
+                let this = self.clone();
+                let host_id = machine.host_id.clone();
+                always_on.connect_active_notify(move |row| {
+                    let settings = HubWorkSettings {
+                        always_on: row.is_active(),
+                        ..settings
+                    };
+                    this.hub_work_command(&host_id, CommandBody::SetHubWork { settings });
+                });
+                group.add(&always_on);
                 let modes = crate::project_settings::MODES;
                 let labels: Vec<&str> = modes
                     .iter()

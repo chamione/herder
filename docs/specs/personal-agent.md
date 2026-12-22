@@ -143,7 +143,7 @@ The owner has not reviewed these yet. Change them here before they are built:
   the FFI's `Machine`): everyone's requests, replaced by each list the hub sends, empty while not
   connected. This adds a field to its public API.
 - **Best machine** is the first choice of the machine picker of a project's new session, while a
-  hub is connected (the first, with several). A chat or a repository by path has none: placement
+  hub is connected (the first, with several). Since P39.14 it is also the default. A chat or a repository by path has none: placement
   needs a project. On the Mac, iPhone and Linux it is in the draft's machine menu, and the
   account then reads "Any Claude account": the machine picked starts it on one of its own. In the
   TUI it is the first row of the project's machines; its form has no path, and its account cycles
@@ -154,8 +154,7 @@ The owner has not reviewed these yet. Change them here before they are built:
 - The draft then says where the request stands from the hub's `placements`: "Finding the best
   machine…", "Waiting: <the hub's message>" with Cancel, or "Starting a session on <machine>…".
   Once placed it opens the session: on its machine when the device is paired with it, else
-  through the hub. A refusal, such as Scheduled jobs being off, puts the prompt back and shows the
-  hub's message, which says where an owner turns it on.
+  through the hub. A refusal puts the prompt back and shows the hub's message.
 - Leaving a draft leaves its request to the hub: it is still placed, and the session shows in
   the list. Opening the project's draft again shows your own request still waiting or starting,
   with Cancel. In the TUI, Esc on a waiting request cancels it.
@@ -336,7 +335,7 @@ The owner has not reviewed these yet. Change them here before they are built:
 - Settings live on the hub's page (Overview), under **Personal agent**: "Your agent's name",
   blank for the hub's default (`set_personal_agent_name` with no name). Owners also see
   **Every agent on this hub**: the default name and the agent prompt, saved together with
-  `set_personal_agent_defaults`. Members do not see the defaults. The TUI does it with
+  `set_personal_agent_defaults`; P39.14 moved these to the Personal agent integration's page. Members do not see the defaults. The TUI does it with
   `/agent` (says the name), `/agent name [<name>]`, and for owners `/agent default <name>`
   and `/agent prompt <text>`.
 - The summary shows on one line under the title of every session row on the Mac, iPhone and
@@ -476,6 +475,39 @@ personal agent is a separate feature.
 - The 24/7 switch on the machine page and the Personal agent integration in the apps are
   P39.14.
 
+### Decided in P39.14
+
+- **24/7 on a machine's page.** Hub work, on a machine's page in the Mac, iPhone and Linux apps,
+  has a **24/7** switch above the permission cap, saved with `set_hub_work` and keeping the cap,
+  as the cap keeps the mark. "On around the clock: runs scheduled jobs and personal agents". The
+  section shows only to the machine's owners, as before: `get_hub_work` answers owners only, so
+  a member cannot read the mark, and showing it read-only to members needs a contract change
+  (the hub telling clients each machine's mark), left for later. The TUI's machines panel marks
+  the selected machine 24/7, or not, with `c`, for owners, and says which it now is.
+- **Which machines are 24/7.** No client command lists them. The apps ask `get_hub_work` of each
+  machine the hub lists (`hosts`) that the device owns and is connected to, and list those
+  marked, each opening its page (`AlwaysOnSection`, `linux/src/always_on.rs`). Machines this
+  device does not own go unsaid; with none, the list says only their owners see the mark. The
+  same list shows on the Personal agent page and on Scheduled jobs' page while it is on, in
+  place of the machine checkboxes P39.13 removed: "Each run goes to one of the hub owners'
+  machines marked 24/7 that has the job's project."
+- **The Personal agent integration.** Integrations on the Mac, iPhone and Linux has a
+  **Personal agent** row after Scheduled jobs, on the hub the person's agent lives on (the first
+  connected hub that knows this device as a person, as for the pinned row): "On", "On · waiting"
+  while the hub gives a wait reason, "Off" with Set up (owners only), or "Needs a hub". Its page
+  has the on/off switch (owners; read-only for members), the hub's wait reason as a warning
+  callout, for owners **Every agent on this hub** (default name and agent prompt, moved here
+  from the hub's page), and the 24/7 machines. The hub's page keeps only "Your agent's name",
+  which every person sets for themselves. In the TUI, which has no Integrations, owners use
+  `/agent on` and `/agent off`, and `/agent` says when it is off.
+- **Best machine is the default.** A project's new session starts on Best machine whenever a
+  hub is connected, on the Mac, iPhone and Linux (the draft) and in the TUI (the cursor starts
+  on it), so a person only types the prompt. Picking a machine still works, and the draft keeps
+  that choice. The menu says "On your 24/7 machines" under it (the TUI: "your 24/7 machines").
+  A chat or a repository by path has none, as before.
+- **Copy.** The apps no longer say that Scheduled jobs must be on for Best machine or the
+  personal agent.
+
 ## Contract changes
 
 | Contract | Change |
@@ -521,6 +553,8 @@ Each layer lands on a product that already works end to end.
     integration.** Off by default; agents run on machines marked 24/7, Best machine on the
     person's 24/7 machines, else any they may use.
 11. **[P39.14](https://github.com/herder-sh/herder/issues/1312) 24/7 machines and the Personal agent integration in the apps.**
+    The 24/7 switch on a machine's page, the Personal agent row and page in Integrations, the
+    24/7 machines on Scheduled jobs, and Best machine as the default.
 
 ## Done when
 

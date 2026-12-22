@@ -526,6 +526,12 @@ impl MainWindow {
             .set_open_session(Rc::new(move |host_id, session_id| {
                 opener.open_run(host_id, session_id);
             }));
+        let opener = this.clone();
+        this.integrations
+            .set_open_machine(Rc::new(move |host_id: &HostId| {
+                opener.pick(Section::Hub);
+                opener.hub.open(host_id);
+            }));
         let compact = this.clone();
         narrow.connect_apply(move |_| compact.session_view.set_compact(true));
         let wide = this.clone();
@@ -732,6 +738,9 @@ impl MainWindow {
         self.state.borrow_mut().sender = Some(Rc::clone(&sender));
         let window = self.clone();
         self.hub
+            .set_on_agent(Rc::new(move |agent| window.took_agent(Some(agent))));
+        let window = self.clone();
+        self.integrations
             .set_on_agent(Rc::new(move |agent| window.took_agent(Some(agent))));
         self.hub.set_sender(Rc::clone(&sender));
         self.integrations.set_sender(Rc::clone(&sender));
@@ -2217,6 +2226,16 @@ impl MainWindow {
     #[cfg(test)]
     pub fn set_open_url_for_test(&self, open: crate::trackers::OpenUrl) {
         self.integrations.set_open_url(open);
+    }
+
+    /// Opens the Personal agent on Integrations, as its row does.
+    pub fn open_personal_agent_for_test(&self) {
+        self.integrations.open_personal_agent();
+    }
+
+    /// The section the window shows.
+    pub fn section_for_test(&self) -> Section {
+        self.state.borrow().section.clone()
     }
 
     /// Every label's text on Hub, or the machine's page it shows, in order.

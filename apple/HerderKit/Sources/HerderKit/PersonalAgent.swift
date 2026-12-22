@@ -3,8 +3,8 @@ import SwiftUI
 
 /// The signed-in person's personal agent (`docs/specs/personal-agent.md`): pinned at the top of
 /// the Board and the chats under its name, its hidden helpers as cards in its transcript that
-/// open and promote, and on a hub's page the agent's name and, for owners, the hub's default
-/// name and agent prompt.
+/// open and promote, on a hub's page the agent's name, and the Personal agent integration's page
+/// (`PersonalAgentPage`): on or off, and for owners the hub's default name and agent prompt.
 ///
 /// The agent's session is the newest live one a machine lists as the person's agent
 /// (`Lists.agent`). Its name and why none runs come from the hub, with `get_personal_agent`:
@@ -171,21 +171,17 @@ struct HelperCard: View {
     }
 }
 
-/// A hub's Personal agent, on its page: the person's agent's name, blank for the hub's
-/// default; for owners, the hub's default name and the agent prompt every agent on it gets.
+/// The person's own agent, on its hub's page: its name, blank for the hub's default. What every
+/// agent on the hub shares is on the Personal agent integration's page (`PersonalAgentPage`).
 // screen: personal-agent-settings
 struct PersonalAgentSection: View {
     let fleet: Fleet
-    let owner: Bool
     @State private var name = ""
-    @State private var defaultName = ""
-    @State private var prompt = ""
     @State private var error: String?
-    @State private var loaded = false
 
     var body: some View {
         let agent = fleet.personalAgent
-        VStack(alignment: .leading, spacing: Space.p24) {
+        VStack(alignment: .leading, spacing: Space.p8) {
             SettingsList(title: "Personal agent", caption: "Your agent runs your work in herder.") {
                 SettingRow(label: "Your agent's name", hint: "Blank goes back to the hub's default") {
                     TextField(agent?.defaultName ?? "Collie", text: $name)
@@ -200,39 +196,6 @@ struct PersonalAgentSection: View {
                         .accessibilityIdentifier("personal-agent-name")
                 }
             }
-            if owner {
-                SettingsList(title: "Every agent on this hub", caption: "Only owners change these.") {
-                    SettingRow(label: "Default name") {
-                        TextField("Collie", text: $defaultName)
-                            .textFieldStyle(.plain)
-                            .font(Theme.body)
-                            .foregroundStyle(Theme.text)
-                            .autocorrectionDisabled()
-                            .padding(.horizontal, Space.p8)
-                            .frame(maxWidth: 240, minHeight: ControlHeight.md)
-                            .surface(radius: Radius.sm, fill: Theme.field, border: Theme.strokeStrong)
-                    }
-                    RowDivider()
-                    VStack(alignment: .leading, spacing: Space.p8) {
-                        Text("Agent prompt").font(Theme.label).foregroundStyle(Theme.text)
-                        TextEditor(text: $prompt)
-                            .font(Theme.body)
-                            .scrollContentBackground(.hidden)
-                            .frame(minHeight: 120)
-                            .padding(Space.p4)
-                            .surface(radius: Radius.sm, fill: Theme.field, border: Theme.strokeStrong)
-                            .accessibilityIdentifier("personal-agent-prompt")
-                        HStack {
-                            Spacer()
-                            Button("Save") {
-                                save(.setPersonalAgentDefaults(defaultName: defaultName, prompt: prompt))
-                            }
-                            .buttonStyle(.primary)
-                        }
-                    }
-                    .padding(Theme.cellPadding)
-                }
-            }
             if let error {
                 Text(error).font(Theme.meta).foregroundStyle(Theme.failure)
             }
@@ -244,8 +207,6 @@ struct PersonalAgentSection: View {
         .onChange(of: agent, initial: true) { _, agent in
             guard let agent else { return }
             name = agent.named ? agent.name : ""
-            defaultName = agent.defaultName
-            prompt = agent.prompt
         }
     }
 
@@ -253,6 +214,175 @@ struct PersonalAgentSection: View {
         Task {
             do {
                 try await fleet.changePersonalAgent(command)
+                error = nil
+            } catch {
+                self.error = describe(error)
+            }
+        }
+    }
+}
+
+extension IntegrationStatus {
+    /// The Personal agent's, on the hub the person's agent lives on (`Fleet.agentHub`): "On",
+    /// "On · waiting" while none runs, "Off", or "Needs a hub" with none. Empty while the hub
+    /// has not said.
+    static func personalAgent(hub: Machine?, agent: PersonalAgent?) -> IntegrationStatus {
+        guard hub != nil else { return IntegrationStatus(text: "Needs a hub") }
+        guard let agent else { return IntegrationStatus(text: "") }
+        guard agent.enabled else { return IntegrationStatus(text: "Off", setUp: true) }
+        if agent.waiting != nil { return IntegrationStatus(text: "On · waiting", tone: .warning) }
+        return IntegrationStatus(text: "On", tone: .success)
+    }
+}
+
+extension Fleet {
+    /// The connected hub the person's agent lives on, as a machine.
+    var agentHubMachine: Machine? {
+        agentHub.flatMap { hub in machines.first { $0.hostId == hub } }
+    }
+}
+
+/// The Personal agent integration, opened from Integrations, on the hub the person's agent
+/// lives on: on or off, which owners switch; why no agent runs, when the hub says; for owners
+/// the default name and agent prompt every agent on the hub gets; and the hub's machines
+/// marked 24/7, where agents run, each opening its page. Off by default.
+// screen: personal-agent-integration
+struct PersonalAgentPage: View {
+    let fleet: Fleet
+    @State private var alwaysOn: AlwaysOnMachines
+    @State private var refusal: String?
+    @State private var turning = false
+
+    init(fleet: Fleet) {
+        self.init(fleet: fleet, alwaysOn: AlwaysOnMachines(fleet: fleet))
+    }
+
+    /// The page with `alwaysOn` asking the machines, for tests.
+    init(fleet: Fleet, alwaysOn: AlwaysOnMachines) {
+        self.fleet = fleet
+        _alwaysOn = State(initialValue: alwaysOn)
+    }
+
+    static let about = "Each person on the hub gets one chat, their personal agent, pinned at the top of their sessions. It starts and follows their work in herder, and answers them in Slack and Telegram."
+    static let machinesCaption = "Agents run on the hub owners’ machines marked 24/7 that have their person on them."
+
+    var body: some View {
+        let hub = fleet.agentHubMachine
+        let owner = hub?.role == .owner
+        let agent = fleet.personalAgent
+        DetailPage(title: "Personal agent", status: hub.map { "on \($0.name)" } ?? "") {
+            if let hub {
+                VStack(alignment: .leading, spacing: Space.p24) {
+                    VStack(alignment: .leading, spacing: Space.p8) {
+                        Text(Self.about).font(Theme.body).foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        SettingsGroup {
+                            SettingRow(label: "Personal agent",
+                                       hint: owner ? "Off by default" : "Only the hub’s owners turn it on or off") {
+                                if agent == nil {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Toggle("Personal agent", isOn: Binding(get: { agent?.enabled ?? false },
+                                                                           set: { turn($0) }))
+                                        .labelsHidden().toggleStyle(.settings)
+                                        .disabled(!owner || turning)
+                                }
+                            }
+                            .accessibilityIdentifier("personal-agent-enabled")
+                        }
+                    }
+                    if let refusal { Callout(.danger, title: "The hub refused", message: refusal) }
+                    if let waiting = agent?.waiting {
+                        Callout(.warning, title: "Waiting", message: waiting)
+                            .accessibilityIdentifier("personal-agent-waiting")
+                    }
+                    if owner {
+                        PersonalAgentDefaults(fleet: fleet)
+                    }
+                    AlwaysOnSection(fleet: fleet, hub: hub, caption: Self.machinesCaption, machines: alwaysOn)
+                }
+            } else {
+                EmptyState(symbol: "person.crop.circle", title: "Needs a hub",
+                           message: "The personal agent lives on a hub that knows you as a person. Connect to one first.")
+            }
+        }
+        .task(id: fleet.agentHub) {
+            try? await fleet.changePersonalAgent(.getPersonalAgent)
+        }
+    }
+
+    /// Turns it on or off on the hub; a refusal shows on the page.
+    private func turn(_ on: Bool) {
+        turning = true
+        Task {
+            do {
+                try await fleet.changePersonalAgent(.setPersonalAgentEnabled(enabled: on))
+                refusal = nil
+            } catch {
+                refusal = describe(error)
+            }
+            turning = false
+        }
+    }
+}
+
+/// What every personal agent on the hub gets, for its owners: the default name and the agent
+/// prompt, saved together.
+struct PersonalAgentDefaults: View {
+    let fleet: Fleet
+    @State private var defaultName = ""
+    @State private var prompt = ""
+    @State private var error: String?
+
+    var body: some View {
+        let agent = fleet.personalAgent
+        VStack(alignment: .leading, spacing: Space.p8) {
+            SettingsList(title: "Every agent on this hub", caption: "Only owners change these. Each person can rename their own agent on the hub’s page.") {
+                SettingRow(label: "Default name") {
+                    TextField("Collie", text: $defaultName)
+                        .textFieldStyle(.plain)
+                        .font(Theme.body)
+                        .foregroundStyle(Theme.text)
+                        .autocorrectionDisabled()
+                        .padding(.horizontal, Space.p8)
+                        .frame(maxWidth: 240, minHeight: ControlHeight.md)
+                        .surface(radius: Radius.sm, fill: Theme.field, border: Theme.strokeStrong)
+                        .accessibilityIdentifier("personal-agent-default-name")
+                }
+                RowDivider()
+                VStack(alignment: .leading, spacing: Space.p8) {
+                    Text("Agent prompt").font(Theme.label).foregroundStyle(Theme.text)
+                    TextEditor(text: $prompt)
+                        .font(Theme.body)
+                        .scrollContentBackground(.hidden)
+                        .frame(minHeight: 120)
+                        .padding(Space.p4)
+                        .surface(radius: Radius.sm, fill: Theme.field, border: Theme.strokeStrong)
+                        .accessibilityIdentifier("personal-agent-prompt")
+                    HStack {
+                        Spacer()
+                        Button("Save") { save() }
+                            .buttonStyle(.primary)
+                            .accessibilityIdentifier("personal-agent-save")
+                    }
+                }
+                .padding(Theme.cellPadding)
+            }
+            if let error {
+                Text(error).font(Theme.meta).foregroundStyle(Theme.failure)
+            }
+        }
+        .onChange(of: agent, initial: true) { _, agent in
+            guard let agent else { return }
+            defaultName = agent.defaultName
+            prompt = agent.prompt
+        }
+    }
+
+    private func save() {
+        Task {
+            do {
+                try await fleet.changePersonalAgent(.setPersonalAgentDefaults(defaultName: defaultName, prompt: prompt))
                 error = nil
             } catch {
                 self.error = describe(error)

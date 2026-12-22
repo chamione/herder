@@ -2,8 +2,9 @@
 //! the model preselected, and under it where it runs, the account it signs in with and the
 //! permission mode. The first message creates the session, which opens in its place.
 //!
-//! With a connected hub, a project's draft can run on **Best machine**: the hub picks the
-//! machine (`place_session`, `docs/specs/personal-agent.md`, It runs on the best machine), on
+//! With a connected hub, a project's draft runs on **Best machine** unless another machine is
+//! picked: the hub picks one of the person's 24/7 machines, or any of theirs while none is
+//! marked (`place_session`, `docs/specs/personal-agent.md`, It runs on the best machine), on
 //! any account of the provider there. The draft then follows the request in the hub's
 //! `placements`, saying why it waits, with Cancel, or where it starts, and opens the session
 //! once placed. A request of yours still waiting for the project shows again when its draft
@@ -293,7 +294,8 @@ struct State {
     mode: Option<PermissionMode>,
     /// The first message while the session is being created.
     starting: Option<String>,
-    /// The hub picks the machine; the draft's machine still sets the menus' defaults.
+    /// The hub picks the machine, the default for a project's draft while a hub is connected;
+    /// the draft's machine still sets the menus' defaults.
     best: bool,
     /// On the best machine, the request once the hub took it, as its `placements` last said.
     placement: Option<Placement>,
@@ -566,7 +568,8 @@ impl DraftPage {
             state.account = None;
             // A request of yours still waiting for the project is picked up again.
             state.placement = waiting_for(machines, draft.project_id.as_ref()).cloned();
-            state.best = state.placement.is_some();
+            // Best machine is the default while a hub is connected; picking a machine leaves it.
+            state.best = true;
             let machine = machines.iter().find(|m| m.host_id == draft.host_id);
             state.provider = machine.and_then(|m| default_provider(m, draft.project_id.as_ref()));
             state.model = state
@@ -830,7 +833,7 @@ impl DraftPage {
             .map(|p| p.name.clone())
             .unwrap_or_default();
         let chat = draft.project_id.is_none();
-        let best = state.best && !chat;
+        let best = on_best(&state);
         let machine_name = if best {
             "Best machine".to_owned()
         } else {
@@ -923,12 +926,9 @@ impl DraftPage {
             );
         }
         // A project's session can leave the machine to its hub.
-        if let Some(hub) = hub(&state.machines).filter(|_| !chat) {
+        if hub(&state.machines).is_some() && !chat {
             let item = gio::MenuItem::new(Some("Best machine"), Some("draft.best"));
-            item.set_attribute_value(
-                "description",
-                Some(&format!("{} picks one with the project and room", hub.name).to_variant()),
-            );
+            item.set_attribute_value("description", Some(&BEST_DETAIL.to_variant()));
             let first = gio::Menu::new();
             first.append_item(&item);
             menu.append_section(None, &first);
@@ -1068,7 +1068,7 @@ impl DraftPage {
         if prompt.is_empty() || self.state.borrow().starting.is_some() {
             return;
         }
-        if self.state.borrow().best {
+        if on_best(&self.state.borrow()) {
             return self.place(prompt);
         }
         let (draft, create, sender, machine_name) = {
@@ -1155,8 +1155,7 @@ impl DraftPage {
     }
 
     /// Asks the hub for the session on the best machine, with `prompt` as its first message,
-    /// and follows the request; a refusal, such as Scheduled jobs being off, puts the prompt
-    /// back and says why.
+    /// and follows the request; a refusal puts the prompt back and says why.
     fn place(&self, prompt: String) {
         let (hub, spec, sender) = {
             let state = self.state.borrow();
@@ -1265,6 +1264,20 @@ impl DraftPage {
         self.actions
             .activate_action(action, Some(&value.to_variant()));
     }
+}
+
+/// What the machine menu says under Best machine: where the hub puts it.
+pub const BEST_DETAIL: &str = "On your 24/7 machines";
+
+/// Whether the draft runs on the best machine: a project's, picked or by default, while a hub
+/// is connected.
+fn on_best(state: &State) -> bool {
+    state.best
+        && state
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.project_id.is_some())
+        && hub(&state.machines).is_some()
 }
 
 /// The connected hub that places sessions on the best machine; the first, with several.

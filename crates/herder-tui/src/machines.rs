@@ -12,7 +12,8 @@
 //! devices reach it from outside its networks (a port forward, a TCP proxy, a VPN, a tunnel's
 //! `wss://` URL). They are the daemon's setting, so every device picks them up from its next
 //! connection. They also turn the machine's sharing of diagnostics on or off, its
-//! `[telemetry]` setting: off until they do.
+//! `[telemetry]` setting: off until they do; and mark it 24/7, its `[hub_work] always_on`, so
+//! its hub runs scheduled jobs and personal agents on it.
 //!
 //! Anyone ranks the selected machine's routes on this device: `o` lists its addresses in the
 //! order they are tried, each named by what carries it; space pins one (the only one dialled),
@@ -24,7 +25,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 
 use herder_client_core::{FleetLink, FleetMachine, Machine, RouteChoice};
-use herder_protocol::{CommandBody, CommandResult, HostId, HubVolume, Role};
+use herder_protocol::{CommandBody, CommandResult, HostId, HubVolume, HubWorkSettings, Role};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::accounts::{self, AddAccount};
@@ -119,6 +120,23 @@ pub enum DiagnosticsSent {
     Load(HostId),
     /// Saving them, with sharing on or off.
     Set(HostId, bool),
+}
+
+/// A step of marking a machine 24/7 or not, whose answer comes back to the panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AlwaysOnSent {
+    /// Asking how it takes hub work, to save it marked the other way.
+    Load(HostId),
+    /// Saving it, marked or not.
+    Set(HostId),
+}
+
+fn send_always_on(host_id: HostId, command: CommandBody, sent: AlwaysOnSent) -> Effect {
+    Effect::Send {
+        host_id,
+        command,
+        origin: crate::compose::Origin::AlwaysOn(sent),
+    }
 }
 
 fn send_diagnostics(host_id: HostId, command: CommandBody, sent: DiagnosticsSent) -> Effect {
@@ -320,6 +338,8 @@ pub enum Input {
     Routes,
     /// Turn the selected machine's sharing of diagnostics on or off.
     Diagnostics,
+    /// Mark the selected machine 24/7, or not.
+    AlwaysOn,
     /// Try the selected route earlier.
     Earlier,
     /// Try the selected route later.
@@ -444,6 +464,7 @@ fn panel_key(key: KeyEvent, panel: &MachinePanel) -> Option<Action> {
             KeyCode::Char('p') => Input::Public,
             KeyCode::Char('o') => Input::Routes,
             KeyCode::Char('t') => Input::Diagnostics,
+            KeyCode::Char('c') => Input::AlwaysOn,
             KeyCode::Char('r') => return Some(Action::Reconnect),
             KeyCode::Char('?') => return Some(Action::ToggleHelp),
             _ => return None,
@@ -648,6 +669,28 @@ impl App {
                     let host_id = machine.host_id.clone();
                     let sent = DiagnosticsSent::Load(host_id.clone());
                     return vec![send_diagnostics(host_id, CommandBody::GetSettings, sent)];
+                }
+                Input::AlwaysOn => {
+                    let Some(at) = panel.selected(&self.machines) else {
+                        return Vec::new();
+                    };
+                    let machine = &self.machines[at];
+                    if machine.role != Some(Role::Owner) {
+                        self.notice = Some(
+                            "24/7: only the machine's owners mark it, and see whether it is"
+                                .to_owned(),
+                        );
+                        return Vec::new();
+                    }
+                    if !machine.hosts.is_empty() {
+                        self.notice = Some(
+                            "24/7: a hub runs no work itself; mark one of its machines".into(),
+                        );
+                        return Vec::new();
+                    }
+                    let host_id = machine.host_id.clone();
+                    let sent = AlwaysOnSent::Load(host_id.clone());
+                    return vec![send_always_on(host_id, CommandBody::GetHubWork, sent)];
                 }
                 Input::Routes => {
                     let Some(at) = panel.selected(&self.machines) else {
@@ -897,6 +940,57 @@ impl App {
                     )
                 } else {
                     format!("diagnostics off for {name}: it sends nothing")
+                });
+                Vec::new()
+            }
+        }
+    }
+}
+
+impl App {
+    /// Folds in a machine's answer to a step of marking it 24/7 or not.
+    pub(crate) fn always_on_sent(
+        &mut self,
+        sent: AlwaysOnSent,
+        result: Result<CommandResult, String>,
+    ) -> Vec<Effect> {
+        let settings = match result {
+            Ok(CommandResult::HubWork { settings }) => settings,
+            Ok(_) => {
+                self.notice = Some("24/7: the machine did not say how it takes hub work".into());
+                return Vec::new();
+            }
+            Err(error) => {
+                self.notice = Some(format!("24/7: {error}"));
+                return Vec::new();
+            }
+        };
+        match sent {
+            AlwaysOnSent::Load(host_id) => {
+                let settings = HubWorkSettings {
+                    always_on: !settings.always_on,
+                    ..settings
+                };
+                vec![send_always_on(
+                    host_id.clone(),
+                    CommandBody::SetHubWork { settings },
+                    AlwaysOnSent::Set(host_id),
+                )]
+            }
+            AlwaysOnSent::Set(host_id) => {
+                let name = self
+                    .machines
+                    .iter()
+                    .find(|machine| machine.host_id == host_id)
+                    .map_or(host_id.as_str(), |machine| machine.name.as_str());
+                self.notice = Some(if settings.always_on {
+                    format!(
+                        "{name} is marked 24/7: its hub runs scheduled jobs and personal agents on it"
+                    )
+                } else {
+                    format!(
+                        "{name} is no longer marked 24/7: its hub runs no scheduled jobs or personal agents on it"
+                    )
                 });
                 Vec::new()
             }
@@ -1207,6 +1301,59 @@ mod tests {
         // A member cannot.
         press(&mut app, KeyCode::Char('j'));
         assert!(press(&mut app, KeyCode::Char('t')).is_empty());
+        assert!(
+            app.notice
+                .as_deref()
+                .unwrap()
+                .contains("only the machine's owners")
+        );
+    }
+
+    #[test]
+    fn an_owner_marks_a_machine_247_keeping_its_cap() {
+        use herder_protocol::{HubWorkSettings, PermissionMode};
+        let mut app = App::default();
+        let mut member = machine("h2", "laptop", &[]);
+        member.role = Some(Role::Member);
+        app.update(Msg::Machines(vec![machine("h1", "box", &[]), member]));
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(
+            press(&mut app, KeyCode::Char('c')),
+            [Effect::Send {
+                host_id: HostId::new("h1"),
+                command: CommandBody::GetHubWork,
+                origin: crate::compose::Origin::AlwaysOn(AlwaysOnSent::Load(HostId::new("h1"))),
+            }]
+        );
+        // The machine says how it takes hub work; it is saved marked the other way.
+        let cap = HubWorkSettings {
+            max_permission: PermissionMode::AutoEdit,
+            always_on: false,
+        };
+        let marked = HubWorkSettings {
+            always_on: true,
+            ..cap
+        };
+        assert_eq!(
+            app.update(Msg::Sent {
+                origin: crate::compose::Origin::AlwaysOn(AlwaysOnSent::Load(HostId::new("h1"))),
+                result: Ok(CommandResult::HubWork { settings: cap }),
+            }),
+            [Effect::Send {
+                host_id: HostId::new("h1"),
+                command: CommandBody::SetHubWork { settings: marked },
+                origin: crate::compose::Origin::AlwaysOn(AlwaysOnSent::Set(HostId::new("h1"))),
+            }]
+        );
+        app.update(Msg::Sent {
+            origin: crate::compose::Origin::AlwaysOn(AlwaysOnSent::Set(HostId::new("h1"))),
+            result: Ok(CommandResult::HubWork { settings: marked }),
+        });
+        let notice = app.notice.clone().unwrap();
+        assert!(notice.starts_with("box is marked 24/7"), "{notice}");
+        // A member can neither mark it nor see whether it is.
+        press(&mut app, KeyCode::Char('j'));
+        assert!(press(&mut app, KeyCode::Char('c')).is_empty());
         assert!(
             app.notice
                 .as_deref()
