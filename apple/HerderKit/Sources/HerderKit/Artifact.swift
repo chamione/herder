@@ -117,7 +117,15 @@ struct Artifact: Hashable, Identifiable {
 
     /// `data` as a file of its own name, for what opens files rather than bytes: the browser, a
     /// player, the share sheet. The same artifact always lands on the same file.
-    func file(_ data: Data) throws -> URL {
+    func file(_ data: Data) throws -> URL { try file(data, named: name) }
+
+    /// What the browser opens of it, from its `page`: a React or Markdown artifact's rendered
+    /// page, as its name with `.html` added; any other's own file.
+    func browserFile(_ page: Data) throws -> URL {
+        try file(page, named: rendered ? "\(name).html" : name)
+    }
+
+    private func file(_ data: Data, named name: String) throws -> URL {
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("herder-artifacts", isDirectory: true)
             .appendingPathComponent(attachment.attachmentId, isDirectory: true)
@@ -322,7 +330,7 @@ struct ArtifactBlock: View {
         }
     }
 
-    /// What it is, then Open, its one action; the rest in a ⋯ menu.
+    /// What it is, then Open in browser and Open; the rest in a ⋯ menu.
     private var footer: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let link = artifact.link(at: context.date)
@@ -330,13 +338,21 @@ struct ArtifactBlock: View {
             HStack(spacing: Space.p12) {
                 heading(link: link)
                 Spacer(minLength: 0)
+                if actions.contains(.browser) {
+                    IconButton(symbol: "safari", help: "Open in browser", bordered: true) {
+                        perform(.browser, link: link)
+                    }
+                    .controlSize(.small)
+                    .disabled(link == nil && artifact.page(in: fleet) == nil)
+                    .accessibilityIdentifier("artifact-browser")
+                }
                 Button("Open") { open() }
                     .buttonStyle(.secondary).controlSize(.small)
                     .disabled(data == nil)
                     .help("Open in the viewer")
                     .accessibilityIdentifier("artifact-open")
                 MoreMenu(help: "More for \(artifact.title)") {
-                    ForEach(actions.dropFirst(), id: \.self) { item($0, link: link) }
+                    ForEach(actions.filter { $0 != .open && $0 != .browser }, id: \.self) { item($0, link: link) }
                     if let link {
                         ShareLink(item: link, subject: Text(artifact.title)) { Label("Share…", systemImage: "square.and.arrow.up") }
                     }
@@ -408,7 +424,11 @@ struct ArtifactBlock: View {
             Clipboard.string = link?.absoluteString
             fleet.toast = Toast(text: "Link copied")
         case .browser:
-            if let link { openURL(link) } else if let data { ArtifactBrowser.open(artifact, data) }
+            if let link {
+                openURL(link)
+            } else if let page = artifact.page(in: fleet) {
+                ArtifactBrowser.open(artifact, page: page, fleet: fleet)
+            }
         }
     }
 
@@ -441,8 +461,9 @@ private extension View {
     }
 }
 
-/// Opens a private artifact, which has no link, in the browser: the Mac opens its file with the
-/// default app; iOS opens no local files, so it offers the share sheet instead.
+/// Opens a private artifact, which has no link, in the browser: the Mac opens a copy of its
+/// `page` (`Artifact.page(in:)`) with the default browser, never with the app its type opens in,
+/// which for a `.tsx` or `.md` is an editor. iOS opens no local files.
 enum ArtifactBrowser {
     #if os(macOS)
     static let opensFiles = true
@@ -450,10 +471,20 @@ enum ArtifactBrowser {
     static let opensFiles = false
     #endif
 
-    @MainActor static func open(_ artifact: Artifact, _ data: Data) {
+    @MainActor static func open(_ artifact: Artifact, page: Data, fleet: Fleet) {
         #if os(macOS)
-        guard let file = try? artifact.file(data) else { return }
-        NSWorkspace.shared.open(file)
+        do {
+            let file = try artifact.browserFile(page)
+            // The app that opens web links is the default browser.
+            guard let web = URL(string: "https://herder.sh"),
+                  let browser = NSWorkspace.shared.urlForApplication(toOpen: web) else {
+                NSWorkspace.shared.open(file)
+                return
+            }
+            NSWorkspace.shared.open([file], withApplicationAt: browser, configuration: NSWorkspace.OpenConfiguration())
+        } catch {
+            fleet.toast = .failure("Could not open \(artifact.name)", error)
+        }
         #endif
     }
 }

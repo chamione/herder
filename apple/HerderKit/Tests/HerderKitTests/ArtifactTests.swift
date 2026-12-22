@@ -111,6 +111,22 @@ struct ArtifactTests {
         #expect(expired.actions(at: now, opensFiles: true) == [.open, .download, .browser])
     }
 
+    @Test func theBrowserGetsARenderedPageAsHTMLNeverItsSource() throws {
+        // A .tsx copy would open in the editor its type opens in; its page is HTML.
+        let react = Artifact(id: 1, title: "t",
+                             attachment: Attachment(attachmentId: UUID().uuidString, mediaType: "application/octet-stream",
+                                                    size: 1, name: "Report.tsx"),
+                             url: nil, expiresAt: nil)
+        let page = try react.browserFile(Data("<p>page</p>".utf8))
+        #expect(page.lastPathComponent == "Report.tsx.html")
+        #expect(try Data(contentsOf: page) == Data("<p>page</p>".utf8))
+        let image = Artifact(id: 2, title: "t",
+                             attachment: Attachment(attachmentId: UUID().uuidString, mediaType: "application/octet-stream",
+                                                    size: 1, name: "shot.png"),
+                             url: nil, expiresAt: nil)
+        #expect(try image.browserFile(Data()).lastPathComponent == "shot.png")
+    }
+
     @Test func downloadNumbersACopyRatherThanOverwrite() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

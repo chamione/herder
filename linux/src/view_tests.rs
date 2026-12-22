@@ -3479,15 +3479,18 @@ fn an_artifact_is_a_card_whose_viewer_steps_through_them_and_zooms() {
     ] {
         assert!(has(&texts, wanted), "{wanted} in {texts:?}");
     }
-    // Open is each card's one button; the rest are in its menu, and the private log has no
-    // link to copy.
+    // Open in browser and Open are each card's buttons; the rest are in its menu, and the
+    // private log has no link to copy.
     assert!(!has(&texts, "Download"), "Download in {texts:?}");
     assert_eq!(
+        view.transcript_button("Open in browser")
+            .action_name()
+            .as_deref(),
+        Some("artifact.browse")
+    );
+    assert_eq!(
         view.transcript_menus(),
-        [
-            vec!["Download", "Copy link", "Open in browser"],
-            vec!["Download", "Open in browser"],
-        ]
+        [vec!["Download", "Copy link"], vec!["Download"]]
     );
     // Each is fetched once, the log's first lines shown on its card.
     until("the log's lines", || {

@@ -1,6 +1,6 @@
 //! What an agent published with herder's `publish` tool to show its work, as the Mac's
-//! `Artifact`: a card in the thread with its title, type and size, Open, and Download, Copy
-//! Link and Open in browser in its menu; Open shows it in the viewer, the Mac's `ArtifactViewer`.
+//! `Artifact`: a card in the thread with its title, type and size, Open in browser and Open,
+//! and Download and Copy link in its menu; Open shows it in the viewer, the Mac's `ArtifactViewer`.
 //!
 //! The viewer shows pictures (fitting, zoomed with Ctrl+plus, Ctrl+minus, Ctrl+0 for actual
 //! size and Ctrl+9 to fit), recordings and text. Pages and PDFs open in the browser: the app
@@ -264,8 +264,8 @@ fn download(artifact: &Artifact, hooks: &Hooks) {
     });
 }
 
-/// Opens the public link in the browser, or without one a copy of the file in its app: of a
-/// React or Markdown artifact, its rendered page.
+/// Opens the public link in the browser, or without one a copy of the file in the browser: of
+/// a React or Markdown artifact, its rendered page.
 fn browse(widget: &gtk::Widget, artifact: &Artifact, hooks: &Hooks) {
     let window = widget.root().and_downcast::<gtk::Window>();
     if let Some(link) = artifact.link(Timestamp::now()) {
@@ -288,20 +288,29 @@ fn browse(widget: &gtk::Widget, artifact: &Artifact, hooks: &Hooks) {
     launch(window.as_ref(), artifact.file(&data), artifact, hooks);
 }
 
-/// Opens `file`, a copy of `artifact`, in its app.
+/// Opens `file`, a copy of `artifact`, in the default browser: never the app its type opens
+/// in, which for a `.tsx` or `.json` is an editor. Where no browser is known, as in a sandbox
+/// that hides the apps, the portal picks the app.
 fn launch(
     window: Option<&gtk::Window>,
     file: Result<PathBuf, String>,
     artifact: &Artifact,
     hooks: &Hooks,
 ) {
-    match file {
-        Ok(file) => gtk::FileLauncher::new(Some(&gio::File::for_path(file))).launch(
-            window,
-            gio::Cancellable::NONE,
-            |_| {},
-        ),
-        Err(error) => (hooks.toast)(format!("Could not open {}: {error}", artifact.name())),
+    let file = match file {
+        Ok(file) => gio::File::for_path(file),
+        Err(error) => {
+            (hooks.toast)(format!("Could not open {}: {error}", artifact.name()));
+            return;
+        }
+    };
+    let Some(browser) = gio::AppInfo::default_for_uri_scheme("https") else {
+        gtk::FileLauncher::new(Some(&file)).launch(window, gio::Cancellable::NONE, |_| {});
+        return;
+    };
+    let context = window.map(|window| WidgetExt::display(window).app_launch_context());
+    if let Err(error) = browser.launch(&[file], context.as_ref()) {
+        (hooks.toast)(format!("Could not open {}: {error}", artifact.name()));
     }
 }
 
@@ -410,7 +419,15 @@ pub fn card(artifact: &Artifact, hooks: &Hooks) -> gtk::Box {
     );
     footer.append(&texts);
 
-    // Open is the card's one action; the rest wait in its menu.
+    // Open in browser and Open are the card's actions; the rest wait in its menu.
+    let browser_button = gtk::Button::builder()
+        .icon_name("web-browser-symbolic")
+        .tooltip_text("Open in browser")
+        .action_name("artifact.browse")
+        .valign(gtk::Align::Center)
+        .build();
+    browser_button.update_property(&[gtk::accessible::Property::Label("Open in browser")]);
+    footer.append(&browser_button);
     let open = Rc::clone(&hooks.open);
     let opened = id.clone();
     open_button.connect_clicked(move |_| open(opened.clone()));
@@ -432,7 +449,6 @@ pub fn card(artifact: &Artifact, hooks: &Hooks) -> gtk::Box {
         });
         actions.add_action(&copy);
     }
-    menu.append(Some("Open in browser"), Some("artifact.browse"));
     let (shown, card, hooks) = (artifact.clone(), frame.downgrade(), hooks.clone());
     browse_action.connect_activate(move |_, _| {
         if let Some(card) = card.upgrade() {

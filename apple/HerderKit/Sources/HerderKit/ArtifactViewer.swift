@@ -205,8 +205,8 @@ struct ArtifactViewer: View {
             if let link = artifact?.link(at: context.date) {
                 Button("Open in browser", systemImage: "safari") { openURL(link) }
                     .help(link.absoluteString)
-            } else if ArtifactBrowser.opensFiles, let artifact, let data {
-                Button("Open in browser", systemImage: "safari") { ArtifactBrowser.open(artifact, data) }
+            } else if ArtifactBrowser.opensFiles, let artifact, let page {
+                Button("Open in browser", systemImage: "safari") { ArtifactBrowser.open(artifact, page: page, fleet: fleet) }
                     .help("Open a copy of the file; this project's artifacts get no public link")
             }
         }
