@@ -1,5 +1,6 @@
 //! Fixtures for every session through the hub: the hub's session index for an agent, and a
-//! message to a session on another machine (P39.4).
+//! message to a session on another machine (P39.4), and an answer to one's question
+//! or approval request (P39.9).
 
 use herder_protocol::*;
 
@@ -56,6 +57,43 @@ fn results() -> Vec<SessionMessageResult> {
         .collect()
 }
 
+fn answers() -> Vec<SessionAnswer> {
+    [
+        SessionAnswerBody::Question {
+            question_id: QuestionId::new("q-1"),
+            answer: Answer::Choice { index: 0 },
+        },
+        SessionAnswerBody::Approval {
+            approval_id: ApprovalId::new("a-1"),
+            decision: ApprovalDecision::Allow,
+        },
+    ]
+    .into_iter()
+    .map(|answer| SessionAnswer {
+        request_id: 8,
+        person: person(),
+        session_id: SessionId::new("01J9PADDING"),
+        answer,
+    })
+    .collect()
+}
+
+fn answer_results() -> Vec<SessionAnswerResult> {
+    [
+        SessionAnswerOutcome::Answered,
+        SessionAnswerOutcome::Refused {
+            reason: SessionMessageRefusal::NotFound,
+            message: "session 01J9PADDING has no question q-1".into(),
+        },
+    ]
+    .into_iter()
+    .map(|outcome| SessionAnswerResult {
+        request_id: 8,
+        outcome,
+    })
+    .collect()
+}
+
 /// Every host-sent message of the hub's session index and session messages.
 pub fn host() -> Vec<HostMessage> {
     let mut messages = vec![
@@ -66,6 +104,12 @@ pub fn host() -> Vec<HostMessage> {
         HostMessage::SessionMessage(message()),
     ];
     messages.extend(results().into_iter().map(HostMessage::SessionMessageResult));
+    messages.extend(answers().into_iter().map(HostMessage::SessionAnswer));
+    messages.extend(
+        answer_results()
+            .into_iter()
+            .map(HostMessage::SessionAnswerResult),
+    );
     messages
 }
 
@@ -113,5 +157,11 @@ pub fn hub() -> Vec<HubMessage> {
         HubMessage::SessionMessage(message()),
     ];
     messages.extend(results().into_iter().map(HubMessage::SessionMessageResult));
+    messages.extend(answers().into_iter().map(HubMessage::SessionAnswer));
+    messages.extend(
+        answer_results()
+            .into_iter()
+            .map(HubMessage::SessionAnswerResult),
+    );
     messages
 }

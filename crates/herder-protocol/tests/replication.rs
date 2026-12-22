@@ -170,6 +170,8 @@ impl Host {
             | HubMessage::HubSessions(_)
             | HubMessage::SessionMessage(_)
             | HubMessage::SessionMessageResult(_)
+            | HubMessage::SessionAnswer(_)
+            | HubMessage::SessionAnswerResult(_)
             | HubMessage::PersonalAgentCommandResult(_)
             // Nor do bots' prompts to personal agents and their posts.
             | HubMessage::AgentPrompt(_)
@@ -317,6 +319,8 @@ impl Hub {
             | HostMessage::ListHubSessions(_)
             | HostMessage::SessionMessage(_)
             | HostMessage::SessionMessageResult(_)
+            | HostMessage::SessionAnswer(_)
+            | HostMessage::SessionAnswerResult(_)
             | HostMessage::PersonalAgentCommand(_)
             | HostMessage::PlacedSessionStarted(_)
             | HostMessage::AgentPrompt(_)

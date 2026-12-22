@@ -14,6 +14,11 @@
 //!   delivers it as it delivers one from a session of its own, for the person with their role
 //!   there; its [`SessionMessageResult`] goes back the same way. The hub answers itself when
 //!   the message goes nowhere.
+//! - [`SessionAnswer`] carries an agent's answer to a question or an approval request of a
+//!   session on another machine (`docs/specs/personal-agent.md`, Decided in P39.9). The hub
+//!   forwards it as it forwards a [`SessionMessage`], and the host that has the session
+//!   answers it for the person with their role there; its [`SessionAnswerResult`] goes back
+//!   the same way.
 //!
 //! None of these carries an event or a client command: the receiving host writes the message
 //! into its session's journal, and the hub writes nothing.
@@ -21,7 +26,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentMessage, ErrorInfo, HostId, PersonId, SessionId, SessionSummary};
+use crate::{
+    AgentMessage, Answer, ApprovalDecision, ApprovalId, ErrorInfo, HostId, PersonId, QuestionId,
+    SessionId, SessionSummary,
+};
 
 /// A host's request for the hub's session index, for one of its people.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -135,5 +143,67 @@ pub enum SessionMessageRefusal {
     HostBusy {
         /// Seconds to wait before retrying.
         retry_after_secs: u32,
+    },
+}
+
+/// An agent's answer to a question or an approval request of a session on another machine,
+/// as its `command` `answer_question` or `answer_approval` gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionAnswer {
+    /// Chosen by the sender to match the result: the sending host's own when it sends it, the
+    /// hub's when the hub forwards it.
+    pub request_id: u64,
+    /// The person the agent acts for: the receiving host answers only for a person with a
+    /// role there, as that person.
+    pub person: PersonId,
+    /// The session that asked.
+    pub session_id: SessionId,
+    /// The answer.
+    pub answer: SessionAnswerBody,
+}
+
+/// What a [`SessionAnswer`] answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SessionAnswerBody {
+    /// A question.
+    Question {
+        /// The question.
+        question_id: QuestionId,
+        /// The answer.
+        answer: Answer,
+    },
+    /// An approval request.
+    Approval {
+        /// The request.
+        approval_id: ApprovalId,
+        /// The decision.
+        decision: ApprovalDecision,
+    },
+}
+
+/// How a [`SessionAnswer`] went: the receiving host's answer, or the hub's own when it could
+/// not forward it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionAnswerResult {
+    /// The answer's `request_id`.
+    pub request_id: u64,
+    /// What happened.
+    pub outcome: SessionAnswerOutcome,
+}
+
+/// What became of a [`SessionAnswer`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum SessionAnswerOutcome {
+    /// The session took the answer.
+    Answered,
+    /// It was not taken.
+    Refused {
+        /// Why: `not_found` also for a question or request the session does not have, and
+        /// `not_allowed` also for one already answered.
+        reason: SessionMessageRefusal,
+        /// What happened, for the agent.
+        message: String,
     },
 }

@@ -244,6 +244,11 @@ pub enum HostMessage {
     SessionMessage(crate::SessionMessage),
     /// This host's answer to a [`HubMessage::SessionMessage`].
     SessionMessageResult(crate::SessionMessageResult),
+    /// An agent's answer to a question or an approval request of a session on another
+    /// machine; the hub answers with [`HubMessage::SessionAnswerResult`].
+    SessionAnswer(crate::SessionAnswer),
+    /// This host's answer to a [`HubMessage::SessionAnswer`].
+    SessionAnswerResult(crate::SessionAnswerResult),
     /// A personal agent command for one of the host's people, from their personal agent's
     /// session; answered with [`HubMessage::PersonalAgentCommandResult`]. See
     /// [`crate::PersonalAgentCommand`].
@@ -614,6 +619,11 @@ pub enum HubMessage {
     SessionMessage(crate::SessionMessage),
     /// How a [`HostMessage::SessionMessage`] went.
     SessionMessageResult(crate::SessionMessageResult),
+    /// An agent's answer, from another machine, to a question or an approval request of a
+    /// session of this host; answered with [`HostMessage::SessionAnswerResult`].
+    SessionAnswer(crate::SessionAnswer),
+    /// How a [`HostMessage::SessionAnswer`] went.
+    SessionAnswerResult(crate::SessionAnswerResult),
     /// The answer to a [`HostMessage::PersonalAgentCommand`].
     PersonalAgentCommandResult(crate::PersonalAgentCommandResult),
     // Bots talk to the sender's personal agent (#1226); see `crate::bot_agents`.
