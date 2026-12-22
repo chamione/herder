@@ -262,9 +262,8 @@ struct BotPage: View {
     /// "api · Claude Opus 5.5 · Full access": what a new thread runs on, each part left out when
     /// new sessions pick it.
     static func newThreads(_ defaults: BotDefaults, projectName: (ProjectId) -> String) -> String {
-        let model = defaults.model.map { id in
-            defaults.provider.flatMap { ModelCatalog.models($0).first { $0.id == id }?.name } ?? id
-        } ?? defaults.provider.map(ModelCatalog.providerName)
+        let model = defaults.model.map { ModelCatalog.name($0, provider: defaults.provider) }
+            ?? defaults.provider.map(ModelCatalog.providerName)
         let parts = [defaults.projectId.map(projectName) ?? "A chat", model, defaults.permissionMode?.label].compactMap(\.self)
         return parts.joined(separator: " · ")
     }
@@ -327,9 +326,7 @@ struct BotPage: View {
                 SettingRow(label: "Model", saved: saves["Model"]) {
                     ValueMenu(title: "Model", selection: Binding(get: { bot.defaults.model }, set: { model in
                         change("Model") { $0.defaults.model = model }
-                    }), label: bot.defaults.model.flatMap { id in
-                        provider.flatMap { ModelCatalog.models($0).first { $0.id == id }?.name } ?? id
-                    } ?? "Provider’s default") {
+                    }), label: bot.defaults.model.map { ModelCatalog.name($0, provider: provider) } ?? "Provider’s default") {
                         Text("Provider’s default").tag(String?.none)
                         ForEach(provider.map(ModelCatalog.models) ?? [], id: \.id) { Text($0.name).tag(Optional($0.id)) }
                     }

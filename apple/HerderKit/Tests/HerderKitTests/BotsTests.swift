@@ -23,6 +23,7 @@ struct BotsTests {
                 sent.append(command)
                 switch command {
                 case .listBots: return .bots(bots: bots)
+                case .getHubLink: return .hubLink(isHub: false, hub: nil, volume: nil, localHub: false)
                 case .getBotStatus:
                     return .botStatus(bots: bots.map { BotStatus(botId: $0.botId, state: states[$0.botId] ?? .connecting, lastError: nil) })
                 case .putBot(let bot):
@@ -55,6 +56,7 @@ struct BotsTests {
         let machine = Machine()
         let bots = machine.model()
         await bots.reload()
+        let before = machine.sent.count
         let person = BotUser(externalUserId: "U012AB3CD", displayName: "Sam", dm: true, channels: false, approve: true, notify: false)
         try await bots.update("trash-can") {
             $0.allow.append(person)
@@ -62,7 +64,8 @@ struct BotsTests {
         }
         #expect(machine.bots[0].allow == [person])
         #expect(bots.bot("trash-can")?.defaults.projectId == "github.com/acme/api")
-        #expect(machine.sent.suffix(3).first == .putBot(bot: machine.bots[0]))
+        // The bot is put first, then listed again: listing first would show it unchanged.
+        #expect(Array(machine.sent[before...].prefix(2)) == [.putBot(bot: machine.bots[0]), .listBots])
 
         try await bots.remove("trash-can")
         #expect(machine.bots.isEmpty)
@@ -348,7 +351,10 @@ struct BotsTests {
 
     @Test func newThreadsSumUpWhatTheyRunOn() {
         var defaults = BotDefaults(projectId: "github.com/acme/api", provider: "claude", accountIds: [],
-                                   model: "claude-opus-5-5", permissionMode: .fullAccess)
+                                   model: "claude-opus-5-6", permissionMode: .fullAccess)
+        #expect(BotPage.newThreads(defaults) { _ in "api" } == "api · Claude Opus 5.6 · Full access")
+        // A model the catalog no longer offers still reads as its name, not its id.
+        defaults.model = "claude-opus-5-5"
         #expect(BotPage.newThreads(defaults) { _ in "api" } == "api · Claude Opus 5.5 · Full access")
         defaults = BotDefaults(projectId: nil, provider: nil, accountIds: [], model: nil, permissionMode: nil)
         #expect(BotPage.newThreads(defaults) { _ in "api" } == "A chat")
