@@ -408,7 +408,8 @@ impl Replicator {
                                 }
                                 message @ (HubMessage::AgentPrompt(_)
                                 | HubMessage::AgentPromptResult(_)
-                                | HubMessage::AgentPost(_)) => {
+                                | HubMessage::AgentPost(_)
+                                | HubMessage::AgentStop(_)) => {
                                     self.sessions.bot_agent_message(message).await;
                                 }
                                 message => link.receive(message)?,
@@ -1089,8 +1090,6 @@ impl Link {
             | HubMessage::RunWithdrawn { .. }
             | HubMessage::StartPlacedSession(_)
             | HubMessage::StartPersonalAgent(_)
-            // Stops from bots' threads are taken from P39.11 on (#1281).
-            | HubMessage::AgentStop(_)
             | HubMessage::Unknown => {}
             // Children on other machines are taken before.
             HubMessage::SpawnChild(_)
@@ -1108,7 +1107,8 @@ impl Link {
             // And bots' prompts to personal agents.
             | HubMessage::AgentPrompt(_)
             | HubMessage::AgentPromptResult(_)
-            | HubMessage::AgentPost(_) => {}
+            | HubMessage::AgentPost(_)
+            | HubMessage::AgentStop(_) => {}
         }
         Ok(())
     }

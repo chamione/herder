@@ -9,9 +9,11 @@
 //! herder user is the person. Its text carries what the thread said before it, as below, and
 //! its files. A sender linked to no person on the hub reaches no agent and is told so; one
 //! whose agent does not run (hub work off, or no machine for it) is told why. The bot shows
-//! the thread working until the agent answers, and posts its answer there; what the agent says
-//! on its own about work comes to the thread the hub picks for it. In a channel, each post
-//! says whose agent it is for. Nothing else is posted: no session's events, no notifications,
+//! the thread working until the agent answers, with a Stop that stops the presser's own agent
+//! (the chat's own Stop, where it has one, does the same), and posts its answer there; what the
+//! agent says on its own about work comes to the thread the hub picks for it. A question the
+//! agent asks its person comes the same way, and a reply in that thread answers it. In a
+//! channel, each post says whose agent it is for. Nothing else is posted: no session's events, no notifications,
 //! and no commands, which the agent answers as it sees fit.
 //!
 //! # Without one
@@ -322,6 +324,10 @@ impl Runner {
             self.refuse(&press.place, &press.user_id).await;
             return;
         };
+        if press.action == Action::StopAgent {
+            self.stop_agent(&press.place, &user, &press.user_id).await;
+            return;
+        }
         self.adopt(&press.place).await;
         self.prompters
             .insert(press.place.clone(), press.user_id.clone());
@@ -405,6 +411,8 @@ impl Runner {
                     .await;
                 return;
             }
+            // Taken above.
+            Action::StopAgent => return,
             Action::Use { project_id } => {
                 if !press.direct {
                     let name = self.project_name(Some(&project_id));
@@ -422,8 +430,19 @@ impl Runner {
     // Commands.
 
     /// Answers `command`, which `message` gave.
-    /// The chat's own Stop stops the thread's running turn, as its Stop button does.
+    /// The chat's own Stop stops the thread's running turn, as its Stop button does; with a
+    /// hub, the presser's own personal agent's.
     async fn stopped(&mut self, stopped: Stopped) {
+        if self.host.sessions.has_hub() {
+            let press = Press {
+                place: stopped.place,
+                user_id: stopped.user_id,
+                direct: stopped.direct,
+                action: Action::StopAgent,
+            };
+            self.press(press).await;
+            return;
+        }
         match self.links.get(&stopped.place).cloned() {
             Some(session_id) => {
                 let press = Press {
@@ -1090,18 +1109,7 @@ impl Runner {
     /// thread why when none takes it.
     async fn ask_agent(&mut self, user: &BotUser, message: &Message) {
         let place = &message.place;
-        let person = user
-            .user_id
-            .as_ref()
-            .and_then(|user_id| self.host.sessions.person_on_hub(user_id));
-        let Some(person) = person else {
-            let text = format!(
-                "You reach no personal agent through {}: your {} account is linked to no person \
-                 on its hub. An owner links it to yours in the herder app, under Bots.",
-                self.bot.name,
-                kind_name(self.bot.kind),
-            );
-            self.note(place, &message.user_id, &text).await;
+        let Some(person) = self.person(place, user, &message.user_id).await else {
             return;
         };
         let context = self.context(message).await;
@@ -1136,7 +1144,10 @@ impl Runner {
                 if *asked > 1 || self.show(place, Activity::Working).await {
                     return;
                 }
-                let working = self.post(place, &Post::Text("working…".into())).await;
+                let working = Post::AgentWorking {
+                    status: "working…".into(),
+                };
+                let working = self.post(place, &working).await;
                 if let Some((_, at)) = self.asking.get_mut(place) {
                     *at = working;
                 }
@@ -1147,6 +1158,57 @@ impl Runner {
         }
     }
 
+    /// The person on the hub `user`, who wrote or pressed in `place` as `chat_user`, is; `None`,
+    /// once told them, when they are linked to none.
+    async fn person(
+        &self,
+        place: &Place,
+        user: &BotUser,
+        chat_user: &str,
+    ) -> Option<herder_protocol::PersonId> {
+        let person = user
+            .user_id
+            .as_ref()
+            .and_then(|user_id| self.host.sessions.person_on_hub(user_id));
+        if person.is_none() {
+            let text = format!(
+                "You reach no personal agent through {}: your {} account is linked to no person \
+                 on its hub. An owner links it to yours in the herder app, under Bots.",
+                self.bot.name,
+                kind_name(self.bot.kind),
+            );
+            self.note(place, chat_user, &text).await;
+        }
+        person
+    }
+
+    /// Stops the running turn of `user`'s personal agent, which they asked for in `place` as
+    /// `chat_user`; the thread stops showing it working either way, and says only to them why
+    /// nothing stopped.
+    async fn stop_agent(&mut self, place: &Place, user: &BotUser, chat_user: &str) {
+        let Some(person) = self.person(place, user, chat_user).await else {
+            return;
+        };
+        let stopped = self.host.sessions.stop_agent(person).await;
+        self.settle(place).await;
+        if let Err(why) = stopped {
+            self.note(place, chat_user, &why).await;
+        }
+    }
+
+    /// Ends showing `place` working for personal agents.
+    async fn settle(&mut self, place: &Place) {
+        let working = self.asking.remove(place).and_then(|(_, working)| working);
+        if let Some(message_id) = working
+            && let Err(err) = self.bridge.delete(place, &message_id).await
+        {
+            warn!(bot_id = %self.bot.bot_id, "cannot delete a message: {err}");
+        }
+        if self.agent.contains_key(place) {
+            self.show(place, Activity::Ready).await;
+        }
+    }
+
     /// Posts what a personal agent says in one of this bot's threads.
     async fn agent_post(&mut self, post: AgentPost) {
         if post.thread.bot_id != self.bot.bot_id {
@@ -1154,20 +1216,11 @@ impl Runner {
         }
         let place = place_of(&post.thread);
         if post.reply
-            && let Some((asked, working)) = self.asking.get_mut(&place)
+            && let Some((asked, _)) = self.asking.get_mut(&place)
         {
             *asked = asked.saturating_sub(1);
             if *asked == 0 {
-                let working = working.take();
-                self.asking.remove(&place);
-                if let Some(message_id) = working
-                    && let Err(err) = self.bridge.delete(&place, &message_id).await
-                {
-                    warn!(bot_id = %self.bot.bot_id, "cannot delete a message: {err}");
-                }
-                if self.agent.contains_key(&place) {
-                    self.show(&place, Activity::Ready).await;
-                }
+                self.settle(&place).await;
             }
         }
         let direct = self

@@ -189,6 +189,8 @@ pub enum Action {
     Continue { session_id: SessionId },
     /// Bind the channel to a project, which its new threads then work on.
     Use { project_id: ProjectId },
+    /// With a hub: stop the running turn of the presser's own personal agent.
+    StopAgent,
 }
 
 impl Action {
@@ -202,7 +204,7 @@ impl Action {
             | Self::ChooseMany { session_id, .. }
             | Self::FullAnswer { session_id, .. }
             | Self::Retry { session_id } => Some(session_id),
-            Self::Pick { .. } | Self::Continue { .. } | Self::Use { .. } => None,
+            Self::Pick { .. } | Self::Continue { .. } | Self::Use { .. } | Self::StopAgent => None,
         }
     }
 }
@@ -216,6 +218,12 @@ pub enum Post {
     Working {
         session_id: SessionId,
         /// What the session is doing, such as "working…".
+        status: String,
+    },
+    /// With a hub: the one message of a thread whose prompts a personal agent works on, with a
+    /// Stop button, which stops the presser's own agent.
+    AgentWorking {
+        /// Such as "working…".
         status: String,
     },
     /// Plain text.

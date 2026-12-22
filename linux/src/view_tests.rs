@@ -2278,6 +2278,60 @@ fn bot_people_window() -> (MainWindow, Rc<RefCell<Vec<CommandBody>>>) {
 }
 
 #[gtk::test]
+fn a_bot_on_a_machine_linked_to_a_hub_sends_each_sender_to_their_personal_agent() {
+    adw::init().expect("libadwaita initializes");
+    let window = MainWindow::new(None);
+    window.set_sender(Rc::new(move |_: HostId, command: CommandBody| {
+        Box::pin(async move {
+            Ok(match command {
+                CommandBody::ListBots => CommandResult::Bots {
+                    bots: vec![trash_can()],
+                },
+                CommandBody::GetHubLink => CommandResult::HubLink {
+                    is_hub: false,
+                    hub: Some(herder_protocol::LinkedHub {
+                        address: "home.example.net:7447".to_owned(),
+                        fingerprint: "ab12".to_owned(),
+                        backup: true,
+                        secrets: false,
+                        cliproxyapi: None,
+                    }),
+                    volume: None,
+                    local_hub: false,
+                },
+                _ => CommandResult::Applied,
+            })
+        })
+    }));
+    window.show_machines(&bot_fleet());
+    window.root().present();
+    window.pick_for_test(crate::lists::Section::Integrations);
+    until("the bots", || {
+        has(&window.integrations_texts(), "1 workspace")
+    });
+    window.open_bot(
+        &HostId::new("studio"),
+        &herder_protocol::BotId::new("trash-can"),
+    );
+    until("the hub", || {
+        has(&window.integrations_texts(), "personal agent")
+    });
+    let texts = window.integrations_texts();
+    for wanted in [
+        "Messages",
+        "Each person talks to their own personal agent",
+        "Linked to home.example.net:7447.",
+        "Reply there to answer its questions; Stop stops it.",
+        "People",
+        "Remove bot",
+    ] {
+        assert!(has(&texts, wanted), "{wanted} in {texts:?}");
+    }
+    // A bot with a hub starts no sessions of its own, so nothing says what they run on.
+    assert!(!has(&texts, "New threads"), "{texts:?}");
+}
+
+#[gtk::test]
 fn a_bots_person_sheet_changes_their_switches_and_herder_user() {
     let (window, sent) = bot_people_window();
     window.pick_for_test(crate::lists::Section::Integrations);

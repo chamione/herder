@@ -376,9 +376,36 @@ The owner has not reviewed these yet. Change them here before they are built:
   are unused there.
 - **Without a hub** there is no personal agent, so a bot works as before: a thread is a session,
   with its commands.
-- Known limits, left for later: a question the agent asks itself is answered in the app, not
-  the chat; a chat's own Stop does not stop the agent; a hub link removed while the daemon runs
-  takes effect for bots at its restart.
+- Known limits, left for later: a hub link removed while the daemon runs takes effect for bots
+  at its restart. P39.11 lifted the other two.
+
+### Decided in P39.11
+
+- **Questions.** A question the agent asks its person (`question_asked` in its own session) goes
+  to the thread its turn answers in: the prompt's thread for a turn a chat started, posted as
+  its answer (so the thread stops showing "working…"), or for a turn a note started the thread
+  the note's work reports to, as something it says on its own. A turn started in the app asks
+  in no chat. The post is the question, its choices as a list, and "Reply here to answer."
+- **Answers.** While it is open (until it is answered, or its turn ends), the next message from
+  that thread is the answer: the hub forwards it with the question's `question_id`, and the
+  agent's machine answers the question with it as text, with its files, as the person with
+  their role there (`answer_question`). A message from any other thread is a prompt, as
+  before. A question answered meanwhile, such as in the app, makes the message a prompt. The
+  result says `answered`; the hub then stops waiting for that prompt's turn, and the running
+  turn answers in the thread the answer came from.
+- **Stop.** The chat's own Stop (Slack's, on an agent thread) and the Stop button the bot puts on
+  its "working…" message (Telegram's, and Slack's where it shows no agent status) send
+  `agent_stop` for the presser, through the hub as a prompt goes, and the agent's machine
+  interrupts the agent's running turn as the person. It stops the presser's own agent, whatever
+  thread its turn came from: nobody stops someone else's. The thread stops showing work at
+  once; the turn's thread gets "Stopped." as before. With nothing running, the presser alone is
+  told "Your personal agent is not working on anything."
+- **The bot page.** On a machine linked to a hub (as `get_hub_link` says), the Mac, iPhone and
+  Linux bot page shows **Messages**, "Each person talks to their own personal agent", saying
+  which hub, how to answer and stop, and that a person not linked to a herder user reaches no
+  agent, in place of New threads and Channels, which such a bot does not use. Without a hub the
+  page is as before, `use ‹project›` included, as such a bot still takes it. The person sheet's
+  switch hints still describe a bot without a hub; left for later.
 
 ### Decided in P39.9
 

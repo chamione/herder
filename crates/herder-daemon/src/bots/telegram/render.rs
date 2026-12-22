@@ -104,6 +104,10 @@ pub fn render(post: &Post, keys: &Keys) -> Rendered {
                 vec![vec![button("Stop", &stop)]],
             )
         }
+        Post::AgentWorking { status } => (
+            vec![format!("<i>{}</i>", escape(status))],
+            vec![vec![button("Stop", &Action::StopAgent)]],
+        ),
         Post::Text(markdown) => (chunks(markdown), Vec::new()),
         Post::Answer {
             session_id,

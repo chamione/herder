@@ -7,7 +7,7 @@ import SwiftUI
 import Testing
 
 /// Draws every Bots screen in light and dark, at the Mac's width and at the iPhone's: a bot's
-/// page, healthy and failing with no one on it, a person's sheet, the New threads sheet, the
+/// page, healthy, on a machine linked to a hub, and failing with no one on it, a person's sheet, the New threads sheet, the
 /// Instructions & memory sheet for an owner, a member and with nothing in it, Add Bot, the
 /// bots' conversations, and removing the bot. Attaches each; with `HERDER_SCREENSHOT_DIR` set, also writes them there
 /// as `botsds-<screen>-<device>-<scheme>.png`.
@@ -25,6 +25,22 @@ import Testing
                                 height: 1400, scheme: scheme, named: "botsds-page-\(device.name)")
             }
         }
+    }
+
+    /// On a machine linked to a hub, every message goes to its sender's personal agent: the page
+    /// says so where new threads and channels were.
+    @Test func drawsABotOnAHub() async throws {
+        for device in Self.devices {
+            for scheme in Self.schemes {
+                let (fleet, bots) = try sample(hub: LinkedHub(address: "home.example.net:7447", fingerprint: "ab12", backup: true,
+                                                              secrets: true))
+                await bots.reload()
+                #expect(bots.linkedHub?.address == "home.example.net:7447")
+                try await shoot(BotPage(fleet: fleet, bots: bots, botId: "trash-can"), width: device.width,
+                                height: 1200, scheme: scheme, named: "botsds-page-hub-\(device.name)")
+            }
+        }
+        #expect(BotPage.personalAgents(hub: "home").hasPrefix("Linked to home. A direct message or a mention goes to"))
     }
 
     /// Long names, at both widths: nothing may wrap under its neighbour or lose its end.
@@ -193,7 +209,7 @@ import Testing
     /// `studio` with the projects `api` and `web` and a Claude account, running the bot `name`, `trash-can` unless said:
     /// by default Sam approves, Kim drives, Alex only DMs it, and `#web` works on `web`.
     private func sample(allow: [BotUser]? = nil, state: BotState = .connected, name: String = "trash-can",
-                        machineName: String = "studio") throws -> (Fleet, MachineBots) {
+                        machineName: String = "studio", hub: LinkedHub? = nil) throws -> (Fleet, MachineBots) {
         guard case .opened(let fleet) = Profile.open(at: temporaryProfile(), client: "test") else {
             throw CancellationError()
         }
@@ -223,6 +239,7 @@ import Testing
             case .listBots: .bots(bots: [bot])
             case .getBotStatus: .botStatus(bots: [BotStatus(botId: bot.botId, state: state, lastError: lastError)])
             case .getBotMemory: .botMemory(botId: bot.botId, memory: BotMemory(facts: []))
+            case .getHubLink where hub != nil: .hubLink(isHub: false, hub: hub, volume: nil, localHub: false)
             default: .applied
             }
         }

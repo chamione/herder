@@ -40,6 +40,16 @@ pub fn render(post: &Post) -> Value {
             });
             (text, vec![block])
         }
+        Post::AgentWorking { status } => {
+            let text = format!("_{status}_");
+            let stop = buttons.action("Stop", None, &Action::StopAgent);
+            let block = json!({
+                "type": "section",
+                "text": { "type": "mrkdwn", "text": text },
+                "accessory": stop,
+            });
+            (text, vec![block])
+        }
         Post::Text(markdown) => {
             let text = mrkdwn(markdown);
             let blocks = sections(&text);

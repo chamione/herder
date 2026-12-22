@@ -14,6 +14,9 @@ final class MachineBots {
     private(set) var statuses: [BotId: BotStatus] = [:]
     /// Whether the machine's herder is too old to know bots.
     private(set) var outdated = false
+    /// The hub the machine is linked to, whose people's messages its bots send to their personal
+    /// agents; `nil` when it is linked to none, or has not said.
+    private(set) var linkedHub: LinkedHub?
 
     init(hostId: HostId, send: @escaping Send) {
         self.hostId = hostId
@@ -48,6 +51,7 @@ final class MachineBots {
             return
         }
         await reloadStatus()
+        if case .hubLink(_, let hub, _, _) = try? await send(.getHubLink) { linkedHub = hub } else { linkedHub = nil }
     }
 
     /// Asks only how each bot's connection stands.

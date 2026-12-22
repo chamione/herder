@@ -48,18 +48,24 @@
 //! the thread its person wrote in last. A note the agent answers with only [`QUIET`] posts
 //! nothing. The hub keeps each work's thread and each person's last thread in its database, so
 //! they hold across its restarts; prompts not answered yet are kept in its memory only.
+//!
+//! A question the agent asks its person goes to the thread its turn answers in, with its
+//! choices; the next prompt from that thread while it is open is forwarded as its answer
+//! (`question_id`), and once the agent's machine took it as one, the turn answers in that
+//! thread. A Stop pressed in a bot's thread ([`PersonalAgents::stop`]) goes to the agent's
+//! machine the same way as a prompt, and stops the agent's running turn.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use herder_protocol::{
-    AgentMessage, AgentPost, AgentPrompt, AgentPromptOutcome, AgentPromptResult, EventBody, HostId,
-    HubMessage, ItemBody, JournalRecord, LedgerEntry, LedgerSession, LedgerStatus, PermissionMode,
-    PersonId, PersonalAgentStart, PersonalFact, PlacedSessionOutcome, PlacedSessionResult,
-    PlacementId, PromptId, Route, RunState, Schedule, ScheduleRun, SessionId, SessionMessage,
-    SessionMessageOutcome, SessionMessageRefusal, SessionMessageResult, SessionStatus,
-    SessionSummary, ThreadLink, UserId,
+    AgentMessage, AgentPost, AgentPrompt, AgentPromptOutcome, AgentPromptResult, AgentStop,
+    EventBody, HostId, HubMessage, ItemBody, JournalRecord, LedgerEntry, LedgerSession,
+    LedgerStatus, PermissionMode, PersonId, PersonalAgentStart, PersonalFact, PlacedSessionOutcome,
+    PlacedSessionResult, PlacementId, PromptId, QuestionId, Route, RunState, Schedule, ScheduleRun,
+    SessionId, SessionMessage, SessionMessageOutcome, SessionMessageRefusal, SessionMessageResult,
+    SessionStatus, SessionSummary, ThreadLink, UserId,
 };
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
@@ -145,6 +151,18 @@ struct Thread {
     link: ThreadLink,
 }
 
+impl Thread {
+    /// Whether `other` is the same thread, whatever link to it the bot gave each time.
+    fn is(&self, other: &Thread) -> bool {
+        let (a, b) = (&self.link, &other.link);
+        self.host == other.host
+            && a.kind == b.kind
+            && a.bot_id == b.bot_id
+            && a.channel_id == b.channel_id
+            && a.thread_id == b.thread_id
+    }
+}
+
 /// What the hub follows of the agents' chats.
 #[derive(Default)]
 struct Chats {
@@ -166,6 +184,8 @@ struct Chat {
     source: Source,
     /// The current turn's latest message.
     message: Option<String>,
+    /// The question the agent asked its person that is open, and the thread it went to.
+    question: Option<(QuestionId, Thread)>,
 }
 
 /// What started an agent's turn.
@@ -187,9 +207,11 @@ struct Forwarded {
     /// The bot's machine, and its own id of the prompt.
     from: HostId,
     request_id: u64,
-    /// The agent's session, and the id the prompt waits there under to start a turn.
+    /// The agent's session.
     session: SessionId,
-    prompt_id: PromptId,
+    /// The id the prompt waits there under to start a turn, and the thread it came from; none
+    /// for a stop.
+    prompt: Option<(PromptId, Thread)>,
     sent: Instant,
 }
 
@@ -768,85 +790,109 @@ impl PersonalAgents {
 }
 
 impl PersonalAgents {
-    /// Takes `prompt`, a person's message to one of `host`'s bots, for their agent: forwards it
-    /// to the agent's machine, or answers why no agent takes it.
-    pub(crate) fn prompt(&self, host: &HostId, prompt: AgentPrompt) -> Option<HubMessage> {
-        let request_id = prompt.request_id;
-        let refuse = |message: &str| {
-            Some(HubMessage::AgentPromptResult(AgentPromptResult {
-                request_id,
-                outcome: AgentPromptOutcome::Refused {
-                    message: message.to_owned(),
-                },
-            }))
-        };
+    /// The agent of `person`, who wrote to or pressed Stop in one of `host`'s bots; else why
+    /// none takes it, for the person.
+    fn reach(&self, host: &HostId, person: &PersonId) -> Result<LedgerSession, String> {
         if !self.schedules.owned_host(host) {
-            return refuse(
-                "This bot's machine is not one of its hub owners' machines, so the hub takes no \
-                 messages from its bots.",
+            return Err(
+                "This bot's machine is not one of its hub owners' machines, so the hub \
+                 takes no messages from its bots."
+                    .to_owned(),
             );
         }
-        if self
-            .auth
-            .role(&UserId::new(prompt.person.as_str()))
-            .is_none()
-        {
-            return refuse(
-                "You are not on this bot's hub, so you have no personal agent: an owner invites \
-                 you in the herder app.",
+        if self.auth.role(&UserId::new(person.as_str())).is_none() {
+            return Err(
+                "You are not on this bot's hub, so you have no personal agent: an owner \
+                 invites you in the herder app."
+                    .to_owned(),
             );
         }
         if !self.schedules.enabled() {
-            return refuse(&format!("Your personal agent does not run: {OFF}."));
+            return Err(format!("Your personal agent does not run: {OFF}."));
         }
-        let (agent, waiting) = self.agent_of(&prompt.person);
+        let (agent, waiting) = self.agent_of(person);
         let Some(agent) = agent else {
-            return refuse(&match waiting {
+            return Err(match waiting {
                 Some(waiting) => format!("Your personal agent is waiting: {waiting}."),
                 None => "Your personal agent is starting: try again in a moment.".to_owned(),
             });
         };
         if !self.schedules.connected(&agent.host_id) {
-            return refuse(
-                "Your personal agent's machine is away: the hub starts your agent on another one \
-                 in a few minutes. Try again then.",
+            return Err(
+                "Your personal agent's machine is away: the hub starts your agent on \
+                 another one in a few minutes. Try again then."
+                    .to_owned(),
             );
         }
-        let thread = Thread {
-            host: host.clone(),
-            link: prompt.thread.clone(),
-        };
-        let prompt_id = PromptId::new(ulid::Ulid::generate().to_string());
-        let id = {
-            let mut state = self.lock();
-            state
-                .forwarded
-                .retain(|_, forwarded| forwarded.sent.elapsed() < PROMPT_TTL);
-            state.last_prompt += 1;
-            let id = state.last_prompt;
-            state.forwarded.insert(
-                id,
-                Forwarded {
-                    to: agent.host_id.clone(),
-                    from: host.clone(),
-                    request_id,
-                    session: agent.session_id.clone(),
-                    prompt_id: prompt_id.clone(),
-                    sent: Instant::now(),
-                },
-            );
+        Ok(agent)
+    }
+
+    /// Notes a prompt from a thread, or a stop, forwarded from `from` to `agent`'s machine; the
+    /// hub's id of it.
+    fn forward(
+        &self,
+        agent: &LedgerSession,
+        from: &HostId,
+        request_id: u64,
+        prompt: Option<(PromptId, Thread)>,
+    ) -> u64 {
+        let mut state = self.lock();
+        state
+            .forwarded
+            .retain(|_, forwarded| forwarded.sent.elapsed() < PROMPT_TTL);
+        state.last_prompt += 1;
+        let id = state.last_prompt;
+        if let Some((prompt_id, thread)) = &prompt {
             let chat = state
                 .chats
                 .agents
                 .entry(agent.session_id.clone())
                 .or_default();
-            chat.sent.insert(prompt_id.as_str().to_owned(), thread);
-            id
+            chat.sent
+                .insert(prompt_id.as_str().to_owned(), thread.clone());
+        }
+        state.forwarded.insert(
+            id,
+            Forwarded {
+                to: agent.host_id.clone(),
+                from: from.clone(),
+                request_id,
+                session: agent.session_id.clone(),
+                prompt,
+                sent: Instant::now(),
+            },
+        );
+        id
+    }
+
+    /// Takes `prompt`, a person's message to one of `host`'s bots, for their agent: forwards it
+    /// to the agent's machine, as the answer to the question the agent asked in its thread if
+    /// one is open, or answers why no agent takes it.
+    pub(crate) fn prompt(&self, host: &HostId, prompt: AgentPrompt) -> Option<HubMessage> {
+        let request_id = prompt.request_id;
+        let agent = match self.reach(host, &prompt.person) {
+            Ok(agent) => agent,
+            Err(message) => return Some(refused(request_id, message)),
         };
+        let thread = Thread {
+            host: host.clone(),
+            link: prompt.thread.clone(),
+        };
+        let question_id = self
+            .lock()
+            .chats
+            .agents
+            .get(&agent.session_id)
+            .and_then(|chat| chat.question.as_ref())
+            .filter(|(_, asked_in)| asked_in.is(&thread))
+            .map(|(question_id, _)| question_id.clone());
+        let prompt_id = PromptId::new(ulid::Ulid::generate().to_string());
+        let id = self.forward(&agent, host, request_id, Some((prompt_id.clone(), thread)));
         let forwarded = AgentPrompt {
             request_id: id,
             session_id: Some(agent.session_id.clone()),
             prompt_id: Some(prompt_id),
+            question_id,
             ..prompt
         };
         if self
@@ -856,11 +902,43 @@ impl PersonalAgents {
             return None;
         }
         self.unsent(id);
-        refuse("Your personal agent's machine just went away: try again in a few minutes.")
+        Some(refused(
+            request_id,
+            "Your personal agent's machine just went away: try again in a few minutes.".into(),
+        ))
     }
 
-    /// Takes the answer of `host`, an agent's machine, to a prompt the hub forwarded, and sends
-    /// it on to the bot's machine.
+    /// Takes `stop`, a person's press of Stop in a thread of one of `host`'s bots: forwards it
+    /// to their agent's machine, which stops the agent's running turn, or answers why no agent
+    /// takes it.
+    pub(crate) fn stop(&self, host: &HostId, stop: AgentStop) -> Option<HubMessage> {
+        let request_id = stop.request_id;
+        let agent = match self.reach(host, &stop.person) {
+            Ok(agent) => agent,
+            Err(message) => return Some(refused(request_id, message)),
+        };
+        let id = self.forward(&agent, host, request_id, None);
+        let forwarded = AgentStop {
+            request_id: id,
+            session_id: Some(agent.session_id.clone()),
+            ..stop
+        };
+        if self
+            .schedules
+            .send_to(&agent.host_id, HubMessage::AgentStop(forwarded))
+        {
+            return None;
+        }
+        self.unsent(id);
+        Some(refused(
+            request_id,
+            "Your personal agent's machine just went away: try again in a few minutes.".into(),
+        ))
+    }
+
+    /// Takes the answer of `host`, an agent's machine, to a prompt or stop the hub forwarded,
+    /// and sends it on to the bot's machine. A prompt that answered the agent's question starts
+    /// no turn: the running turn answers in its thread instead.
     pub(crate) fn prompted(&self, host: &HostId, mut result: AgentPromptResult) {
         let from_target = self
             .lock()
@@ -872,6 +950,18 @@ impl PersonalAgents {
         }
         let forwarded = match &result.outcome {
             AgentPromptOutcome::Refused { .. } => self.unsent(result.request_id),
+            AgentPromptOutcome::Delivered { answered: true, .. } => {
+                let forwarded = self.unsent(result.request_id);
+                if let Some(Forwarded {
+                    session,
+                    prompt: Some((_, thread)),
+                    ..
+                }) = &forwarded
+                {
+                    self.lock().chats.answered(session, thread);
+                }
+                forwarded
+            }
             AgentPromptOutcome::Delivered { .. } => {
                 self.lock().forwarded.remove(&result.request_id)
             }
@@ -883,12 +973,14 @@ impl PersonalAgents {
             .send_to(&forwarded.from, HubMessage::AgentPromptResult(result));
     }
 
-    /// Forgets the forwarded prompt `id`, which no turn will start.
+    /// Forgets the forwarded prompt or stop `id`, which no turn will start.
     fn unsent(&self, id: u64) -> Option<Forwarded> {
         let mut state = self.lock();
         let forwarded = state.forwarded.remove(&id)?;
-        if let Some(chat) = state.chats.agents.get_mut(&forwarded.session) {
-            chat.sent.remove(forwarded.prompt_id.as_str());
+        if let Some((prompt_id, _)) = &forwarded.prompt
+            && let Some(chat) = state.chats.agents.get_mut(&forwarded.session)
+        {
+            chat.sent.remove(prompt_id.as_str());
         }
         Some(forwarded)
     }
@@ -960,6 +1052,16 @@ impl PersonalAgents {
 }
 
 impl Chats {
+    /// Notes that a prompt from `thread` answered the question the agent `agent` asked: its
+    /// running turn answers there, as one the thread started.
+    fn answered(&mut self, agent: &SessionId, thread: &Thread) {
+        let Some(chat) = self.agents.get_mut(agent) else {
+            return;
+        };
+        chat.question = None;
+        chat.source = Source::Thread(thread.clone());
+    }
+
     /// Notes that the agent `agent` started `work` now: from the thread whose prompt runs, if
     /// one does and the work has no thread yet. The thread it notes, if any.
     fn started_work(&mut self, agent: &SessionId, work: &SessionId) -> Option<Thread> {
@@ -1008,7 +1110,37 @@ impl Chats {
                 }
                 _ => None,
             },
+            EventBody::QuestionAsked {
+                question_id,
+                text,
+                choices,
+                ..
+            } => {
+                let (thread, reply) = match &chat.source {
+                    Source::Thread(thread) => (thread, true),
+                    Source::Note(about) => (
+                        self.work
+                            .get(about)
+                            .or_else(|| self.last_thread.get(person))?,
+                        false,
+                    ),
+                    Source::Person => return None,
+                };
+                chat.question = Some((question_id, thread.clone()));
+                Some((thread.clone(), question_text(&text, &choices), reply))
+            }
+            EventBody::QuestionAnswered { question_id, .. } => {
+                if chat
+                    .question
+                    .as_ref()
+                    .is_some_and(|(open, _)| *open == question_id)
+                {
+                    chat.question = None;
+                }
+                None
+            }
             EventBody::TurnCompleted { .. } => {
+                chat.question = None;
                 let message = chat.message.take();
                 match std::mem::take(&mut chat.source) {
                     Source::Thread(thread) => {
@@ -1027,6 +1159,7 @@ impl Chats {
             }
             EventBody::TurnFailed { error, .. } => {
                 chat.message = None;
+                chat.question = None;
                 let Source::Thread(thread) = std::mem::take(&mut chat.source) else {
                     return None;
                 };
@@ -1038,6 +1171,7 @@ impl Chats {
             }
             EventBody::TurnInterrupted { .. } => {
                 chat.message = None;
+                chat.question = None;
                 let Source::Thread(thread) = std::mem::take(&mut chat.source) else {
                     return None;
                 };
@@ -1046,6 +1180,28 @@ impl Chats {
             _ => None,
         }
     }
+}
+
+/// A question the agent asks its person, as a chat shows it: with its choices, and how to
+/// answer.
+fn question_text(text: &str, choices: &[String]) -> String {
+    let mut out = text.trim().to_owned();
+    if !choices.is_empty() {
+        out.push('\n');
+        for choice in choices {
+            out.push_str(&format!("\n• {choice}"));
+        }
+    }
+    out.push_str("\n\nReply here to answer.");
+    out
+}
+
+/// The hub's answer that no agent took the prompt or stop `request_id`, with why.
+fn refused(request_id: u64, message: String) -> HubMessage {
+    HubMessage::AgentPromptResult(AgentPromptResult {
+        request_id,
+        outcome: AgentPromptOutcome::Refused { message },
+    })
 }
 
 /// The person whose live agent `summary` is: marked as theirs, and neither archived nor moved.
@@ -1524,6 +1680,78 @@ mod tests {
         follow(&mut chats, note("other"));
         follow(&mut chats, says(QUIET));
         assert_eq!(follow(&mut chats, done()), None);
+    }
+
+    fn asks(id: &str) -> EventBody {
+        EventBody::QuestionAsked {
+            question_id: QuestionId::new(id),
+            turn_id: herder_protocol::TurnId::new("t"),
+            text: "A or B?".into(),
+            choices: vec!["A".into(), "B".into()],
+            multi_select: false,
+            routed_to: Route::User,
+            reason: None,
+        }
+    }
+
+    #[test]
+    fn a_question_goes_to_its_turns_thread_and_an_answer_from_a_chat_takes_the_turn() {
+        let (alice, agent) = (PersonId::new("alice"), SessionId::new("agent"));
+        let mut chats = Chats::default();
+        let follow = |chats: &mut Chats, body| chats.follow(&alice, &agent, body);
+        let open = |chats: &Chats| chats.agents[&agent].question.clone();
+        let question = "A or B?\n\n• A\n• B\n\nReply here to answer.".to_owned();
+
+        // A turn started in the app asks in no chat.
+        follow(&mut chats, prompt("app", "Hi"));
+        assert_eq!(follow(&mut chats, asks("q1")), None);
+        assert_eq!(open(&chats), None);
+        follow(&mut chats, done());
+
+        // A turn a thread started asks there, ending its wait for an answer.
+        chats
+            .agents
+            .entry(agent.clone())
+            .or_default()
+            .sent
+            .insert("p1".into(), thread("t1"));
+        follow(&mut chats, prompt("p1", "Fix it"));
+        chats.started_work(&agent, &SessionId::new("work"));
+        assert_eq!(
+            follow(&mut chats, asks("q2")),
+            Some((thread("t1"), question.clone(), true))
+        );
+        assert_eq!(open(&chats), Some((QuestionId::new("q2"), thread("t1"))));
+        follow(&mut chats, done());
+        assert_eq!(open(&chats), None, "a turn's end closes its question");
+
+        // A note's turn asks in the work's thread; answered from another thread, the turn
+        // answers there.
+        follow(&mut chats, note("work"));
+        assert_eq!(
+            follow(&mut chats, asks("q3")),
+            Some((thread("t1"), question, false))
+        );
+        chats.answered(&agent, &thread("t2"));
+        assert_eq!(open(&chats), None);
+        follow(&mut chats, says("Went with B."));
+        assert_eq!(
+            follow(&mut chats, done()),
+            Some((thread("t2"), "Went with B.".into(), true))
+        );
+
+        // One answered in the app is no longer open.
+        follow(&mut chats, note("work"));
+        follow(&mut chats, asks("q4"));
+        follow(
+            &mut chats,
+            EventBody::QuestionAnswered {
+                question_id: QuestionId::new("q4"),
+                answer: herder_protocol::Answer::Choice { index: 0 },
+                answered_by: herder_protocol::Answerer::User,
+            },
+        );
+        assert_eq!(open(&chats), None);
     }
 
     #[test]

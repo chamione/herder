@@ -20,7 +20,7 @@ use herder_client_core::Client as HubClient;
 use herder_daemon::Fanout;
 use herder_daemon::auth::{Auth, PAIRING_TTL, authenticator};
 use herder_daemon::bots::Bots;
-use herder_daemon::bots::bridge::{Inbound, Message, Place, Post};
+use herder_daemon::bots::bridge::{Activity, Inbound, Message, Place, Post, Stopped};
 use herder_daemon::bots::fake::{FakeBridge, Sent};
 use herder_daemon::bots::runner::{self, Runner};
 use herder_daemon::config::{Config, HubConfig, HubWorkConfig, Retention};
@@ -53,7 +53,8 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const PR: &str = "https://github.com/org/app/pull/7";
 
 /// A provider whose agent asks "A or B?" on a prompt of `Ask.`, then answers with the pull
-/// request it opened; and answers any other prompt `Done: <prompt>`.
+/// request it opened; works on a prompt of `Hang.` until stopped; and answers any other prompt
+/// `Done: <prompt>`.
 struct Scripted;
 
 fn reply(turn_id: TurnId, text: String) -> Vec<AdapterEvent> {
@@ -97,6 +98,8 @@ impl Adapter for Scripted {
                                     multi_select: false,
                                 });
                                 blocked = Some(turn_id);
+                            } else if text == "Hang." {
+                                blocked = Some(turn_id);
                             } else {
                                 let text: String = text.chars().take(200).collect();
                                 out.extend(reply(turn_id, format!("Done: {text}")));
@@ -107,6 +110,11 @@ impl Adapter for Scripted {
                                 let answer = serde_json::to_string(&answer).unwrap();
                                 let text = format!("Answered {answer}. Opened {PR}");
                                 out.extend(reply(turn_id, text));
+                            }
+                        }
+                        AdapterCommand::Interrupt => {
+                            if let Some(turn_id) = blocked.take() {
+                                out.push(AdapterEvent::TurnInterrupted { turn_id });
                             }
                         }
                         AdapterCommand::Shutdown => break,
@@ -1151,9 +1159,23 @@ impl ChatBot {
     /// `user` writes `text` as the first message of the thread `thread` of `channel`: a
     /// mention, or a direct message when `direct`.
     async fn say(&self, channel: &str, thread: &str, user: &str, direct: bool, text: &str) {
+        self.write(channel, thread, thread, user, direct, text)
+            .await;
+    }
+
+    /// `user` writes `text` as the message `id` of the thread `thread` of `channel`.
+    async fn write(
+        &self,
+        channel: &str,
+        thread: &str,
+        id: &str,
+        user: &str,
+        direct: bool,
+        text: &str,
+    ) {
         let message = Message {
             place: place(channel, thread),
-            message_id: thread.into(),
+            message_id: id.into(),
             user_id: user.into(),
             direct,
             mentioned: !direct,
@@ -1171,6 +1193,46 @@ impl ChatBot {
                 sent.iter().any(|sent| {
                     matches!(sent, Sent::Post { place, post: Post::Text(posted), .. }
                         if *place == at && posted.contains(text))
+                })
+            })
+            .await;
+    }
+
+    /// Waits until the bot shows `channel`'s `thread` working on a personal agent's turn, with
+    /// a Stop; the message's id.
+    async fn working(&self, channel: &str, thread: &str) -> String {
+        let at = place(channel, thread);
+        let find = |sent: &[Sent]| {
+            sent.iter().find_map(|sent| match sent {
+                Sent::Post {
+                    place,
+                    id,
+                    post: Post::AgentWorking { .. },
+                } if *place == at => Some(id.clone()),
+                _ => None,
+            })
+        };
+        find(&self.bridge.until(|sent| find(sent).is_some()).await).unwrap()
+    }
+
+    /// Waits until the bot deleted its message `id`.
+    async fn deleted(&self, id: &str) {
+        self.bridge
+            .until(|sent| {
+                sent.iter()
+                    .any(|sent| matches!(sent, Sent::Delete { id: deleted, .. } if deleted == id))
+            })
+            .await;
+    }
+
+    /// Waits until the bot told `user` only, in `channel`'s `thread`, something with `text`.
+    async fn noted(&self, channel: &str, thread: &str, user: &str, text: &str) {
+        let at = place(channel, thread);
+        self.bridge
+            .until(|sent| {
+                sent.iter().any(|sent| {
+                    matches!(sent, Sent::Ephemeral { place, user_id, text: noted }
+                        if *place == at && user_id == user && noted.contains(text))
                 })
             })
             .await;
@@ -1337,7 +1399,7 @@ async fn bots_talk_to_each_senders_personal_agent_on_another_machine() {
         })
         .await;
     slack.say("C1", "3.1", "U1", false, "Status?").await;
-    slack.posted("C1", "3.1", "working…").await;
+    slack.working("C1", "3.1").await;
     // Let the hub read the agent's running turn before the agent starts work in it.
     tokio::time::sleep(Duration::from_secs(1)).await;
     let mut tools = mac.connect(&alices);
@@ -1475,7 +1537,7 @@ async fn notes_and_bot_threads_survive_restarts_and_prompts_match_by_id() {
     let busy = question_after(&mac, &agent, before).await;
     write(&mac, &alice, &agent, "Ask.").await;
     slack.say("C1", "1.1", "U1", false, "Ask.").await;
-    slack.posted("C1", "1.1", "working…").await;
+    slack.working("C1", "1.1").await;
     let before = mac.journal(&agent).await.len();
     choose(&mac, &alice, &agent, busy, 0).await;
     let from_app = question_after(&mac, &agent, before).await;
@@ -1616,4 +1678,166 @@ async fn notes_and_bot_threads_survive_restarts_and_prompts_match_by_id() {
         .until(&moved, |event| note(event, &work, "finished a turn"))
         .await;
     assert!(finished.contains("Done: Later."), "{finished}");
+}
+
+/// The agent's answer to the question `question` in its journal, and who gave it.
+fn answer_to(
+    event: &Event,
+    question: &QuestionId,
+) -> Option<(herder_protocol::Answer, Option<UserId>)> {
+    match &event.body {
+        EventBody::QuestionAnswered {
+            question_id,
+            answer,
+            ..
+        } if question_id == question => Some((answer.clone(), event.by.clone())),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_answers_the_agents_question_and_stops_its_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = Hub::start(&tmp.path().join("hub"), &[]).await;
+    let alice = hub.person("alice");
+    let mac = Daemon::start(&tmp.path().join("mac"), "mac", &[], hub.host_config("mac")).await;
+    let linux = Daemon::start(
+        &tmp.path().join("linux"),
+        "linux",
+        &[],
+        hub.host_config("linux"),
+    )
+    .await;
+    // The agent runs on the mac; the bots on the linux machine.
+    hub.enable(&["mac"]).await;
+    let alices = mac.agent(&alice).await;
+    let slack = ChatBot::start(
+        &linux,
+        "linux",
+        tmp.path(),
+        bot(
+            "slack",
+            BotKind::Slack,
+            vec![sender("U1", "Ada", Some(&alice))],
+        ),
+    );
+    let telegram = ChatBot::start(
+        &linux,
+        "linux",
+        tmp.path(),
+        bot(
+            "telegram",
+            BotKind::Telegram,
+            vec![sender("7", "Ada", Some(&alice))],
+        ),
+    );
+
+    // The agent's question shows in the thread its turn answers in, with its choices; the
+    // thread stops showing the agent working while it waits for alice.
+    slack.say("C1", "1.1", "U1", false, "Ask.").await;
+    let working = slack.working("C1", "1.1").await;
+    slack
+        .posted("C1", "1.1", "For Ada: A or B?\n\n• A\n• B")
+        .await;
+    slack.posted("C1", "1.1", "Reply here to answer.").await;
+    slack.deleted(&working).await;
+    let question = mac
+        .until(&alices, |event| match &event.body {
+            EventBody::QuestionAsked { question_id, .. } => Some(question_id.clone()),
+            _ => None,
+        })
+        .await;
+
+    // A message in another thread meanwhile is no answer: it waits as a prompt.
+    slack.say("C1", "2.1", "U1", false, "Status?").await;
+    slack.working("C1", "2.1").await;
+
+    // alice's reply in the question's thread answers it, as her; the turn goes on and answers
+    // there, then the other thread's prompt runs.
+    slack
+        .write("C1", "1.1", "1.2", "U1", false, "B, the blue one")
+        .await;
+    let (answer, by) = mac
+        .until(&alices, |event| answer_to(event, &question))
+        .await;
+    assert_eq!(
+        answer,
+        herder_protocol::Answer::Text {
+            text: "B, the blue one".into()
+        }
+    );
+    assert_eq!(by, Some(UserId::new(alice.as_str())));
+    slack
+        .posted(
+            "C1",
+            "1.1",
+            "For Ada: Answered {\"type\":\"text\",\"text\":\"B, the blue one\"}",
+        )
+        .await;
+    slack.posted("C1", "2.1", "For Ada: Done: Status?").await;
+    let journal = mac.journal(&alices).await;
+    assert!(
+        !journal
+            .iter()
+            .any(|event| from_person(event, "B, the blue one").is_some()),
+        "an answer is not a prompt"
+    );
+
+    // Telegram's Stop button, on the message that shows the agent working, stops its turn.
+    telegram.say("42", "9", "7", true, "Hang.").await;
+    let working = telegram.working("42", "9").await;
+    mac.until(&alices, |event| from_person(event, "Hang."))
+        .await;
+    let stop = herder_daemon::bots::bridge::Press {
+        place: place("42", "9"),
+        user_id: "7".into(),
+        direct: true,
+        action: herder_daemon::bots::bridge::Action::StopAgent,
+    };
+    telegram
+        .inbound
+        .send(Inbound::Press(stop.clone()))
+        .await
+        .unwrap();
+    telegram.posted("42", "9", "Stopped.").await;
+    telegram.deleted(&working).await;
+    mac.until(&alices, |event| {
+        matches!(event.body, EventBody::TurnInterrupted { .. }).then_some(())
+    })
+    .await;
+
+    // With nothing running, Stop says so to the presser only.
+    telegram.inbound.send(Inbound::Press(stop)).await.unwrap();
+    telegram
+        .noted("42", "9", "7", "not working on anything")
+        .await;
+
+    // Slack's own Stop, on a chat that shows the agent working itself, does the same.
+    slack.bridge.agent();
+    slack.say("C2", "5.1", "U1", false, "Hang.").await;
+    slack
+        .bridge
+        .until(|sent| {
+            sent.iter().any(|sent| {
+                matches!(sent, Sent::Activity { place: at, activity: Activity::Working, .. }
+                    if *at == place("C2", "5.1"))
+            })
+        })
+        .await;
+    let stopped = Stopped {
+        place: place("C2", "5.1"),
+        user_id: "U1".into(),
+        direct: false,
+    };
+    slack.inbound.send(Inbound::Stopped(stopped)).await.unwrap();
+    slack.posted("C2", "5.1", "For Ada: Stopped.").await;
+    slack
+        .bridge
+        .until(|sent| {
+            sent.iter().any(|sent| {
+                matches!(sent, Sent::Activity { place: at, activity: Activity::Ready, .. }
+                    if *at == place("C2", "5.1"))
+            })
+        })
+        .await;
 }

@@ -1735,6 +1735,72 @@ fn screenshot_bots() -> Vec<herder_protocol::Bot> {
     ]
 }
 
+/// A bot's page on a machine linked to a hub, in dark and light, where every message goes to
+/// its sender's personal agent:
+/// `cargo test -p herder-gtk bot_hub_screenshots -- --ignored` writes them to
+/// `docs/screenshots/linux-bots/`.
+#[gtk::test]
+#[ignore = "writes the PR's screenshots; needs a display"]
+fn bot_hub_screenshots() {
+    use herder_protocol::{CommandBody, CommandResult};
+    adw::init().expect("libadwaita initializes");
+    crate::theme::load();
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
+    let dir = out_dir("linux-bots");
+    let window = MainWindow::new(None);
+    window.set_sender(std::rc::Rc::new(|_, command| {
+        Box::pin(async move {
+            Ok(match command {
+                CommandBody::ListBots => CommandResult::Bots {
+                    bots: screenshot_bots(),
+                },
+                CommandBody::GetHubLink => CommandResult::HubLink {
+                    is_hub: false,
+                    hub: Some(herder_protocol::LinkedHub {
+                        address: "home.example.net:7447".to_owned(),
+                        fingerprint: "ab12".to_owned(),
+                        backup: true,
+                        secrets: true,
+                        cliproxyapi: None,
+                    }),
+                    volume: None,
+                    local_hub: false,
+                },
+                CommandBody::GetBotMemory { bot_id } => CommandResult::BotMemory {
+                    bot_id,
+                    memory: serde_json::from_value(serde_json::json!({ "facts": [] }))
+                        .expect("a memory"),
+                },
+                _ => CommandResult::Applied,
+            })
+        })
+    }));
+    let (machines, _) = bots_fleet();
+    window.show_machines(&machines);
+    window.present();
+    window.set_size(1440, 900);
+    window.pick_for_test(crate::lists::Section::Integrations);
+    settle(Duration::from_millis(800));
+    window.open_bot(
+        &herder_protocol::HostId::new("studio"),
+        &herder_protocol::BotId::new("trash-can"),
+    );
+    let style = adw::StyleManager::default();
+    for (scheme, name) in [
+        (adw::ColorScheme::ForceDark, "dark"),
+        (adw::ColorScheme::ForceLight, "light"),
+    ] {
+        style.set_color_scheme(scheme);
+        settle(Duration::from_millis(1200));
+        capture(
+            &window.root(),
+            &dir.join(format!("bot-page-hub-{name}.png")),
+        );
+    }
+}
+
 #[gtk::test]
 #[ignore = "writes the PR's screenshots; needs a display"]
 fn bots_screenshots() {

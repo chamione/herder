@@ -3,8 +3,10 @@ import SwiftUI
 
 /// A bot's page, for its machine's owners, in the settings pattern: a row per person with their
 /// role, what it knows (its instructions and memory), what new threads run on, the channels with
-/// a project of their own, then removing it. Each row opens its details in a sheet; each change
-/// applies as it is made.
+/// a project of their own, then removing it. On a machine linked to a hub, where every message
+/// goes to its sender's personal agent, it says so instead of new threads and channels, which
+/// the bot then has none of. Each row opens its details in a sheet; each change applies as it
+/// is made.
 // screen: bot-page
 struct BotPage: View {
     let fleet: Fleet
@@ -61,8 +63,12 @@ struct BotPage: View {
                     // The page fits a screen, so it has no section index: one column, centred.
                     people(bot)
                     BotKnowledgeRows(knowledge: knowledge) { sheet = .knowledge }
-                    newThreads(bot)
-                    channels(bot)
+                    if let hub = bots.linkedHub {
+                        personalAgents(hub: fleet.pairedHub(hub)?.name ?? hub.address)
+                    } else {
+                        newThreads(bot)
+                        channels(bot)
+                    }
                     AboutSection {
                         KeyValueList {
                             KeyValueRow("Bot id", bot.botId, mono: true, copyable: true)
@@ -216,6 +222,26 @@ struct BotPage: View {
                 change(id) { $0.allow.removeAll { $0.externalUserId == id } }
             }
         }
+    }
+
+    // MARK: Personal agents
+
+    /// What the bot does with a hub: each sender talks to their own personal agent, in the chat.
+    private func personalAgents(hub: String) -> some View {
+        VStack(alignment: .leading, spacing: Space.p8) {
+            SectionHeader("Messages")
+            Callout(.info, title: Self.personalAgentsTitle, message: Self.personalAgents(hub: hub))
+                .accessibilityIdentifier("bot-personal-agents")
+        }
+    }
+
+    static let personalAgentsTitle = "Each person talks to their own personal agent"
+
+    /// How a bot on a machine linked to `hub` works.
+    static func personalAgents(hub: String) -> String {
+        "Linked to \(hub). A direct message or a mention goes to the sender’s personal agent, which answers in the "
+            + "thread. Reply there to answer its questions; Stop stops it. Link each person above to their herder user: "
+            + "anyone not linked reaches no agent."
     }
 
     // MARK: New threads

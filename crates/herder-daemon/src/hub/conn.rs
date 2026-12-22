@@ -869,8 +869,10 @@ async fn receive(
                 shared.agents.prompted(host, result);
                 continue;
             }
-            // Stops from bots' threads are taken from P39.11 on (#1281).
-            Ok(HostMessage::AgentStop(_)) => continue,
+            Ok(HostMessage::AgentStop(stop)) => match shared.agents.stop(host, stop) {
+                Some(answer) => answer,
+                None => continue,
+            },
             Ok(HostMessage::Unknown) => continue,
             Err(err) => return fail(ws, bad(&err)).await,
         };

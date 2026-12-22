@@ -240,6 +240,9 @@ struct MachineBots {
     /// `None` while asking.
     bots: Option<Result<Vec<Bot>, String>>,
     statuses: HashMap<BotId, BotStatus>,
+    /// The hub the machine is linked to, whose people's messages its bots send to their
+    /// personal agents; `None` when it is linked to none, or has not said.
+    hub: Option<herder_protocol::LinkedHub>,
 }
 
 impl MachineBots {
@@ -1195,8 +1198,40 @@ impl IntegrationsPage {
             page.redraw();
             if listed {
                 page.ask_status(&host_id);
+                page.ask_hub(&host_id);
             }
         });
+    }
+
+    /// Asks `host_id` which hub it is linked to, which changes what its bots do.
+    fn ask_hub(&self, host_id: &HostId) {
+        let Some(reply) = self.send(host_id, CommandBody::GetHubLink) else {
+            return;
+        };
+        let page = self.clone();
+        let host_id = host_id.clone();
+        glib::spawn_future_local(async move {
+            let hub = match reply.await {
+                Ok(CommandResult::HubLink { hub, .. }) => hub,
+                _ => None,
+            };
+            if let Some(entry) = page.state.borrow_mut().bots.get_mut(&host_id) {
+                entry.hub = hub;
+            }
+            page.redraw();
+        });
+    }
+
+    /// The name of the hub `machine`'s bots are linked to, when it is linked to one: the
+    /// paired hub's, else its address.
+    fn hub_of(&self, machine: &HostId) -> Option<String> {
+        let state = self.state.borrow();
+        let hub = state.bots.get(machine)?.hub.as_ref()?;
+        let paired = state
+            .machines
+            .iter()
+            .find(|m| m.fingerprint.eq_ignore_ascii_case(&hub.fingerprint));
+        Some(paired.map_or_else(|| hub.address.clone(), |m| m.name.clone()))
     }
 
     fn ask_status(&self, host_id: &HostId) {
@@ -2062,8 +2097,22 @@ fn abilities(user: &BotUser) -> String {
     }
 }
 
+/// The title of what a bot on a machine linked to a hub does.
+const PERSONAL_AGENTS_TITLE: &str = "Each person talks to their own personal agent";
+
+/// How a bot on a machine linked to `hub` works.
+fn personal_agents(hub: &str) -> String {
+    format!(
+        "Linked to {hub}. A direct message or a mention goes to the sender’s personal agent, \
+         which answers in the thread. Reply there to answer its questions; Stop stops it. Link \
+         each person above to their herder user: anyone not linked reaches no agent."
+    )
+}
+
 /// A bot's page, in the settings pattern: what needs fixing, a row per person with their
-/// role, what new threads run on, about it, then removing it. Each change applies as made.
+/// role, what new threads run on, about it, then removing it. On a machine linked to a hub,
+/// where every message goes to its sender's personal agent, it says so instead of what new
+/// threads run on, which the bot then starts none of. Each change applies as made.
 // screen: bot-page
 struct BotPage;
 
@@ -2247,7 +2296,10 @@ impl BotPage {
         }
         groups.push(knowledge);
 
-        groups.push(Self::new_threads(integrations, machine, bot));
+        match integrations.hub_of(&host_id) {
+            Some(hub) => groups.push(Self::personal_agents(&hub)),
+            None => groups.push(Self::new_threads(integrations, machine, bot)),
+        }
 
         // About.
         let about = adw::PreferencesGroup::builder().title("About").build();
@@ -2296,6 +2348,20 @@ impl BotPage {
         danger.add(&remove);
         groups.push(danger);
         groups
+    }
+
+    /// What a bot on a machine linked to `hub` does: each sender talks to their own personal
+    /// agent, in the chat.
+    fn personal_agents(hub: &str) -> adw::PreferencesGroup {
+        let group = adw::PreferencesGroup::builder().title("Messages").build();
+        let row = adw::ActionRow::builder()
+            .title(PERSONAL_AGENTS_TITLE)
+            .subtitle(glib::markup_escape_text(&personal_agents(hub)))
+            .subtitle_lines(0)
+            .build();
+        row.add_prefix(&gtk::Image::from_icon_name("dialog-information-symbolic"));
+        group.add(&row);
+        group
     }
 
     /// What a new thread runs on: its project, provider, model and permissions, each "as new
