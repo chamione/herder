@@ -8,16 +8,10 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-herder-wireguard.workspace = true
 base64.workspace = true
-crypto_box.workspace = true
 futures-util.workspace = true
 herder-protocol.workspace = true
-herder-telemetry.workspace = true
-http-body-util.workspace = true
 httparse.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
 rcgen.workspace = true
 ring.workspace = true
 rustls.workspace = true
@@ -25,7 +19,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["net", "sync", "time"] }
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
 tokio-util.workspace = true
@@ -34,7 +27,37 @@ ulid.workspace = true
 url.workspace = true
 webpki-roots.workspace = true
 
-[dev-dependencies]
+# What only a native device has: sockets, the daemon on the device as gateway, WireGuard, a
+# front door's local login, telemetry and a multi-threaded tokio runtime.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+crypto_box.workspace = true
+herder-telemetry.workspace = true
+herder-wireguard.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio = { workspace = true, features = ["net", "sync", "time"] }
+
+# In a browser: its WebSocket, IndexedDB and timers, and its clock and randomness for what
+# the native build takes from the OS.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom-02.workspace = true
+getrandom.workspace = true
+gloo-timers.workspace = true
+jiff = { workspace = true, features = ["js"] }
+js-sys.workspace = true
+ring = { workspace = true, features = ["wasm32_unknown_unknown_js"] }
+rustls-pki-types.workspace = true
+send_wrapper.workspace = true
+# Not the workspace's tokio, whose runtime and signal features do not build for a browser,
+# and which Cargo will not take under a second name: only what runs without an OS.
+tokio = { version = "1", default-features = false, features = ["io-util", "macros", "sync"] }
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys.workspace = true
+web-time.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 sentry = { workspace = true, features = ["test"] }
 herder-adapters.workspace = true
 herder-daemon = { workspace = true, features = ["test-authenticator"] }
@@ -46,6 +69,9 @@ syn.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test.workspace = true
 
 [lints]
 workspace = true

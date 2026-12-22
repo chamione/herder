@@ -147,6 +147,7 @@ impl Via {
 
     /// A byte stream to `target`, `host:port`: through the daemon on this device, or a TCP
     /// connection of this client's own.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn tcp(&self, target: &str) -> anyhow::Result<Box<dyn tunnel::Io>> {
         if let Some(stream) = self.through_gateway(target).await {
             return stream;
@@ -269,7 +270,7 @@ impl Via {
     /// A stream to the machine through the Cloudflare relay `address` goes through, with the
     /// token this device holds from the hub whose relay it is: the relay pairs it with the
     /// machine's own connection to it, and forwards ciphertext only.
-    pub(crate) async fn relay_stream(&self, address: &str) -> anyhow::Result<Frames> {
+    pub(crate) async fn relay_stream(&self, address: &str) -> anyhow::Result<tunnel::Tunneled> {
         let host_id = self
             .machine
             .clone()

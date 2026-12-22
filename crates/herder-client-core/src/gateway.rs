@@ -21,35 +21,60 @@
 //! client connecting directly, as it does where no daemon runs, and saying so
 //! ([`GatewayState::Down`]) until it answers again. iOS runs no daemon, so it never looks.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::pin::Pin;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+#[cfg(not(target_arch = "wasm32"))]
 use std::task::{Context, Poll};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
 use anyhow::Context as _;
+#[cfg(target_arch = "wasm32")]
+use herder_protocol::HostId;
+#[cfg(not(target_arch = "wasm32"))]
 use herder_protocol::{HostId, RelayError, RelayErrorCode, RelayRoute};
+#[cfg(not(target_arch = "wasm32"))]
 use rustls::pki_types::ServerName;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::net::TcpStream;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::watch;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_rustls::TlsConnector;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_rustls::client::TlsStream;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::tungstenite;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::address;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::{DeviceKey, client_config};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::tunnel::{self, Frames, Io};
 
+#[cfg(not(target_arch = "wasm32"))]
 /// How long the daemon on this device gets to take a connection: it is on loopback.
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The file in the profile where the daemon on the device says which machine it is.
 pub(crate) const ANNOUNCED: &str = "gateway.json";
 
+#[cfg(not(target_arch = "wasm32"))]
 /// What the daemon on the device says in [`ANNOUNCED`], private to the user (0600).
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Announced {
@@ -86,6 +111,7 @@ pub enum GatewayState {
     },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The daemon on this device, and whether it answers.
 pub(crate) struct Gateway {
     /// Where the daemon on this device says which machine it is.
@@ -100,8 +126,10 @@ pub(crate) struct Gateway {
     carried: Carried,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 type Carried = Arc<Mutex<HashMap<String, usize>>>;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct State {
     /// The daemon on this device, of the client's machines.
@@ -113,6 +141,7 @@ struct State {
     not_a_gateway: Option<Announced>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A daemon on this device, at a loopback address.
 #[derive(Clone, PartialEq, Eq)]
 struct Local {
@@ -120,6 +149,7 @@ struct Local {
     address: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Why a stream through a daemon on this device was not opened.
 enum Failure {
     /// The daemon did not answer: the client connects directly meanwhile.
@@ -133,6 +163,7 @@ enum Failure {
     Unknown,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Gateway {
     /// The daemon on the device whose note is in the profile directory `profile`.
     pub(crate) fn new(profile: &std::path::Path) -> Self {
@@ -314,6 +345,7 @@ impl Gateway {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The TLS to `local`, pinned to its certificate, presenting `device`.
 async fn secure(local: &Local, device: &DeviceKey) -> anyhow::Result<TlsStream<TcpStream>> {
     let connector = TlsConnector::from(Arc::new(client_config(
@@ -334,6 +366,7 @@ async fn secure(local: &Local, device: &DeviceKey) -> anyhow::Result<TlsStream<T
         .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer in {LOCAL_TIMEOUT:?}")))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A stream to `target` through `local`, once the daemon reached it.
 async fn stream(local: &Local, device: &DeviceKey, target: &str) -> Result<Box<dyn Io>, Failure> {
     let tls = secure(local, device).await.map_err(|err| {
@@ -381,6 +414,7 @@ async fn stream(local: &Local, device: &DeviceKey, target: &str) -> Result<Box<d
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A stream through the daemon in an imported WireGuard tunnel, counted while open.
 struct Counted {
     stream: Box<dyn Io>,
@@ -388,6 +422,7 @@ struct Counted {
     tunnel: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Counted {
     fn drop(&mut self) {
         let mut carried = self.carried.lock().unwrap_or_else(PoisonError::into_inner);
@@ -400,6 +435,7 @@ impl Drop for Counted {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl AsyncRead for Counted {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -410,6 +446,7 @@ impl AsyncRead for Counted {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl AsyncWrite for Counted {
     fn poll_write(
         mut self: Pin<&mut Self>,
@@ -425,5 +462,31 @@ impl AsyncWrite for Counted {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+/// A browser has no daemon on its device to go out through: it connects directly, by
+/// WebSocket, always.
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct Gateway;
+
+#[cfg(target_arch = "wasm32")]
+impl Gateway {
+    pub(crate) fn serve(&self, _: std::sync::Arc<tokio::sync::watch::Sender<u64>>) {}
+
+    pub(crate) fn state(&self) -> GatewayState {
+        GatewayState::Direct
+    }
+
+    pub(crate) fn carries(&self, _: &str) -> bool {
+        false
+    }
+
+    pub(crate) async fn open(
+        &self,
+        _: Option<&herder_protocol::HostId>,
+        _: &str,
+    ) -> Option<anyhow::Result<Box<dyn crate::tunnel::Io>>> {
+        None
     }
 }

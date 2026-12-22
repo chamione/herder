@@ -23,11 +23,11 @@ use herder_protocol::{
     ClientHello, CommandBody, CommandResult, DeviceCard, FleetHost, HostId, MAX_DEVICE_CARDS,
     PROTOCOL_VERSION, PersonId, PersonPasskey, Role, SignIn,
 };
-use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use crate::auth::DeviceKey;
 use crate::relay::Via;
+use crate::rt::time::Instant;
 use crate::supervisor::{self, Opened, Supervisor};
 use crate::{Client, ConnectionState, Error, Inner, RouteKind, address, profile, unsaved};
 
@@ -102,7 +102,7 @@ pub(crate) async fn claim_devices(
     person: &PersonId,
 ) -> Vec<DeviceCard> {
     let listing = client.send(hub.host_id.clone(), CommandBody::ListPeople);
-    let people = match tokio::time::timeout(LIST_TIMEOUT, listing).await {
+    let people = match crate::rt::time::timeout(LIST_TIMEOUT, listing).await {
         Ok(Ok(CommandResult::People { people })) => people,
         Ok(Ok(other)) => {
             warn!(hub = %hub.host_id, "the hub answered list_people with {other:?}");
@@ -243,7 +243,7 @@ pub(crate) fn discover(inner: &Arc<Inner>, machines: &[Arc<Supervisor>]) {
     let forgotten = profile::forgotten(&inner.config_dir);
     for candidate in candidates {
         if !forgotten.contains(&candidate.host.host_id) {
-            tokio::spawn(join(Arc::downgrade(inner), candidate));
+            crate::rt::spawn(join(Arc::downgrade(inner), candidate));
         }
     }
 }

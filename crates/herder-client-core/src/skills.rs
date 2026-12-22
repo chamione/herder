@@ -161,7 +161,7 @@ pub(crate) async fn run(
 /// Sends `body` to `machine` in the background, logging a refusal.
 fn send(machine: &Arc<Supervisor>, body: CommandBody) {
     let machine = Arc::clone(machine);
-    tokio::spawn(async move {
+    crate::rt::spawn(async move {
         let command = Command {
             id: new_command_id(),
             body,
