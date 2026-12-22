@@ -12,18 +12,24 @@
 //! from the sender's journal as for a session here, and the receiving host checks them as for
 //! one of its own.
 //!
+//! An agent's `command` `answer_question` or `answer_approval` for a session this host does
+//! not have goes through the hub the same way (Decided in P39.9), as a `session_answer`.
+//!
 //! # On the receiving host
 //!
 //! A `session_message` is delivered for the person it names with their role here: a person
 //! not on this host is refused. Delivery then is the same as from a session here: the same
 //! dedupe by sender and key, the same permission check and relay limit.
+//!
+//! A `session_answer` is answered as its person, with their role here, as their app would.
 
 use std::time::Duration;
 
 use herder_protocol::{
-    AgentMessage, CommandBody, ErrorCode as Command, HostMessage, HubMachine, HubMessage,
-    HubSessionsOutcome, HubSessionsRequest, PersonId, SessionId, SessionMessage,
-    SessionMessageOutcome, SessionMessageRefusal, SessionMessageResult, UserId,
+    AgentMessage, CommandBody, CommandResult, ErrorCode as Command, HostMessage, HubMachine,
+    HubMessage, HubSessionsOutcome, HubSessionsRequest, PersonId, SessionAnswer, SessionAnswerBody,
+    SessionAnswerOutcome, SessionAnswerResult, SessionId, SessionMessage, SessionMessageOutcome,
+    SessionMessageRefusal, SessionMessageResult, UserId,
 };
 use herder_tasktools::{ErrorCode, SendSessionOutput, ToolError};
 use tokio::sync::oneshot;
@@ -152,6 +158,103 @@ impl SessionManager {
         })
     }
 
+    /// `command` from `caller`, when it answers a question or an approval request of a session
+    /// this host does not have: through the hub, when this host has one. `None` for any other
+    /// command, a session here, or without a hub.
+    pub(super) async fn answer_hub_session(
+        &self,
+        caller: &SessionId,
+        command: &CommandBody,
+    ) -> Option<Result<CommandResult, ToolError>> {
+        let (session_id, answer) = match command {
+            CommandBody::AnswerQuestion {
+                session_id,
+                question_id,
+                answer,
+                images,
+                files,
+            } => {
+                let body = SessionAnswerBody::Question {
+                    question_id: question_id.clone(),
+                    answer: answer.clone(),
+                };
+                (session_id, (body, images.len() + files.len()))
+            }
+            CommandBody::AnswerApproval {
+                session_id,
+                approval_id,
+                decision,
+            } => {
+                let body = SessionAnswerBody::Approval {
+                    approval_id: approval_id.clone(),
+                    decision: *decision,
+                };
+                (session_id, (body, 0))
+            }
+            _ => return None,
+        };
+        let (answer, attachments) = answer;
+        match self.inner.journal.session(session_id.clone()).await {
+            Ok(None) => {}
+            Ok(Some(_)) => return None,
+            Err(err) => return Some(Err(super::tasks::tool_internal(format!("{err:#}")))),
+        }
+        let remote = self.remote_children();
+        let (host, connected) = remote.reach();
+        host.as_ref()?;
+        if attachments > 0 {
+            return Some(Err(ToolError::new(
+                ErrorCode::InvalidArguments,
+                format!(
+                    "session {session_id} is on another machine, which an answer reaches without \
+                     images or files; answer in text"
+                ),
+            )));
+        }
+        let person = match self.hub_person(caller).await {
+            Ok(person) => person,
+            Err(error) => return Some(Err(error)),
+        };
+        let unreachable = || {
+            ToolError::host_busy(
+                RETRY_AFTER_SECS,
+                format!(
+                    "this machine cannot reach its hub now, so session {session_id} on another \
+                     machine cannot be answered; retry in {RETRY_AFTER_SECS} seconds"
+                ),
+            )
+        };
+        if !connected {
+            return Some(Err(unreachable()));
+        }
+        let (sent, answered) = oneshot::channel();
+        let message = |request_id| {
+            HostMessage::SessionAnswer(SessionAnswer {
+                request_id,
+                person: person.clone(),
+                session_id: session_id.clone(),
+                answer: answer.clone(),
+            })
+        };
+        if !remote.ask(message, Asked::Answer(sent)) {
+            return Some(Err(unreachable()));
+        }
+        Some(match tokio::time::timeout(SEND_TIMEOUT, answered).await {
+            Ok(Ok(SessionAnswerOutcome::Answered)) => Ok(CommandResult::Applied),
+            Ok(Ok(SessionAnswerOutcome::Refused { reason, message })) => {
+                Err(refused(reason, message))
+            }
+            Ok(Err(_)) => Err(unreachable()),
+            Err(_) => Err(ToolError::host_busy(
+                RETRY_AFTER_SECS,
+                format!(
+                    "the machine of session {session_id} did not answer within \
+                     {SEND_TIMEOUT:?}; check its requests with `overview` before answering again"
+                ),
+            )),
+        })
+    }
+
     /// The person the agent of `caller` acts for, as the hub knows them: the user who prompted
     /// it, who must be a person with a role here.
     async fn hub_person(&self, caller: &SessionId) -> Result<PersonId, ToolError> {
@@ -181,6 +284,24 @@ impl SessionManager {
                 if let Some(Asked::Message(answer)) = remote.answered(result.request_id) {
                     let _ = answer.send(result.outcome);
                 }
+            }
+            HubMessage::SessionAnswerResult(result) => {
+                if let Some(Asked::Answer(answer)) = remote.answered(result.request_id) {
+                    let _ = answer.send(result.outcome);
+                }
+            }
+            HubMessage::SessionAnswer(answer) => {
+                let manager = self.clone();
+                tokio::spawn(async move {
+                    let request_id = answer.request_id;
+                    let outcome = manager.take_session_answer(answer).await;
+                    manager
+                        .remote_children()
+                        .send(HostMessage::SessionAnswerResult(SessionAnswerResult {
+                            request_id,
+                            outcome,
+                        }));
+                });
             }
             HubMessage::SessionMessage(message) => {
                 let manager = self.clone();
@@ -231,6 +352,56 @@ impl SessionManager {
             Ok(SendSessionOutput { queued, duplicate }) => {
                 SessionMessageOutcome::Delivered { queued, duplicate }
             }
+            Err(error) if error.code == Command::NotFound => {
+                refuse(SessionMessageRefusal::NotFound, error.message)
+            }
+            Err(error) => refuse(SessionMessageRefusal::NotAllowed, error.message),
+        }
+    }
+}
+
+impl SessionManager {
+    /// Answers `answer` from an agent on another machine, as its person with their role here.
+    async fn take_session_answer(&self, answer: SessionAnswer) -> SessionAnswerOutcome {
+        let refuse = |reason, message: String| SessionAnswerOutcome::Refused { reason, message };
+        let user_id = UserId::new(answer.person.as_str());
+        let role = self.hub_work().and_then(|work| work.auth().role(&user_id));
+        let Some(role) = role else {
+            return refuse(
+                SessionMessageRefusal::NotAllowed,
+                format!(
+                    "the person you act for is not on the machine that has session {}, so you \
+                     cannot answer it",
+                    answer.session_id
+                ),
+            );
+        };
+        let session_id = answer.session_id;
+        let command = match answer.answer {
+            SessionAnswerBody::Question {
+                question_id,
+                answer,
+            } => CommandBody::AnswerQuestion {
+                session_id,
+                question_id,
+                answer,
+                images: Vec::new(),
+                files: Vec::new(),
+            },
+            SessionAnswerBody::Approval {
+                approval_id,
+                decision,
+            } => CommandBody::AnswerApproval {
+                session_id,
+                approval_id,
+                decision,
+            },
+        };
+        if let Err(error) = crate::auth::authorize(role, &command) {
+            return refuse(SessionMessageRefusal::NotAllowed, error.message);
+        }
+        match self.handle(user_id, command).await {
+            Ok(_) => SessionAnswerOutcome::Answered,
             Err(error) if error.code == Command::NotFound => {
                 refuse(SessionMessageRefusal::NotFound, error.message)
             }

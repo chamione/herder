@@ -401,7 +401,9 @@ impl Replicator {
                                 }
                                 message @ (HubMessage::HubSessions(_)
                                 | HubMessage::SessionMessage(_)
-                                | HubMessage::SessionMessageResult(_)) => {
+                                | HubMessage::SessionMessageResult(_)
+                                | HubMessage::SessionAnswer(_)
+                                | HubMessage::SessionAnswerResult(_)) => {
                                     self.sessions.hub_session_message(message).await;
                                 }
                                 message @ (HubMessage::AgentPrompt(_)
@@ -1087,9 +1089,6 @@ impl Link {
             | HubMessage::RunWithdrawn { .. }
             | HubMessage::StartPlacedSession(_)
             | HubMessage::StartPersonalAgent(_)
-            // Answers to sessions on other machines are taken from P39.9 on (#1279).
-            | HubMessage::SessionAnswer(_)
-            | HubMessage::SessionAnswerResult(_)
             // Stops from bots' threads are taken from P39.11 on (#1281).
             | HubMessage::AgentStop(_)
             | HubMessage::Unknown => {}
@@ -1104,6 +1103,8 @@ impl Link {
             | HubMessage::HubSessions(_)
             | HubMessage::SessionMessage(_)
             | HubMessage::SessionMessageResult(_)
+            | HubMessage::SessionAnswer(_)
+            | HubMessage::SessionAnswerResult(_)
             // And bots' prompts to personal agents.
             | HubMessage::AgentPrompt(_)
             | HubMessage::AgentPromptResult(_)

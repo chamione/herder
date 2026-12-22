@@ -362,7 +362,7 @@ fn success<T: Serialize>(output: Result<T, ToolError>) -> Result<CallToolResult,
     CallToolResult::success(&output?).map_err(|err| tool_internal(err.to_string()))
 }
 
-fn tool_internal(message: impl Into<String>) -> ToolError {
+pub(super) fn tool_internal(message: impl Into<String>) -> ToolError {
     ToolError::new(ErrorCode::Internal, message)
 }
 
@@ -425,6 +425,9 @@ impl SessionManager {
         caller: SessionId,
         input: CommandInput,
     ) -> Result<CommandResult, ToolError> {
+        if let Some(answered) = self.answer_hub_session(&caller, &input.command).await {
+            return answered;
+        }
         let control = self.control()?;
         let user_id = self.acts_for(caller.clone()).await?;
         control
@@ -814,7 +817,7 @@ impl SessionManager {
             .await
             .map_err(|err| tool_internal(format!("{err:#}")))?;
         // A personal agent orders the top of each tree: another session's child gets orders
-        // from its parent only.
+        // from its parent only. The hub checks a child on another machine.
         if source.personal_agent.is_some()
             && let Some(parent) = target.as_ref().and_then(|target| target.parent.as_ref())
             && *parent != caller
