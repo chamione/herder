@@ -52,7 +52,7 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-opus-4-1", claude(15.0, 75.0, 1.5)),
     ("claude-opus-4", claude(15.0, 75.0, 1.5)),
     ("claude-sonnet-5-6", claude(2.0, 10.0, 0.1)),
-    ("claude-sonnet-5-5", claude(2.0, 10.0, 0.2)),
+    ("claude-sonnet-5-5", claude(2.0, 10.0, 0.1)),
     ("claude-sonnet-5", claude(2.0, 10.0, 0.2)),
     ("claude-sonnet-4-6", claude(3.0, 15.0, 0.3)),
     ("claude-sonnet-4-5", claude(3.0, 15.0, 0.3)),
@@ -124,6 +124,16 @@ mod tests {
         // 1M × $1 + 0.1M × $5 + 2M × $0.10 + 0.4M × $1.25.
         let cost = estimate("claude-haiku-4-5", &usage()).unwrap();
         assert!((cost - 2.2).abs() < 1e-9, "{cost}");
+    }
+
+    #[test]
+    fn sonnet_5_5_cache_reads_cost_ten_cents() {
+        let reads = TurnUsage {
+            cache_read: 1_000_000,
+            ..TurnUsage::default()
+        };
+        let cost = estimate("claude-sonnet-5-5", &reads).unwrap();
+        assert!((cost - 0.1).abs() < 1e-9, "{cost}");
     }
 
     #[test]
