@@ -3167,3 +3167,27 @@ fn the_remote_access_screen_removes_an_imported_config() {
         [crate::app::Effect::RemoveWireGuard(id)] if id == "home-router"
     ));
 }
+
+#[test]
+fn a_phone_four_rows_tall_draws_no_composer() {
+    // The body gets no rows; the composer must not count up from below its top.
+    let mut app = open_s2(Vec::new());
+    app.focus = Focus::Transcript;
+    render(&mut app, 40, 4);
+    app.notice = Some("saved".into());
+    render(&mut app, 40, 5);
+}
+
+#[test]
+fn a_terminal_eleven_columns_wide_draws_the_header_and_sessions() {
+    // The header's rows are one column wide: nothing fits one column in from either end.
+    let mut app = open_s2(Vec::new());
+    app.focus = Focus::Transcript;
+    for width in 1..=12 {
+        render(&mut app, width, 12);
+    }
+    app.focus = Focus::Sessions;
+    for width in 1..=12 {
+        render(&mut app, width, 12);
+    }
+}

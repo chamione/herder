@@ -370,6 +370,9 @@ pub(super) fn draw(
     let Some(session) = app.open_session() else {
         return;
     };
+    if area.is_empty() {
+        return;
+    }
     let ui = app.ui();
     let inner = Rect {
         x: area.x + 1,
