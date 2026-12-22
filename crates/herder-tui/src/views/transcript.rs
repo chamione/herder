@@ -397,7 +397,8 @@ impl<'a> Builder<'a> {
             ItemBody::AssistantMessage { text } => {
                 self.start(true);
                 self.select(&item.id);
-                for row in markdown::markdown(ui, text, INDENT, self.width.saturating_sub(1)) {
+                let text = tools::clean(text);
+                for row in markdown::markdown(ui, &text, INDENT, self.width.saturating_sub(1)) {
                     self.push(row);
                 }
             }
@@ -425,6 +426,7 @@ impl<'a> Builder<'a> {
                 if self.expanded(&item.id) {
                     let style = ui.muted().add_modifier(Modifier::ITALIC);
                     let pad = vec![Span::raw(" ".repeat(INDENT + 2))];
+                    let text = tools::clean(text);
                     for line in text.lines().skip_while(|line| line.trim().is_empty()) {
                         let runs = [(line.to_owned(), style)];
                         for (line, join) in wrap_joined(&runs, self.width - 1, &pad, &pad) {
@@ -474,7 +476,7 @@ impl<'a> Builder<'a> {
         if self.padded {
             self.push(Row::panel(ui, bar, vec![]));
         }
-        let mut lines: Vec<(Line<'static>, Join)> = text
+        let mut lines: Vec<(Line<'static>, Join)> = tools::clean(text)
             .lines()
             .flat_map(|line| wrap_joined(&[(line.to_owned(), ui.text())], room, &[], &[]))
             .collect();
