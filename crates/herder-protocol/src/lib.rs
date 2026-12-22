@@ -13,6 +13,7 @@
 //!   that is absent from the schema and never sent; [`Provider`] keeps unknown names verbatim.
 
 mod attachment;
+pub mod bot_agents;
 mod bots;
 mod bytes;
 mod client;
@@ -44,6 +45,7 @@ pub use attachment::{
     Attachment, FILE_MEDIA_TYPE, IMAGE_MEDIA_TYPES, IMAGE_NOT_BACKED_UP, Image, MAX_FILE_BYTES,
     MAX_FILE_NAME_BYTES, MAX_IMAGE_BYTES, MAX_PROMPT_ATTACHMENT_BYTES, PromptFile,
 };
+pub use bot_agents::{AgentPost, AgentPrompt, AgentPromptOutcome, AgentPromptResult};
 pub use bots::{
     Bot, BotDefaults, BotError, BotFact, BotKind, BotMemory, BotPlace, BotState, BotStatus,
     BotUser, ChannelBinding, MAX_BOT_FACT_CHARS, MAX_BOT_FACTS, MAX_BOT_INSTRUCTIONS_BYTES,

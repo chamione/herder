@@ -853,6 +853,8 @@ async fn receive(
                 Some(answer) => answer,
                 None => continue,
             },
+            // Bots' prompts to personal agents are taken from P39.8 on (#1226).
+            Ok(HostMessage::AgentPrompt(_) | HostMessage::AgentPromptResult(_)) => continue,
             Ok(HostMessage::Unknown) => continue,
             Err(err) => return fail(ws, bad(&err)).await,
         };

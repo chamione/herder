@@ -9,6 +9,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+#[path = "protocol/bot_agents.rs"]
+mod bot_agents;
 #[path = "protocol/hub_sessions.rs"]
 mod hub_sessions;
 #[path = "protocol/personal_agent.rs"]
@@ -4585,6 +4587,7 @@ fn host_fixtures() -> Vec<HostMessage> {
     messages.extend(child_traffic().into_iter().map(ChildTraffic::into_host));
     messages.extend(schedules::host());
     messages.extend(hub_sessions::host());
+    messages.extend(bot_agents::host());
     messages.extend(personal_agent::host());
     messages.extend(placement::host());
     messages
@@ -4770,6 +4773,7 @@ fn hub_fixtures() -> Vec<HubMessage> {
     messages.extend(child_traffic().into_iter().map(ChildTraffic::into_hub));
     messages.extend(schedules::hub());
     messages.extend(hub_sessions::hub());
+    messages.extend(bot_agents::hub());
     // The hub's index lists sessions as hosts summarize them, with every value of theirs.
     let sessions = host_fixtures()
         .into_iter()

@@ -1082,6 +1082,10 @@ impl Link {
             | HubMessage::RunWithdrawn { .. }
             | HubMessage::StartPlacedSession(_)
             | HubMessage::StartPersonalAgent(_)
+            // Bots' prompts to personal agents are taken from P39.8 on (#1226).
+            | HubMessage::AgentPrompt(_)
+            | HubMessage::AgentPromptResult(_)
+            | HubMessage::AgentPost(_)
             | HubMessage::Unknown => {}
             // Children on other machines are taken before.
             HubMessage::SpawnChild(_)
