@@ -307,10 +307,19 @@ async fn artifact_response(
                 .header(CONTENT_SECURITY_POLICY, preview.csp);
             preview.body
         }
+        Some("print") if let Some(format) = format.filter(|format| format.prints()) => {
+            let print = preview::print(format, &content.title, content.file.data.0)
+                .context("a printing format has no print preview")?;
+            response = response
+                .header(CONTENT_TYPE, print.content_type)
+                .header(CONTENT_SECURITY_POLICY, print.csp);
+            print.body
+        }
         Some("download") => {
+            let name = file_name(&content.title, content.file.attachment.name.as_deref());
             response = response
                 .header(CONTENT_TYPE, "application/octet-stream")
-                .header(CONTENT_DISPOSITION, "attachment");
+                .header(CONTENT_DISPOSITION, attachment(&name));
             content.file.data.0
         }
         _ => {
@@ -335,20 +344,16 @@ async fn artifact_response(
                     .collect(),
                 current,
                 previews: format.is_some(),
+                prints: format.is_some_and(Format::prints),
                 source,
                 code: source && (format.is_none() || view == Some("code")),
                 // The chat beside the preview stays open as the person moves between views
                 // and versions.
                 chat: chat.then_some(params.iter().any(|(key, _)| key == "chat")),
             };
-            let name = content
-                .file
-                .attachment
-                .name
-                .as_deref()
-                .unwrap_or(&content.title);
+            let name = file_name(&content.title, content.file.attachment.name.as_deref());
             viewer
-                .page(&content.title, name, &content.file.data.0)
+                .page(&content.title, &name, &content.file.data.0)
                 .into_bytes()
         }
     };
@@ -359,14 +364,59 @@ async fn artifact_response(
     })?)
 }
 
-/// The viewer's one script: Copy link copies the page's link instead of opening it. Without
-/// it, the button is a plain link to the same page.
+/// The name a download saves as: the file's own, else its title, with no path in it.
+fn file_name(title: &str, name: Option<&str>) -> String {
+    let name = name.unwrap_or(title);
+    let name = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
+    if name.is_empty() {
+        "artifact".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The `Content-Disposition` that saves a download as `name`: an ASCII `filename` for old
+/// browsers, and the exact name as `filename*` (RFC 6266).
+fn attachment(name: &str) -> String {
+    let ascii: String = name
+        .chars()
+        .map(|c| match c {
+            ' '..='~' if c != '"' && c != '\\' => c,
+            _ => '_',
+        })
+        .collect();
+    let mut exact = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
+            exact.push(char::from(byte));
+        } else {
+            exact.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{exact}")
+}
+
+/// What a download of `name` is, as its menu says: "Markdown", "HTML", or its extension.
+fn file_type(name: &str) -> Option<String> {
+    let extension = std::path::Path::new(name).extension()?.to_str()?;
+    Some(match extension.to_ascii_lowercase().as_str() {
+        "md" | "markdown" => "Markdown".to_owned(),
+        _ => extension.to_ascii_uppercase(),
+    })
+}
+
+/// The viewer's one script. Copy link copies the page's link instead of opening it; without
+/// it, the button is a plain link to the same page. The download menu closes on a choice or
+/// a click outside it.
 const COPY_SCRIPT: &str = "const copy=document.getElementById('copy');\
 copy.addEventListener('click',event=>{event.preventDefault();\
 navigator.clipboard.writeText(copy.href).then(()=>{copy.classList.add('done');\
 document.getElementById('status').textContent='Link copied';\
 setTimeout(()=>{copy.classList.remove('done');\
-document.getElementById('status').textContent='';},1600);});});";
+document.getElementById('status').textContent='';},1600);});});\
+const menu=document.getElementById('download');\
+if(menu){document.addEventListener('click',event=>{\
+if(!menu.contains(event.target)||event.target.closest('.menu a'))menu.open=false;});}";
 
 /// The viewer page's policy: its styles, its frames, and only [`COPY_SCRIPT`] by its hash.
 fn viewer_csp() -> &'static str {
@@ -398,6 +448,8 @@ struct Viewer<'a> {
     current: usize,
     /// Whether the format has a preview.
     previews: bool,
+    /// Whether it prints as a document, so it saves as a PDF too.
+    prints: bool,
     /// Whether the file is text, so it can show as code.
     source: bool,
     /// Whether the source shows instead of the preview.
@@ -425,7 +477,7 @@ impl Viewer<'_> {
     /// The page for `data`, a file named `name`, published as `title`.
     fn page(&self, title: &str, name: &str, data: &[u8]) -> String {
         use super::icons::{
-            CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, CLOSE, CODE, DOWNLOAD, LINK, MESSAGE,
+            CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, CLOSE, CODE, DOWNLOAD, FILE_TEXT, LINK, MESSAGE,
         };
 
         let id = self.id;
@@ -489,12 +541,31 @@ impl Viewer<'_> {
             }
         };
         let exact_url = &self.exact_url;
+        let file = escape(name);
+        // A document saves as its file or as a PDF, which its print dialog makes; anything
+        // else only as its file.
+        let download = if self.prints {
+            let kind = file_type(name).map_or_else(|| "file".to_owned(), |kind| escape(&kind));
+            format!(
+                "<details class='download' id='download'><summary class='button' \
+                 aria-label='Download' data-tip='Download'>{DOWNLOAD}</summary>\
+                 <div class='menu' role='menu'>\
+                 <a role='menuitem' href='{exact_url}?view=download' download='{file}'>\
+                 {DOWNLOAD}<span>Download as {kind}<small>{file}</small></span></a>\
+                 <a role='menuitem' href='{exact_url}?view=print' target='_blank' rel='noopener'>\
+                 {FILE_TEXT}<span>Download as PDF<small>Opens the print dialog</small></span></a>\
+                 </div></details>"
+            )
+        } else {
+            format!(
+                "<a class='button' href='{exact_url}?view=download' download='{file}' \
+                 aria-label='Download {file}' data-tip='Download'>{DOWNLOAD}</a>"
+            )
+        };
         let actions = format!(
             "<nav class='actions' aria-label='Artifact actions'>{code_toggle}\
              <a class='button' id='copy' href='{here}' aria-label='Copy link' \
-             data-tip='Copy link'>{LINK}{CHECK}</a>\
-             <a class='button' href='{exact_url}?view=download' download aria-label='Download' \
-             data-tip='Download'>{DOWNLOAD}</a>{chat_toggle}</nav>"
+             data-tip='Copy link'>{LINK}{CHECK}</a>{download}{chat_toggle}</nav>"
         );
 
         let artifact = if self.code {
@@ -502,8 +573,8 @@ impl Viewer<'_> {
         } else if !self.previews {
             format!(
                 "<div class='empty'><h2>No preview for this file type</h2>\
-                 <p>{} · {}</p><a href='{exact_url}?view=download' download>{DOWNLOAD}Download</a></div>",
-                escape(name),
+                 <p>{file} · {}</p><a href='{exact_url}?view=download' download='{file}'>\
+                 {DOWNLOAD}Download</a></div>",
                 size(data.len()),
             )
         } else {
@@ -528,7 +599,7 @@ impl Viewer<'_> {
         let body_class = if chat_open { " class='chat-open'" } else { "" };
         format!(
             r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>{title} · herder</title>
 <style>
 {THEME}
@@ -569,9 +640,10 @@ fn code_view(source: &[u8]) -> String {
 }
 
 /// The viewer's layout: the artifact as a card on the canvas under a slim header, and the
-/// chat as a side panel, or a bottom sheet on a phone.
+/// chat as a side panel, or under the artifact on a phone. The page is as tall as the screen
+/// shows (`dvh`), so nothing hides behind a phone browser's toolbar.
 const VIEWER_STYLE: &str = r"*{box-sizing:border-box}
-html,body{height:100%}
+html,body{height:100%;height:100dvh}
 body{margin:0;display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden;background:var(--canvas);color:var(--text)}
 header{display:flex;align-items:center;gap:6px;min-width:0;height:52px;padding:0 12px 0 20px}
 h1{flex:0 1 auto;min-width:0;margin:0 6px 0 0;font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -591,6 +663,17 @@ a.button:hover{background:var(--hover);color:var(--text)}
 #copy .icon+.icon,#copy.done .icon:first-child{display:none}
 #copy.done .icon+.icon{display:block;color:var(--accent)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.download{position:relative}
+.download summary{list-style:none;cursor:pointer}
+.download summary::-webkit-details-marker{display:none}
+.download[open] summary{background:var(--hover);color:var(--text)}
+.download[open] .button[data-tip]::after{display:none}
+.menu{position:absolute;top:calc(100% + 6px);right:0;z-index:5;width:max-content;min-width:220px;max-width:calc(100vw - 24px);padding:6px;background:var(--card);border:1px solid var(--stroke);border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.14)}
+.menu a{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;color:var(--text);font-size:13px;font-weight:500;text-decoration:none}
+.menu a:hover{background:var(--hover)}
+.menu a .icon{flex:none;color:var(--secondary)}
+.menu span{min-width:0}
+.menu small{display:block;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--secondary);font-size:12px;font-weight:400}
 @media(hover:hover){
   .button[data-tip]:hover::after,.button[data-tip]:focus-visible::after{content:attr(data-tip);position:absolute;top:calc(100% + 6px);left:50%;transform:translateX(-50%);z-index:2;padding:4px 8px;border-radius:6px;background:var(--text);color:var(--card);font-size:12px;line-height:1.3;white-space:nowrap;pointer-events:none}
   .actions .button:last-child::after{left:auto;right:0;transform:none}
@@ -620,9 +703,10 @@ iframe{display:block;width:100%;height:100%;border:0}
   a.latest{padding:12px 6px}
   main{padding:0}
   .artifact{border-width:1px 0 0;border-radius:0;box-shadow:none}
-  .chat-open main{grid-template-columns:minmax(0,1fr)}
-  .chat{position:fixed;inset:auto 0 0;height:min(72dvh,600px);z-index:3;border-width:1px 0 0;border-radius:16px 16px 0 0;box-shadow:0 -8px 32px rgba(0,0,0,.14)}
-  .bar{height:52px}
+  .menu a{min-height:52px}
+  .chat-open main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,2fr) minmax(0,3fr);gap:0}
+  .chat{border-width:1px 0 0;border-radius:0;box-shadow:none}
+  .bar{height:44px}
 }";
 
 fn not_found() -> Response<Full<Bytes>> {
@@ -825,7 +909,14 @@ mod tests {
         assert!(!latest.contains("aria-label='Newer"));
         assert!(latest.contains(&format!("href='/a/{id}?view=code' aria-label='Show code'")));
         assert!(latest.contains(&format!("href='/a/{id}' aria-label='Copy link'")));
-        assert!(latest.contains(&format!("href='/a/{id}/v/{second}?view=download' download")));
+        // An HTML document saves as its file or, through its print dialog, as a PDF.
+        assert!(latest.contains(&format!(
+            "href='/a/{id}/v/{second}?view=download' download='report.html'>"
+        )));
+        assert!(latest.contains("Download as HTML"));
+        assert!(latest.contains(&format!(
+            "href='/a/{id}/v/{second}?view=print' target='_blank'"
+        )));
 
         // An older version's source steps forward and back to the latest, staying in code,
         // and its toggle goes back to the preview.
@@ -878,7 +969,15 @@ mod tests {
         assert!(exact.contains(preview::SCRIPTED_CSP));
         assert!(exact.contains("<script>document.body.textContent='Original'</script>"));
         let attachment = request(addr, "GET", &format!("/a/{id}/v/{first}?view=download")).await;
-        assert!(attachment.contains("content-disposition: attachment"));
+        assert!(attachment.contains(
+            "content-disposition: attachment; filename=\"report.html\"; \
+             filename*=UTF-8''report.html\r\n"
+        ));
+        // Printing runs the page with modals allowed, then opens the print dialog.
+        let print = request(addr, "GET", &format!("/a/{id}/v/{first}?view=print")).await;
+        assert!(print.contains("content-security-policy: sandbox allow-scripts allow-modals;"));
+        assert!(print.contains("<script>document.body.textContent='Original'</script>"));
+        assert!(print.contains(&format!("<script>{}</script>", preview::PRINT_SCRIPT)));
         assert!(
             request(addr, "GET", "/a/invalid")
                 .await
@@ -1053,12 +1152,18 @@ mod tests {
                 "{view}"
             );
             assert!(page.contains("<p>trace.bin · 10 bytes</p>"));
-            assert!(page.contains("?view=download' download>"));
+            assert!(page.contains("?view=download' download='trace.bin'>"));
             assert!(!page.contains("class='code'") && !page.contains("<iframe"));
             assert!(!page.contains("Show code") && !page.contains("binary"));
         }
         let download = request(addr, "GET", &format!("{binary}?view=download")).await;
         assert!(download.contains("content-type: application/octet-stream\r\n"));
+        assert!(download.contains("filename=\"trace.bin\""));
+        // A file that does not print as a document has only its download, and no PDF.
+        let page = request(addr, "GET", &binary).await;
+        assert!(!page.contains("Download as PDF") && !page.contains("id='download'"));
+        let print = request(addr, "GET", &format!("{binary}?view=print")).await;
+        assert!(!print.contains(preview::PRINT_SCRIPT));
 
         // Text in an unknown format still shows as code.
         let page = request(addr, "GET", &text).await;
@@ -1066,6 +1171,65 @@ mod tests {
         assert!(!page.contains("No preview"));
         shutdown.cancel();
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn markdown_saves_as_markdown_or_a_pdf_and_runs_only_the_print_script() {
+        let tmp = tempfile::tempdir().unwrap();
+        let artifacts = open_artifacts(tmp.path());
+        let notes = publish_file(
+            &artifacts,
+            "Release notes.md",
+            b"# Notes\n\n<script>alert(1)</script>",
+        )
+        .await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let shutdown = CancellationToken::new();
+        let state = Arc::new(WebState::default());
+        state.artifacts.send_replace(Some(artifacts));
+        let task = tokio::spawn(serve(listener, state, shutdown.clone()));
+
+        let page = request(addr, "GET", &notes).await;
+        assert!(page.contains("Download as Markdown<small>Release notes.md</small>"));
+        assert!(page.contains("Download as PDF"));
+        assert!(page.contains("download='Release notes.md'>"));
+        let download = request(addr, "GET", &format!("{notes}?view=download")).await;
+        assert!(
+            download
+                .contains("filename=\"Release notes.md\"; filename*=UTF-8''Release%20notes.md\r\n")
+        );
+        let print = request(addr, "GET", &format!("{notes}?view=print")).await;
+        assert!(print.contains("<h1>Notes</h1>"));
+        let hash = {
+            use base64::Engine;
+            use sha2::Digest;
+            base64::engine::general_purpose::STANDARD
+                .encode(sha2::Sha256::digest(preview::PRINT_SCRIPT))
+        };
+        // The Markdown's own script stays blocked: the policy allows the print script alone.
+        assert!(print.contains(&format!(
+            "content-security-policy: sandbox allow-scripts allow-modals; default-src 'none'; \
+             script-src 'sha256-{hash}';"
+        )));
+        assert!(print.ends_with(&format!("<script>{}</script>", preview::PRINT_SCRIPT)));
+        shutdown.cancel();
+        task.await.unwrap();
+    }
+
+    #[test]
+    fn downloads_keep_their_names_in_any_language() {
+        assert_eq!(file_name("Report", Some("../dir/notes.md")), "notes.md");
+        assert_eq!(file_name("Report", None), "Report");
+        assert_eq!(file_name("", Some(" ")), "artifact");
+        assert_eq!(
+            attachment("Ataskaita \"č\".pdf"),
+            "attachment; filename=\"Ataskaita ___.pdf\"; \
+             filename*=UTF-8''Ataskaita%20%22%C4%8D%22.pdf"
+        );
+        assert_eq!(file_type("a.MD").as_deref(), Some("Markdown"));
+        assert_eq!(file_type("a.tsx").as_deref(), Some("TSX"));
+        assert_eq!(file_type("Makefile"), None);
     }
 
     #[test]
