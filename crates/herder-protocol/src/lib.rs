@@ -145,6 +145,10 @@ pub use web_artifacts::{
 };
 
 /// Wire protocol version, exchanged in both hellos; peers with different versions disconnect.
+///
+/// Like a semver major version, it changes only when the protocol cannot change compatibly,
+/// because a bump cuts every app on an older release off its daemons. A change that can
+/// keep older peers working does so, and leaves this alone (`AGENTS.md`, Product rules).
 pub const PROTOCOL_VERSION: u32 = 6;
 
 /// Most bytes one WebSocket message a client sends may have. A client does not send a larger
