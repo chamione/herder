@@ -9,10 +9,6 @@
 //! - `HERDER_BROWSER_FINGERPRINT`: the daemon's certificate fingerprint;
 //! - `HERDER_BROWSER_PASSKEY`: alice's passkey, as the test authenticator exports it;
 //! - `HERDER_BROWSER_SESSION`: the session's id.
-//!
-//! The tunnel listener refuses any upgrade with an `Origin` header, which a browser always
-//! sends, so the address printed is a proxy in front of it that drops that header and passes
-//! everything else through, as a tunnel would once the daemon admits browsers.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -35,8 +31,7 @@ use herder_protocol::{
     TurnId,
 };
 use herder_store::Store;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
@@ -81,41 +76,11 @@ async fn main() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("alice is not on the daemon"))?
         .export();
 
-    let proxy = TcpListener::bind("127.0.0.1:0").await?;
-    println!("HERDER_BROWSER_TUNNEL=ws://{}", proxy.local_addr()?);
+    println!("HERDER_BROWSER_TUNNEL=ws://{tunnel}");
     println!("HERDER_BROWSER_FINGERPRINT={fingerprint}");
     println!("HERDER_BROWSER_PASSKEY={passkey}");
     println!("HERDER_BROWSER_SESSION={session_id}");
-    loop {
-        let (browser, _) = proxy.accept().await?;
-        tokio::spawn(async move {
-            if let Err(err) = without_origin(browser, tunnel).await {
-                eprintln!("proxying a browser's connection: {err:#}");
-            }
-        });
-    }
-}
-
-/// Passes `browser`'s connection to the tunnel listener at `tunnel`, without the `Origin`
-/// header of its upgrade request.
-async fn without_origin(mut browser: TcpStream, tunnel: SocketAddr) -> anyhow::Result<()> {
-    let mut head = Vec::new();
-    let mut byte = [0; 1];
-    while !head.ends_with(b"\r\n\r\n") {
-        anyhow::ensure!(head.len() < 16 * 1024, "the upgrade request is too long");
-        if browser.read(&mut byte).await? == 0 {
-            return Ok(());
-        }
-        head.push(byte[0]);
-    }
-    let head = String::from_utf8(head)?;
-    let kept: String = head
-        .split_inclusive("\r\n")
-        .filter(|line| !line.to_ascii_lowercase().starts_with("origin:"))
-        .collect();
-    let mut daemon = TcpStream::connect(tunnel).await?;
-    daemon.write_all(kept.as_bytes()).await?;
-    tokio::io::copy_bidirectional(&mut browser, &mut daemon).await?;
+    std::future::pending::<()>().await;
     Ok(())
 }
 
