@@ -4,7 +4,8 @@
 //! them without signing in. Then they start a session, send it a message, answer its approval
 //! and its question, and watch its reply stream in. On the machine's page they add a public
 //! address; under Providers they add an account through the provider's own login, which runs
-//! on the machine, and remove it again from its page.
+//! on the machine, and remove it again from its page. An owner opens a terminal in the session,
+//! types in it, resizes it and detaches from it; a member sees none, and is refused one.
 //!
 //! The daemon is herder-client-core's `examples/browser_daemon.rs`, which a browser cannot
 //! start: run it first and build this test with the `HERDER_BROWSER_*` lines it prints in the
@@ -14,12 +15,16 @@
 
 #![cfg(target_arch = "wasm32")]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use herder_client_core::Client;
-use herder_protocol::{AssertionResponse, PASSKEY_RP_ID, PasskeyAssertion, PasskeyChallenge};
+use herder_client_core::{Client, Error};
+use herder_protocol::{
+    AssertionResponse, ErrorCode, HostId, PASSKEY_RP_ID, PasskeyAssertion, PasskeyChallenge,
+    SessionId, TerminalId,
+};
 use herder_web::{App, Passkeys};
 use leptos::prelude::*;
 use ring::digest::{SHA256, digest};
@@ -38,6 +43,7 @@ struct Daemon {
     tunnel: &'static str,
     fingerprint: &'static str,
     passkey: &'static str,
+    member_passkey: &'static str,
     session: &'static str,
 }
 
@@ -46,6 +52,7 @@ fn daemon() -> Option<Daemon> {
         tunnel: option_env!("HERDER_BROWSER_TUNNEL")?,
         fingerprint: option_env!("HERDER_BROWSER_FINGERPRINT")?,
         passkey: option_env!("HERDER_BROWSER_PASSKEY")?,
+        member_passkey: option_env!("HERDER_BROWSER_MEMBER_PASSKEY")?,
         session: option_env!("HERDER_BROWSER_SESSION")?,
     })
 }
@@ -103,14 +110,33 @@ fn mount(
     profile: &str,
     passkeys: Passkeys,
 ) -> (Element, leptos::mount::UnmountHandle<impl Mountable>) {
+    let (root, handle, _) = mount_client(profile, passkeys);
+    (root, handle)
+}
+
+/// [`mount`], with the app's client, which signs with `passkeys` as the app's does.
+fn mount_client(
+    profile: &str,
+    passkeys: Passkeys,
+) -> (
+    Element,
+    leptos::mount::UnmountHandle<impl Mountable>,
+    Client,
+) {
     let document = web_sys::window().unwrap().document().unwrap();
     let root = document.create_element("div").unwrap();
     document.body().unwrap().append_child(&root).unwrap();
-    let client = Client::open(profile.to_owned(), "herder-web-test/0".into()).unwrap();
+    let client = Client::open_with_passkey(
+        profile.to_owned(),
+        "herder-web-test/0".into(),
+        Arc::new(passkeys.clone()),
+    )
+    .unwrap();
+    let app = client.clone();
     let handle = leptos::mount::mount_to(root.clone().unchecked_into::<HtmlElement>(), move || {
-        view! { <App client=client passkeys=passkeys /> }
+        view! { <App client=app passkeys=passkeys /> }
     });
-    (root, handle)
+    (root, handle, client)
 }
 
 /// The first element under `root` that `selector` matches, once there is one.
@@ -400,4 +426,208 @@ fn fire(element: &Element, kind: &str) {
     init.set_bubbles(true);
     let event = web_sys::Event::new_with_event_init_dict(kind, &init).unwrap();
     element.dispatch_event(&event).unwrap();
+}
+
+/// Styles the page as `index.html` does, for a test that lays it out.
+fn styled() {
+    let document = web_sys::window().unwrap().document().unwrap();
+    if document.get_element_by_id("herder-css").is_some() {
+        return;
+    }
+    let style = document.create_element("style").unwrap();
+    style.set_id("herder-css");
+    let css = [
+        include_str!("../style.css"),
+        include_str!("../session.css"),
+        include_str!("../terminal.css"),
+    ];
+    style.set_text_content(Some(&css.concat()));
+    document.head().unwrap().append_child(&style).unwrap();
+}
+
+/// Types `line` into the terminal of `root` and presses Enter.
+fn type_line(root: &Element, line: &str) {
+    let input = root.query_selector(".terminal-input").unwrap().unwrap();
+    type_into(&input, line);
+    let init = web_sys::KeyboardEventInit::new();
+    init.set_key("Enter");
+    init.set_bubbles(true);
+    init.set_cancelable(true);
+    let enter =
+        web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &init).unwrap();
+    input.dispatch_event(&enter).unwrap();
+}
+
+/// The terminal's rows, as text.
+fn terminal_rows(root: &Element) -> Vec<String> {
+    let rows = root.query_selector_all(".terminal-row").unwrap();
+    (0..rows.length())
+        .filter_map(|at| rows.item(at)?.text_content())
+        .collect()
+}
+
+/// The size the shell reports once asked with `stty size`, as `rows cols`, once it differs
+/// from `not`.
+async fn shell_size(root: &Element, not: Option<&str>) -> String {
+    let started = js_sys::Date::now();
+    type_line(root, "echo size=$(stty size)");
+    loop {
+        let size = terminal_rows(root)
+            .iter()
+            .rev()
+            .find_map(|row| Some(row.trim_end().strip_prefix("size=")?.to_owned()))
+            .filter(|size| size.starts_with(|c: char| c.is_ascii_digit()));
+        if let Some(size) = size.filter(|size| Some(size.as_str()) != not) {
+            return size;
+        }
+        assert!(
+            js_sys::Date::now() - started < TIMEOUT.as_millis() as f64,
+            "the shell never told its size; the terminal: {:#?}",
+            terminal_rows(root)
+        );
+        gloo_timers::future::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[wasm_bindgen_test]
+async fn an_owner_opens_types_in_resizes_and_detaches_a_terminal() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let profile = format!("herder-web-terminal-{}", js_sys::Date::now());
+    styled();
+    let (root, handle) = mount(&profile, passkeys(daemon.passkey));
+    sign_in(&root, &daemon).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+    click(
+        &root,
+        &format!(
+            ".board-section [data-session=\"{}\"] button",
+            daemon.session
+        ),
+    )
+    .await;
+
+    // Terminal opens a shell in the session's worktree, with a fresh assertion by the passkey.
+    click(&root, ".session-header button[data-action=terminal]").await;
+    find(&root, ".terminal[data-state=attached]").await;
+    let transcript = find(&root, ".session-view .transcript").await;
+    assert!(
+        transcript
+            .unchecked_into::<HtmlElement>()
+            .offset_parent()
+            .is_none(),
+        "the terminal shows in place of the transcript"
+    );
+    type_line(&root, "echo herder-$((6*7))");
+    find_text(&root, ".terminal-row", "herder-42").await;
+
+    // Narrower, the screen fits fewer columns, and the shell is told.
+    let before = shell_size(&root, None).await;
+    let screen = find(&root, ".terminal-screen").await;
+    let fitted = screen.get_attribute("data-size").unwrap();
+    screen
+        .unchecked_ref::<HtmlElement>()
+        .style()
+        .set_property("max-width", &format!("{}px", screen.client_width() / 2))
+        .unwrap();
+    let started = js_sys::Date::now();
+    while screen.get_attribute("data-size").unwrap() == fitted {
+        assert!(
+            js_sys::Date::now() - started < TIMEOUT.as_millis() as f64,
+            "never refitted"
+        );
+        gloo_timers::future::sleep(Duration::from_millis(50)).await;
+    }
+    let after = shell_size(&root, Some(&before)).await;
+    let cols = |size: &str| size.split(' ').nth(1).unwrap().parse::<u16>().unwrap();
+    assert!(
+        cols(&after) < cols(&before),
+        "{after} is not narrower than {before}"
+    );
+    let (fit_cols, _) = screen
+        .get_attribute("data-size")
+        .unwrap()
+        .split_once('x')
+        .map(|(c, r)| (c.parse::<u16>().unwrap(), r.to_owned()))
+        .unwrap();
+    assert_eq!(cols(&after), fit_cols);
+
+    // Chat detaches: the shell runs on, and Terminal attaches to it again, its output replayed.
+    click(&root, ".session-header button[data-action=terminal]").await;
+    let started = js_sys::Date::now();
+    while root.query_selector(".terminal").unwrap().is_some() {
+        assert!(
+            js_sys::Date::now() - started < TIMEOUT.as_millis() as f64,
+            "never detached"
+        );
+        gloo_timers::future::sleep(Duration::from_millis(50)).await;
+    }
+    find(&root, ".session-view:not(.terminal-open) .transcript").await;
+    click(&root, ".session-header button[data-action=terminal]").await;
+    find(&root, ".terminal[data-state=attached]").await;
+    find_text(&root, ".terminal-row", "herder-42").await;
+
+    // Its shell exits, and the pane says so.
+    type_line(&root, "exit");
+    find(
+        &root,
+        ".terminal[data-state=exited] button[data-action=new-shell]",
+    )
+    .await;
+    drop(handle);
+    root.remove();
+}
+
+#[wasm_bindgen_test]
+async fn a_member_sees_no_terminal_and_is_refused_one() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let profile = format!("herder-web-member-{}", js_sys::Date::now());
+    let (root, handle, client) = mount_client(&profile, passkeys(daemon.member_passkey));
+    sign_in(&root, &daemon).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+    let session = find(
+        &root,
+        &format!(
+            ".board-section [data-session=\"{}\"] button",
+            daemon.session
+        ),
+    )
+    .await;
+    session.unchecked_into::<HtmlElement>().click();
+
+    // The session opens for them to drive, with no terminal anywhere.
+    find(&root, ".session-view .session-header h1").await;
+    find(&root, ".session-view textarea.prompt").await;
+    for selector in ["[data-action=terminal]", ".terminal", ".terminal-toggle"] {
+        assert!(
+            root.query_selector(selector).unwrap().is_none(),
+            "a member sees {selector}: {}",
+            root.inner_html()
+        );
+    }
+
+    // Forced, the machine refuses them a shell, and attaching to one.
+    let host = HostId::new("browser-host");
+    let forbidden = |result: Result<herder_client_core::TerminalStream, Error>| match result {
+        Err(Error::Rejected { info }) => assert_eq!(info.code, ErrorCode::Forbidden, "{info:?}"),
+        Err(other) => panic!("expected forbidden, got {other:?}"),
+        Ok(_) => panic!("a member got a terminal"),
+    };
+    forbidden(
+        client
+            .open_terminal(host.clone(), SessionId::new(daemon.session), 80, 24)
+            .await,
+    );
+    forbidden(
+        client
+            .attach_terminal(host, TerminalId::new("any-terminal"))
+            .await,
+    );
+    drop(handle);
+    root.remove();
 }

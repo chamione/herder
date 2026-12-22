@@ -13,7 +13,7 @@ use futures_util::FutureExt as _;
 use futures_util::future::{AbortHandle, Abortable};
 use herder_protocol::{
     Account, AccountId, Answer, ApprovalDecision, CommandBody, HostId, Item, ItemBody, ItemId,
-    PermissionMode, Provider, Route, SessionId, SessionStatus,
+    PermissionMode, Provider, Role, Route, SessionId, SessionStatus,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -26,6 +26,7 @@ use crate::session::{
     Entry, PendingApproval, PendingQuestion, Session, ToolApproval, duration, first_line,
     reason_text, tool_summary,
 };
+use crate::terminal::TerminalPane;
 
 /// How many of the latest entries the transcript shows at first, and how many more each Show
 /// earlier adds.
@@ -264,10 +265,29 @@ pub fn SessionView(ctx: Ctx, opened: Opened, back: Callback<()>) -> impl IntoVie
         }
     });
 
+    // A shell in the session's worktree, in place of the transcript: for the machine's owners
+    // only, and never through a hub, whose sessions run elsewhere.
+    let owner = Memo::new({
+        let via = via.clone();
+        move |_| {
+            ctx.machines.with(|machines| {
+                machines
+                    .iter()
+                    .any(|m| m.host_id == via && m.role == Some(Role::Owner) && m.hosts.is_empty())
+            })
+        }
+    });
+    let terminal = RwSignal::new(false);
+    let shows_terminal = move || terminal.get() && owner.get();
+    let pane = (ctx.clone(), via.clone(), session_id.clone());
+
     view! {
-        <div class="session-view" data-session=session_id.to_string()>
-            <SessionHeader live=live machine=machine listed=listed back=back />
+        <div class="session-view" class:terminal-open=shows_terminal data-session=session_id.to_string()>
+            <SessionHeader live=live machine=machine listed=listed back=back owner=owner terminal=terminal />
             {move || failed.get().map(|why| view! { <p class="error session-error">{why}</p> })}
+            <Show when=shows_terminal>
+                <TerminalPane ctx=pane.0.clone() host=pane.1.clone() session_id=pane.2.clone() />
+            </Show>
             <Transcript live=live />
             <div class="session-foot">
                 <RequestCard live=live session_id=session_id.clone() send=send />
@@ -284,14 +304,16 @@ pub fn SessionView(ctx: Ctx, opened: Opened, back: Callback<()>) -> impl IntoVie
     }
 }
 
-/// The header: Back in a narrow window, the title, and the status line with the machine and
-/// the branch.
+/// The header: Back in a narrow window, the title, the status line with the machine and the
+/// branch, and for an owner, the terminal.
 #[component]
 fn SessionHeader(
     live: Live,
     machine: Memo<Option<(String, Vec<Account>)>>,
     listed: Memo<Option<String>>,
     back: Callback<()>,
+    owner: Memo<bool>,
+    terminal: RwSignal<bool>,
 ) -> impl IntoView {
     let head = live.head;
     let title = move || {
@@ -325,6 +347,17 @@ fn SessionHeader(
                     }}
                 </p>
             </div>
+            <Show when=move || owner.get()>
+                <button
+                    class="secondary terminal-toggle"
+                    data-action="terminal"
+                    aria-pressed=move || terminal.get().to_string()
+                    title=move || if terminal.get() { "Back to the chat" } else { "A shell in this session's worktree" }
+                    on:click=move |_| terminal.update(|shown| *shown = !*shown)
+                >
+                    {move || if terminal.get() { "Chat" } else { "Terminal" }}
+                </button>
+            </Show>
         </header>
     }
 }
@@ -342,7 +375,8 @@ fn Transcript(live: Live) -> impl IntoView {
         live.questions.track();
         if following.get_untracked() {
             request_animation_frame(move || {
-                if let Some(el) = scroller.get_untracked() {
+                // The view may be gone by the next frame.
+                if let Some(el) = scroller.try_get_untracked().flatten() {
                     el.set_scroll_top(el.scroll_height());
                 }
             });

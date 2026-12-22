@@ -1,6 +1,8 @@
 //! The app: the client, the passkeys it signs in with, and the machines as the client last
 //! listed them, which every screen reads.
 
+use std::sync::Arc;
+
 use herder_client_core::{Client, Machine};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -23,15 +25,18 @@ pub struct Ctx {
     pub machines: RwSignal<Vec<Machine>>,
 }
 
-/// Mounts the app on the page, with the browser's profile and passkeys.
+/// Mounts the app on the page, with the browser's profile and passkeys, which also sign
+/// what a machine wants a fresh assertion for.
 pub fn start() {
-    let client = Client::open(
+    let passkeys = Passkeys::browser();
+    let client = Client::open_with_passkey(
         PROFILE.to_owned(),
         format!("herder-web/{}", env!("CARGO_PKG_VERSION")),
+        Arc::new(passkeys.clone()),
     );
     match client {
         Ok(client) => leptos::mount::mount_to_body(move || {
-            view! { <App client=client passkeys=Passkeys::browser() /> }
+            view! { <App client=client passkeys=passkeys /> }
         }),
         Err(err) => leptos::mount::mount_to_body(move || {
             view! {
