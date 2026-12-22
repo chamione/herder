@@ -8,8 +8,13 @@
 //! into the byte stream a direct connection's TCP socket carries, and from there the
 //! connection is served exactly as a direct one. Cloudflare relays only ciphertext.
 //!
-//! The listener takes nothing but WebSocket upgrades, and refuses any with an `Origin` header:
-//! a browser always sends one, and a herder client never does.
+//! The listener takes nothing but WebSocket upgrades. A herder client sends no `Origin` header;
+//! a browser always does, and page code can't remove it. The listener admits the web app's
+//! origin ([`WEB_APP_ORIGIN`]) and loopback HTTP origins (for `trunk serve`), and refuses every
+//! other origin (403), so that no other site's page can open a connection. Admitting the web
+//! app grants it nothing a stranger lacks: inside, every connection still runs mutual TLS with
+//! the pinned daemon certificate and a device key no other page can reach, behind the same
+//! [`Gate`] and byte cap.
 //!
 //! Every tunneled connection comes from `cloudflared` on loopback, so the internet reaches the
 //! daemon through it as one peer. A [`Gate`] caps the connections that have not authenticated
@@ -196,8 +201,10 @@ pub(crate) async fn accept(
     // theirs, so its size is not ours to change.
     #[allow(clippy::result_large_err)]
     let check = |request: &Request, response: Response| {
-        if request.headers().contains_key("origin") {
-            let mut refused = ErrorResponse::new(Some("browsers may not connect".to_owned()));
+        if let Some(origin) = request.headers().get("origin")
+            && !origin.to_str().is_ok_and(admitted)
+        {
+            let mut refused = ErrorResponse::new(Some("this origin may not connect".to_owned()));
             *refused.status_mut() = StatusCode::FORBIDDEN;
             return Err(refused);
         }
@@ -224,6 +231,31 @@ pub(crate) async fn accept(
     let ws = tokio_tungstenite::accept_hdr_async_with_config(stream, check, Some(config)).await?;
     let pass = pass.context("the upgrade was taken without a pass")?;
     Ok((Frames::new(ws), pass, client))
+}
+
+/// Where the web app is served (spec: docs/specs/web-app.md).
+const WEB_APP_ORIGIN: &str = "https://herder.sh";
+
+/// Whether a browser page at `origin`, as its `Origin` header names it, may open a tunneled
+/// connection: the web app, or a page served over HTTP on loopback, on any port. The match is
+/// exact, so no prefix or suffix of a look-alike passes.
+fn admitted(origin: &str) -> bool {
+    if origin == WEB_APP_ORIGIN {
+        return true;
+    }
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    ["localhost", "127.0.0.1", "[::1]"].iter().any(|host| {
+        rest.strip_prefix(host).is_some_and(|after| {
+            after.is_empty()
+                || after.strip_prefix(':').is_some_and(|port| {
+                    !port.is_empty()
+                        && port.bytes().all(|b| b.is_ascii_digit())
+                        && port.parse::<u16>().is_ok()
+                })
+        })
+    })
 }
 
 /// The WebSocket config a tunnel's frames want: each frame goes out as soon as it is written,
@@ -457,6 +489,86 @@ mod tests {
         assert!(!budget.spend(1), "past the budget");
         drop(pass);
         assert!(budget.spend(usize::MAX - 1), "authenticated: no limit");
+    }
+
+    #[test]
+    fn only_the_web_app_and_loopback_origins_are_admitted() {
+        for origin in [
+            "https://herder.sh",
+            "http://localhost",
+            "http://localhost:8080",
+            "http://127.0.0.1:1",
+            "http://127.0.0.1",
+            "http://[::1]:65535",
+            "http://[::1]",
+        ] {
+            assert!(admitted(origin), "{origin}");
+        }
+        for origin in [
+            "null",
+            "",
+            "https://evil.example",
+            "https://herder.sh.evil.com",
+            "https://herder.sh:443",
+            "https://herder.sh/",
+            "https://evil.com/herder.sh",
+            "http://herder.sh",
+            "https://www.herder.sh",
+            "https://localhost:8080",
+            "http://localhost.evil.com",
+            "http://localhost.evil.com:8080",
+            "http://localhost@evil.com",
+            "http://localhost:8080@evil.com",
+            "http://localhost:",
+            "http://localhost:65536",
+            "http://localhost:+80",
+            "http://localhost:80/",
+            "http://127.0.0.1.evil.com",
+            "http://127.0.0.10",
+            "http://[::1].evil.com",
+            "http://evil.com#http://localhost",
+        ] {
+            assert!(!admitted(origin), "{origin}");
+        }
+    }
+
+    /// The status the tunnel listener answers an upgrade with, sent with `origin`, if any.
+    async fn upgrade(origin: Option<&str>) -> u16 {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let gate = Gate::new(4, 4);
+            accept(stream, &gate).await.map(|_| ())
+        });
+        let mut request = format!("ws://{address}/").into_client_request().unwrap();
+        if let Some(origin) = origin {
+            request
+                .headers_mut()
+                .insert("origin", origin.parse().unwrap());
+        }
+        let stream = TcpStream::connect(address).await.unwrap();
+        let status = match tokio_tungstenite::client_async(request, stream).await {
+            Ok((_, response)) => response.status().as_u16(),
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                response.status().as_u16()
+            }
+            Err(err) => panic!("{err}"),
+        };
+        let _ = server.await.unwrap();
+        status
+    }
+
+    #[tokio::test]
+    async fn the_listener_upgrades_the_web_app_and_refuses_other_origins() {
+        assert_eq!(upgrade(None).await, 101, "no origin");
+        assert_eq!(upgrade(Some("https://herder.sh")).await, 101);
+        assert_eq!(upgrade(Some("http://localhost:8080")).await, 101);
+        assert_eq!(upgrade(Some("https://evil.example")).await, 403);
+        assert_eq!(upgrade(Some("null")).await, 403);
+        assert_eq!(upgrade(Some("https://herder.sh.evil.com")).await, 403);
     }
 
     /// Fuzz target, run briefly by `cargo test`, at length with `PROPTEST_CASES`: the gate

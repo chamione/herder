@@ -16,6 +16,10 @@ neither the hub nor anything in between sees inside or gains new authority.
   [public-access.md](../public-access.md)). It runs the same pinned, mutual TLS inside the
   WebSocket's binary frames, as the apps already do through a tunnel. Hub relay
   ([hub-relay.md](../hub-relay.md)) then reaches every other machine.
+- The tunnel listener admits WebSocket upgrades whose `Origin` is the web app's
+  (`https://herder.sh`) or a loopback `http://` origin (for `trunk serve`), and refuses every
+  other origin with 403. That is safe because the inner mutual TLS, with the pinned daemon
+  certificate and a device key no other page can reach, still authenticates every connection.
 - A machine with no `wss://` address can't be reached from the browser. The web app says
   so and links to the remote access setup. Browsers can't set custom headers on a
   WebSocket, so a front door such as Cloudflare Access works only through its browser
