@@ -5,7 +5,10 @@
 //! then the pull request and summary, and goes back to its creator; a project runs no more
 //! of its tasks at once than it allows; a run without a pull request is tried once more, then
 //! reported and handed back; a task closed during its run keeps running and gets no more
-//! comments; and a failed poll shows on the integration.
+//! comments; and a failed poll shows on the integration. A person sees the tasks assigned to
+//! them and starts one by hand, linked or not, even one herder ran before: it acts for them,
+//! and its comments come from the project connection on a linked project and from their own
+//! connection on one no herder project takes.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -30,8 +33,8 @@ use herder_daemon::ws::{Host, Tls};
 use herder_protocol::{
     AccountId, CommandBody, CommandResult, ConnectionMethod, ConnectionScope, ErrorCode, HostId,
     PersonId, Project, ProjectId, ProjectTaskSettings, Provider, Role, SecretRef, SecretValue,
-    SessionId, SessionStatus, TaskSource, TaskState, Timestamp, Tracker, TrackerIntegration,
-    TrackerList, TrackerProject, TrackerTask, TurnId, UserId,
+    SessionId, SessionStatus, TaskSection, TaskSource, TaskState, Timestamp, Tracker,
+    TrackerIntegration, TrackerList, TrackerProject, TrackerTask, TurnId, UserId,
 };
 use herder_store::Store;
 use serde_json::{Value, json};
@@ -45,7 +48,10 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const ACCOUNT: u64 = 999_999_999;
 const HERDER: u64 = 1_049_715_915;
 const ALEX: u64 = 1_049_715_913;
+const BOB: u64 = 1_049_715_920;
 const BASECAMP_PROJECT: u64 = 2_085_958_499;
+/// A Basecamp project no herder project takes its tasks from.
+const SIDE_PROJECT: u64 = 2_085_958_500;
 
 /// The Jira account of the project connection, and an issue's reporter.
 const JIRA_HERDER: &str = "acc-herder";
@@ -86,6 +92,8 @@ impl Drop for Runtime {
 struct Request {
     method: String,
     target: String,
+    /// Its `Authorization` header: who sent it.
+    authorization: String,
     body: String,
 }
 
@@ -126,16 +134,19 @@ fn read_request(stream: &mut StdStream) -> Option<Request> {
     let method = words.next()?.to_owned();
     let target = words.next()?.to_owned();
     let mut length = 0;
+    let mut authorization = String::new();
     loop {
         let mut line = String::new();
         reader.read_line(&mut line).ok()?;
         if line == "\r\n" || line.is_empty() {
             break;
         }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse().ok()?;
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().ok()?;
+            } else if name.eq_ignore_ascii_case("authorization") {
+                value.trim().clone_into(&mut authorization);
+            }
         }
     }
     let mut body = vec![0; length];
@@ -143,6 +154,7 @@ fn read_request(stream: &mut StdStream) -> Option<Request> {
     Some(Request {
         method,
         target,
+        authorization,
         body: String::from_utf8(body).ok()?,
     })
 }
@@ -151,6 +163,8 @@ fn read_request(stream: &mut StdStream) -> Option<Request> {
 #[derive(Clone, Debug)]
 struct Todo {
     id: u64,
+    /// The project (bucket) it is in.
+    project: u64,
     title: String,
     creator: u64,
     assignees: Vec<u64>,
@@ -163,6 +177,7 @@ impl Todo {
             let name = match id {
                 HERDER => "herder",
                 ALEX => "Alex Example",
+                BOB => "Bob Example",
                 _ => "Someone",
             };
             json!({ "id": id, "name": name })
@@ -174,11 +189,14 @@ impl Todo {
             "content": self.title,
             "description": "<div>After signing in, the redirect drops next.</div>",
             "app_url": format!(
-                "https://3.basecamp.com/{ACCOUNT}/buckets/{BASECAMP_PROJECT}/todos/{}",
-                self.id
+                "https://3.basecamp.com/{ACCOUNT}/buckets/{}/todos/{}",
+                self.project, self.id
             ),
             "completed": self.completed,
-            "bucket": { "id": BASECAMP_PROJECT, "name": "Web app" },
+            "bucket": {
+                "id": self.project,
+                "name": if self.project == BASECAMP_PROJECT { "Web app" } else { "Side project" },
+            },
             "parent": { "id": 1, "name": "Bugs" },
             "creator": person(self.creator),
             "assignees": self.assignees.iter().map(|id| person(*id)).collect::<Vec<_>>(),
@@ -192,8 +210,8 @@ impl Todo {
 #[derive(Default)]
 struct BasecampState {
     todos: Vec<Todo>,
-    /// Each comment posted: the to-do and its HTML.
-    comments: Vec<(u64, String)>,
+    /// Each comment posted: the to-do, its HTML and the token that posted it.
+    comments: Vec<(u64, String, String)>,
     /// Whether it refuses the token, as when it expired.
     refuse: bool,
 }
@@ -214,11 +232,17 @@ impl FakeBasecamp {
     }
 
     fn add(&self, id: u64, title: &str) {
+        self.add_in(BASECAMP_PROJECT, id, title, vec![HERDER]);
+    }
+
+    /// Adds to-do `id` to `project`, assigned to `assignees`.
+    fn add_in(&self, project: u64, id: u64, title: &str, assignees: Vec<u64>) {
         self.state.lock().unwrap().todos.push(Todo {
             id,
+            project,
             title: title.into(),
             creator: ALEX,
-            assignees: vec![HERDER],
+            assignees,
             completed: false,
         });
     }
@@ -240,8 +264,20 @@ impl FakeBasecamp {
             .unwrap()
             .comments
             .iter()
-            .filter(|(todo, _)| *todo == id)
-            .map(|(_, html)| html.clone())
+            .filter(|(todo, _, _)| *todo == id)
+            .map(|(_, html, _)| html.clone())
+            .collect()
+    }
+
+    /// The token that posted each comment on to-do `id`.
+    fn posters(&self, id: u64) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .comments
+            .iter()
+            .filter(|(todo, _, _)| *todo == id)
+            .map(|(_, _, by)| by.trim_start_matches("Bearer ").to_owned())
             .collect()
     }
 }
@@ -283,10 +319,14 @@ fn basecamp_route(state: &Mutex<BasecampState>, request: &Request) -> (u16, Stri
             .collect();
         return (200, json!({ "todos": todos }).to_string());
     }
-    let bucket = format!("/buckets/{BASECAMP_PROJECT}");
-    let Some(rest) = path.strip_prefix(&bucket) else {
+    let Some((project, rest)) = path
+        .strip_prefix("/buckets/")
+        .and_then(|rest| rest.split_once('/'))
+    else {
         return (404, "{}".into());
     };
+    let project: u64 = project.parse().unwrap();
+    let rest = &format!("/{rest}");
     if rest == "/todosets/77/todolists.json" {
         let lists = json!([{ "id": 1, "title": "Bugs" }, { "id": 2, "title": "Features" }]);
         return (200, lists.to_string());
@@ -299,7 +339,9 @@ fn basecamp_route(state: &Mutex<BasecampState>, request: &Request) -> (u16, Stri
         if request.method == "POST" {
             let body: Value = serde_json::from_str(&request.body).unwrap();
             let content = body["content"].as_str().unwrap_or_default().to_owned();
-            state.comments.push((id, content));
+            state
+                .comments
+                .push((id, content, request.authorization.clone()));
             return (201, json!({ "id": 1 }).to_string());
         }
         return (200, "[]".into());
@@ -309,7 +351,11 @@ fn basecamp_route(state: &Mutex<BasecampState>, request: &Request) -> (u16, Stri
         .and_then(|rest| rest.strip_suffix(".json"))
     {
         let id: u64 = id.parse().unwrap();
-        let Some(todo) = state.todos.iter_mut().find(|t| t.id == id) else {
+        let Some(todo) = state
+            .todos
+            .iter_mut()
+            .find(|t| t.id == id && t.project == project)
+        else {
             return (404, json!({ "error": "Not found" }).to_string());
         };
         if request.method == "PUT" {
@@ -605,6 +651,57 @@ impl Hub {
         ));
     }
 
+    /// Gives `person` their own connection to `tracker`, whose tokens' hub secret holds
+    /// `secret`.
+    fn connect_yours(&self, person: &PersonId, tracker: Tracker, secret: &str, link: Link) {
+        let now = Timestamp::now();
+        let name = "PERSON_TOKENS";
+        let sealed = self
+            .key
+            .seal("trackers", name, &SecretValue::new(secret).unwrap())
+            .unwrap();
+        let mut store = self.store.lock().unwrap();
+        // The project connection may have made the set already.
+        let _ = store.create_secret_set("trackers", now);
+        assert!(
+            store
+                .put_secret("trackers", name, "", &sealed, now)
+                .unwrap()
+        );
+        store
+            .put_tracker_link(&TrackerLink {
+                tracker,
+                scope: ConnectionScope::Yours,
+                person_id: person.clone(),
+                method: ConnectionMethod::Oauth,
+                secret: format!("trackers/{name}").parse::<SecretRef>().unwrap(),
+                account_id: link.account_id,
+                account_name: link.account_name,
+                site: link.site,
+                connected_at: now,
+                error: None,
+            })
+            .unwrap();
+    }
+
+    /// Enrolls `name` as a member of the hub, and their client, signed in to it.
+    async fn member(&self, dir: &Path, name: &str) -> (PersonId, Client) {
+        let (_, identity) =
+            authenticator::enroll_known(&self.auth, name, Role::Member, &format!("fp-{name}"));
+        let person = self.auth.person_of(&identity.user_id).unwrap();
+        let client = Client::open(dir.join(name).display().to_string(), "test".into()).unwrap();
+        authenticator::sign_in(
+            &self.auth,
+            &client,
+            vec![self.addr.to_string()],
+            &self.fingerprint,
+            name,
+        )
+        .await
+        .unwrap();
+        (person, client)
+    }
+
     /// Links `source` to the project, running `at_once` of its tasks at once with `template`.
     async fn link(&self, source: TaskSource, at_once: u32, template: &str) {
         let settings = ProjectTaskSettings {
@@ -873,9 +970,14 @@ fn basecamp_link() -> Link {
 
 /// A Basecamp connection's OAuth tokens, good for years.
 fn basecamp_secret() -> String {
+    basecamp_secret_with("bc-token")
+}
+
+/// A Basecamp connection's OAuth tokens with access token `token`, good for years.
+fn basecamp_secret_with(token: &str) -> String {
     json!({
         "method": "oauth",
-        "access_token": "bc-token",
+        "access_token": token,
         "expires_at": 4_102_444_800_u64,
         "place": ACCOUNT.to_string(),
         "redirect_uri": "https://hub.example.com/trackers/callback",
@@ -1258,6 +1360,275 @@ async fn a_failed_poll_shows_on_the_integration_until_one_succeeds() {
         matches!(&refused, Err(herder_client_core::Error::Rejected { info }) if info.code == ErrorCode::Conflict),
         "{refused:?}"
     );
+}
+
+/// Bob's own Basecamp connection, as his person on the fake.
+fn bob_link() -> Link {
+    Link {
+        account_id: BOB.to_string(),
+        account_name: "Bob Example".into(),
+        site: "Example Co".into(),
+    }
+}
+
+async fn tasks_of(client: &Client) -> Vec<TrackerTask> {
+    match client
+        .send(HostId::new("hub"), CommandBody::ListTasks)
+        .await
+        .unwrap()
+    {
+        CommandResult::Tasks { tasks } => tasks,
+        other => panic!("not tasks: {other:?}"),
+    }
+}
+
+async fn start(
+    client: &Client,
+    tracker: Tracker,
+    task_id: &str,
+    project_id: Option<ProjectId>,
+) -> Result<TrackerTask, herder_client_core::Error> {
+    let started = client
+        .send(
+            HostId::new("hub"),
+            CommandBody::StartTask {
+                tracker,
+                task_id: task_id.into(),
+                project_id,
+            },
+        )
+        .await?;
+    match started {
+        CommandResult::Task { task } => Ok(task),
+        other => panic!("not a task: {other:?}"),
+    }
+}
+
+/// Waits until to-do `id` has `count` comments.
+async fn comments_when(basecamp: &FakeBasecamp, id: u64, count: usize) {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    while basecamp.comments(id).len() < count {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "to-do {id} never got {count} comments: {:#?}",
+            basecamp.comments(id)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_starts_their_linked_and_unlinked_tasks_by_hand() {
+    let tmp = tempfile::tempdir().unwrap();
+    let basecamp = FakeBasecamp::start();
+    // Bob's: one in the linked project, one in a project no herder project takes tasks from,
+    // and one he shares with the agent.
+    basecamp.add_in(BASECAMP_PROJECT, 41, "Tidy the settings page", vec![BOB]);
+    basecamp.add_in(SIDE_PROJECT, 42, "Write the release notes", vec![BOB]);
+    basecamp.add_in(
+        BASECAMP_PROJECT,
+        43,
+        "Fix the login redirect",
+        vec![HERDER, BOB],
+    );
+    let hub = Hub::start(&tmp.path().join("hub"), &basecamp.base).await;
+    let (bob, bob_client) = hub.member(tmp.path(), "bob").await;
+    let devbox = HostDaemon::start(
+        &tmp.path().join("devbox"),
+        "devbox",
+        &["alice", "bob"],
+        "task_pr_any.jsonl",
+        hub.host_config("devbox"),
+    )
+    .await;
+    hub.online("devbox").await;
+    hub.connect(
+        Tracker::Basecamp,
+        ConnectionMethod::Oauth,
+        &basecamp_secret(),
+        basecamp_link(),
+    )
+    .await;
+    hub.connect_yours(
+        &bob,
+        Tracker::Basecamp,
+        &basecamp_secret_with("bob-token"),
+        bob_link(),
+    );
+    hub.link(basecamp_source(), 2, "Do the task.").await;
+
+    // Bob sees his own two, then the agent's, which is his too, once.
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let tasks = loop {
+        let tasks = tasks_of(&bob_client).await;
+        let picked = tasks
+            .iter()
+            .any(|t| t.section == TaskSection::ForTheAgent && t.task.task_id == "43");
+        if picked {
+            break tasks;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{tasks:#?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let ids: Vec<&str> = tasks.iter().map(|t| t.task.task_id.as_str()).collect();
+    assert_eq!(ids, ["41", "42", "43"], "{tasks:#?}");
+    assert_eq!(tasks[0].section, TaskSection::AssignedToMe);
+    assert_eq!(tasks[0].project_id, Some(project()));
+    assert_eq!(tasks[0].tracker_project_name, "Web app");
+    assert_eq!(tasks[0].state, TaskState::New);
+    assert_eq!(tasks[1].section, TaskSection::AssignedToMe);
+    assert_eq!(
+        tasks[1].project_id, None,
+        "no source links the side project"
+    );
+    assert_eq!(tasks[1].tracker_project, SIDE_PROJECT.to_string());
+    assert_eq!(tasks[1].tracker_project_name, "Side project");
+    assert_eq!(tasks[2].section, TaskSection::ForTheAgent);
+    let alices: Vec<String> = hub
+        .tasks()
+        .await
+        .into_iter()
+        .map(|t| t.task.task_id)
+        .collect();
+    assert_eq!(alices, ["43"], "alice has no connection of her own");
+
+    // A task no herder project takes needs one named.
+    let refused = start(&bob_client, Tracker::Basecamp, "42", None).await;
+    assert!(
+        matches!(&refused, Err(herder_client_core::Error::Rejected { info })
+            if info.code == ErrorCode::BadRequest && info.message.contains("Side project")),
+        "{refused:?}"
+    );
+
+    let linked = start(&bob_client, Tracker::Basecamp, "41", None)
+        .await
+        .unwrap();
+    assert_eq!(linked.state, TaskState::Queued);
+    assert_eq!(linked.section, TaskSection::AssignedToMe);
+    assert_eq!(linked.project_id, Some(project()));
+    let unlinked = start(&bob_client, Tracker::Basecamp, "42", Some(project()))
+        .await
+        .unwrap();
+    assert_eq!(unlinked.state, TaskState::Queued);
+    assert_eq!(unlinked.project_id, None);
+
+    comments_when(&basecamp, 41, 2).await;
+    comments_when(&basecamp, 42, 2).await;
+    comments_when(&basecamp, 43, 2).await;
+    assert_eq!(
+        basecamp.posters(41),
+        ["bc-token", "bc-token"],
+        "the project connection posts on a linked project"
+    );
+    assert_eq!(
+        basecamp.posters(42),
+        ["bob-token", "bob-token"],
+        "bob's own connection posts on a project no herder project takes"
+    );
+    assert_eq!(basecamp.posters(43), ["bc-token", "bc-token"]);
+    let comments = basecamp.comments(42);
+    assert!(comments[0].contains("herder started working on this task"));
+    assert!(comments[1].contains("https://github.com/org/app/pull/7"));
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    while basecamp.todo(42).assignees != [ALEX] {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never handed back to its creator"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    for id in ["41", "42"] {
+        let (run, spec) = {
+            let store = hub.store.lock().unwrap();
+            let run = store.task_runs(Tracker::Basecamp, id).unwrap().remove(0);
+            let spec = store.task_run(&run.run_id).unwrap().unwrap();
+            (run, spec)
+        };
+        assert!(spec.by_hand);
+        assert_eq!(spec.person_id, bob);
+        assert_eq!(spec.project_id, project());
+        let (created_by, _) = devbox.session(&run.session_id.unwrap()).await;
+        assert_eq!(
+            created_by,
+            Some(devbox.owners["bob"].clone()),
+            "a run started by hand acts for who started it"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_runs_a_task_again_after_the_agent_ran_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let jira = FakeJira::start();
+    jira.add("ENG-9", "Flaky test");
+    let hub = Hub::start(&tmp.path().join("hub"), "http://127.0.0.1:9").await;
+    let _devbox = HostDaemon::start(
+        &tmp.path().join("devbox"),
+        "devbox",
+        &["alice"],
+        "task_pr_any.jsonl",
+        hub.host_config("devbox"),
+    )
+    .await;
+    hub.online("devbox").await;
+    hub.connect(
+        Tracker::Jira,
+        ConnectionMethod::ApiToken,
+        &jira_secret(&jira.base),
+        jira_link(&jira.base),
+    )
+    .await;
+    hub.link(jira_source(), 2, "Do the task.").await;
+
+    let tasks = hub
+        .tasks_when(|tasks| state_of(tasks, "ENG-9") == Some(TaskState::PrOpen))
+        .await;
+    let first = tasks[0].session_id.clone().unwrap();
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    while jira.comments("ENG-9").len() < 2 || !jira.issue("ENG-9").labels.is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "never handed back");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // Handed back, it is no longer the agent's; Start runs it again all the same.
+    let started = start(&hub.client, Tracker::Jira, "ENG-9", None)
+        .await
+        .unwrap();
+    assert_eq!(started.state, TaskState::Queued);
+    assert_eq!(started.section, TaskSection::ForTheAgent);
+    assert_eq!(started.project_id, Some(project()));
+    let refused = start(&hub.client, Tracker::Jira, "ENG-9", None).await;
+    assert!(
+        matches!(&refused, Err(herder_client_core::Error::Rejected { info }) if info.code == ErrorCode::Conflict),
+        "a task whose run is going does not start again: {refused:?}"
+    );
+
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    while jira.comments("ENG-9").len() < 4 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the second run never wrote back: {:#?}",
+            jira.comments("ENG-9")
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let comments = jira.comments("ENG-9");
+    assert!(comments[2].contains("herder started working on this task"));
+    assert!(comments[3].contains("herder opened a pull request"));
+    let tasks = hub
+        .tasks_when(|tasks| {
+            tasks[0].state == TaskState::PrOpen && tasks[0].session_id.as_ref() != Some(&first)
+        })
+        .await;
+    assert_eq!(tasks.len(), 1);
+    let runs = {
+        let store = hub.store.lock().unwrap();
+        store.task_runs(Tracker::Jira, "ENG-9").unwrap()
+    };
+    assert_eq!(runs.len(), 2, "the agent's run and the one started by hand");
+    let spec = hub.store.lock().unwrap().task_run(&runs[0].run_id).unwrap();
+    assert!(spec.is_some_and(|spec| spec.by_hand && spec.person_id == hub.alice));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

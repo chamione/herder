@@ -721,13 +721,9 @@ impl Backend for Fleet {
             CommandBody::GetTaskSettings { .. }
             | CommandBody::SetTaskSettings { .. }
             | CommandBody::ListTasks
-            | CommandBody::ListTrackerProjects { .. } => return self.tasks.command(command).await,
-            // Starting a task by hand is P42.6's.
-            CommandBody::StartTask { .. } => {
-                return Err(error(
-                    ErrorCode::Unsupported,
-                    "Basecamp and Jira tasks are not available on this hub yet".into(),
-                ));
+            | CommandBody::ListTrackerProjects { .. }
+            | CommandBody::StartTask { .. } => {
+                return self.tasks.command(self.auth.person_of(by), command).await;
             }
             CommandBody::GetPersonalAgent
             | CommandBody::SetPersonalAgentName { .. }
