@@ -116,9 +116,11 @@ struct Lists: Equatable {
     /// `done` holds the sessions that finished a turn since this device last opened them;
     /// `archiving` the ones a machine is archiving, shown archived already.
     /// `copies` says which copy of each session is listed, when the caller keeps that; see
-    /// `copies(_:keeping:)`.
+    /// `copies(_:keeping:)`. `held` names the questions of each session this device answered
+    /// and holds until the last of their batch is answered; see `Fleet.answer(_:with:)`.
     init(machines: [Machine], sessions: [SessionKey: SessionModel], done: Set<SessionKey> = [],
-         archiving: Set<SessionKey> = [], copies: SessionCopies? = nil, now: Date = .now) {
+         archiving: Set<SessionKey> = [], copies: SessionCopies? = nil, held: [SessionKey: [String]] = [:],
+         now: Date = .now) {
         var entries: [Entry] = []
         let shadowed = (copies ?? Self.copies(machines)).shadowed
         for machine in machines {
@@ -169,7 +171,7 @@ struct Lists: Equatable {
 
         // One per session, as its view pins it: the questions asked together page in one card.
         requests = zip(entries, flat).compactMap { entry, summary in
-            entry.model.pinned(summary, userOnly: true, now: now)
+            entry.model.pinned(summary, userOnly: true, held: held[entry.key] ?? [], now: now)
         }
         // Newest first; ties by machine, session, approvals before questions, then id.
         requests.sort { a, b in

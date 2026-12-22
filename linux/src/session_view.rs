@@ -27,8 +27,8 @@ use gtk::{gdk, gio, glib, pango};
 use herder_client_core::Machine;
 use herder_protocol::{
     Account, Answer, ApprovalDecision, CommandBody, CommandResult, ItemBody, ItemId,
-    MAX_PROMPT_ATTACHMENT_BYTES, PermissionMode, PullRequest, Route, SessionId, SessionStatus,
-    Timestamp,
+    MAX_PROMPT_ATTACHMENT_BYTES, PermissionMode, PullRequest, QuestionId, Route, SessionId,
+    SessionStatus, Timestamp,
 };
 
 use crate::checkpoints::CheckpointRail;
@@ -188,6 +188,12 @@ struct State {
     previews: crate::artifacts::Store,
     /// The request the card shows, so a redraw keeps what the user typed.
     request: Option<String>,
+    /// Answers to a batch of questions held here, in the order given, until the last of the
+    /// batch is answered and they all go together: until then Back takes one back to change.
+    /// The agent gets none before the last anyway.
+    held: Vec<(QuestionId, Answer)>,
+    /// The answer Back took back, shown on its question again until it is answered.
+    taken_back: Option<(QuestionId, Answer)>,
     /// The request card's age label, and when the request was put.
     ages: Vec<(gtk::Label, Timestamp)>,
     compact: bool,
@@ -206,6 +212,22 @@ struct State {
     people: Option<(PeopleKey, Option<Vec<String>>)>,
     /// The skills its agent may use, for `$` mentions.
     skills: Vec<herder_protocol::SessionSkill>,
+}
+
+impl State {
+    /// The answers held for questions still pending, in the order given.
+    fn held_now(&self) -> Vec<(QuestionId, Answer)> {
+        self.held
+            .iter()
+            .filter(|(id, _)| self.session.questions.iter().any(|q| q.id == *id))
+            .cloned()
+            .collect()
+    }
+
+    /// The questions whose answers are held, in the order given.
+    fn held_ids(&self) -> Vec<QuestionId> {
+        self.held_now().into_iter().map(|(id, _)| id).collect()
+    }
 }
 
 impl SessionView {
@@ -341,6 +363,8 @@ impl SessionView {
                 artifacts: crate::artifacts::Store::new(fetch),
                 previews: crate::artifacts::Store::new(fetcher(true)),
                 request: None,
+                held: Vec::new(),
+                taken_back: None,
                 ages: Vec::new(),
                 compact: false,
                 sender: None,
@@ -587,6 +611,8 @@ impl SessionView {
                 state.loading = 0;
                 state.sends_when_loaded = false;
                 state.request = None;
+                state.held.clear();
+                state.taken_back = None;
                 state.expanded.borrow_mut().clear();
                 state.full.borrow_mut().clear();
                 state.drawn_prs = None;
@@ -1095,11 +1121,23 @@ impl SessionView {
                 .find(|a| a.routed_to == Route::User)
                 .or(session.approvals.first())
                 .cloned();
-            let question = session
+            // Questions answered and held here are passed over; with every one held, the last
+            // held is asked again, its answer to change.
+            let held = state.held_ids();
+            let open: Vec<_> = session
                 .questions
                 .iter()
+                .filter(|q| !held.contains(&q.id))
+                .collect();
+            let question = open
+                .iter()
                 .find(|q| q.routed_to == Route::User)
-                .or(session.questions.first())
+                .or(open.first())
+                .copied()
+                .or_else(|| {
+                    let last = held.last()?;
+                    session.questions.iter().find(|q| &q.id == last)
+                })
                 .cloned();
             (approval, question, state.read_only)
         };
@@ -1290,8 +1328,40 @@ impl SessionView {
 
     // screen: request-card
     fn question_card(&self, question: &PendingQuestion) -> gtk::Box {
-        let more = self.state.borrow().session.questions.len() - 1;
+        let (more, earlier, given) = {
+            let state = self.state.borrow();
+            let held = state.held_ids();
+            let open = state
+                .session
+                .questions
+                .iter()
+                .filter(|q| !held.contains(&q.id))
+                .count();
+            let given = state
+                .taken_back
+                .iter()
+                .chain(&state.held)
+                .find(|(id, _)| *id == question.id)
+                .map(|(_, answer)| answer.clone());
+            (
+                open.saturating_sub(1),
+                held.iter().any(|id| *id != question.id),
+                given,
+            )
+        };
         let card = self.card("? question", "", question.since, more);
+        if earlier {
+            let back = gtk::Button::builder()
+                .icon_name("go-previous-symbolic")
+                .tooltip_text("Back to the previous question (Alt+Left)")
+                .css_classes(["flat", "question-back"])
+                .build();
+            let view = self.clone();
+            back.connect_clicked(move |_| view.take_back());
+            if let Some(header) = card.first_child().and_downcast::<gtk::Box>() {
+                header.prepend(&back);
+            }
+        }
         card.append(&question_text(&question.text));
         why(
             &card,
@@ -1302,18 +1372,19 @@ impl SessionView {
         let answer = {
             let view = self.clone();
             let id = question.id.clone();
-            move |answer: Answer| {
-                let Some(key) = view.key() else { return };
-                view.send(CommandBody::AnswerQuestion {
-                    session_id: key.session_id,
-                    question_id: id.clone(),
-                    answer,
-                    images: Vec::new(),
-                    files: Vec::new(),
-                });
-            }
+            move |answer: Answer| view.answer_question(id.clone(), answer)
         };
         let keys = gtk::ShortcutController::new();
+        if earlier {
+            let view = self.clone();
+            keys.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string("<Alt>Left"),
+                Some(gtk::CallbackAction::new(move |_, _| {
+                    view.take_back();
+                    glib::Propagation::Stop
+                })),
+            ));
+        }
         if !question.choices.is_empty() {
             let choices = gtk::ListBox::builder()
                 .selection_mode(gtk::SelectionMode::None)
@@ -1329,6 +1400,16 @@ impl SessionView {
                     .build();
                 row.append(&number);
                 row.append(&line_label(choice));
+                // The choice given before Back brought the question again.
+                if matches!(given, Some(Answer::Choice { index }) if usize::try_from(index).ok() == Some(at))
+                {
+                    row.add_css_class("chosen");
+                    let mark = gtk::Image::from_icon_name("object-select-symbolic");
+                    mark.set_hexpand(true);
+                    mark.set_halign(gtk::Align::End);
+                    mark.set_tooltip_text(Some("Your answer"));
+                    row.append(&mark);
+                }
                 choices.append(&row);
                 let index = u32::try_from(at).unwrap_or(u32::MAX);
                 if let Some(key) = digit(at + 1) {
@@ -1351,6 +1432,9 @@ impl SessionView {
             })
             .hexpand(true)
             .build();
+        if let Some(Answer::Text { text }) = &given {
+            entry.set_text(text);
+        }
         let send = gtk::Button::builder()
             .icon_name("go-up-symbolic")
             .tooltip_text("Answer")
@@ -1384,6 +1468,61 @@ impl SessionView {
             focus.grab_focus();
         });
         card
+    }
+
+    /// Answers question `id`. One of a batch the agent asked together is held while others of
+    /// it wait unanswered, and the card asks the next; the last sends the held ones, then itself.
+    fn answer_question(&self, id: QuestionId, answer: Answer) {
+        let Some(key) = self.key() else { return };
+        let release = {
+            let mut state = self.state.borrow_mut();
+            state.taken_back = None;
+            let mut held: Vec<_> = state
+                .held_now()
+                .into_iter()
+                .filter(|(held, _)| *held != id)
+                .collect();
+            let session = &state.session;
+            let waiting = session.approvals.is_empty()
+                && session
+                    .questions
+                    .iter()
+                    .any(|q| q.id != id && !held.iter().any(|(held, _)| *held == q.id));
+            if waiting {
+                held.push((id, answer));
+                state.held = held;
+                None
+            } else {
+                state.held.clear();
+                held.push((id, answer));
+                Some(held)
+            }
+        };
+        let Some(answers) = release else {
+            self.redraw_bottom();
+            return;
+        };
+        for (question_id, answer) in answers {
+            self.send(CommandBody::AnswerQuestion {
+                session_id: key.session_id.clone(),
+                question_id,
+                answer,
+                images: Vec::new(),
+                files: Vec::new(),
+            });
+        }
+    }
+
+    /// Takes back the last answer held: its question is asked again, with that answer.
+    fn take_back(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            let mut held = state.held_now();
+            let Some(last) = held.pop() else { return };
+            state.held = held;
+            state.taken_back = Some(last);
+        }
+        self.redraw_bottom();
     }
 
     /// A request card's frame and header: its kind, what it is about, and its age.
@@ -2709,6 +2848,18 @@ impl SessionView {
         let card = self.request.first_child().expect("the card");
         card.activate_action("secret.set", Some(&set.to_variant()))
             .expect("the set action");
+    }
+
+    /// Presses the question card's Back.
+    #[cfg(test)]
+    pub fn go_back(&self) {
+        let mut buttons: Vec<gtk::Button> = Vec::new();
+        crate::window::find_all_for_test(self.request.upcast_ref(), &mut buttons);
+        let back = buttons
+            .into_iter()
+            .find(|button| button.has_css_class("question-back"))
+            .expect("the Back button");
+        back.emit_clicked();
     }
 
     /// Picks the question card's choice `at`, as a click on its row.

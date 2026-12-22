@@ -59,6 +59,12 @@ public final class Fleet {
     var handoffs: [SessionKey: HostId] = [:]
     /// The last command a session refused, until its next command succeeds.
     private(set) var refusals: [SessionKey: String] = [:]
+    /// Answers to a batch of questions this device holds, in the order given, until the last of
+    /// the batch is answered and they all go together: until then Back takes one back to change.
+    /// The agent gets none before the last anyway.
+    private(set) var held: [SessionKey: [HeldAnswer]] = [:] { didSet { refreshLists() } }
+    /// The answer Back took back, per session, shown on its question again until it is answered.
+    private(set) var takenBack: [SessionKey: HeldAnswer] = [:]
     /// Sessions whose archive the machine is working on; the lists show them archived already.
     private(set) var archiving: Set<SessionKey> = [] { didSet { refreshLists() } }
     /// The archives made from this app that an undo can still take back, each with its command:
@@ -311,7 +317,8 @@ public final class Fleet {
         for key in self.done.keys {
             if let standIn = copies.standIns[key] { done.insert(standIn) }
         }
-        lists.show(Lists(machines: current, sessions: sessions, done: done, archiving: archiving, copies: copies))
+        lists.show(Lists(machines: current, sessions: sessions, done: done, archiving: archiving, copies: copies,
+                         held: held.mapValues { $0.map(\.questionId) }))
         askPersonalAgent()
     }
 
@@ -824,11 +831,53 @@ public final class Fleet {
         }
     }
 
+    /// Answers `request`, a question. One of a batch the agent asked together is held while
+    /// others of it wait unanswered; the last sends the held ones, then itself.
     func answer(_ request: PendingRequest, with answer: Answer) async {
         let key = request.session.key
-        await send(
-            .answerQuestion(sessionId: key.sessionId, questionId: request.requestId, answer: answer, images: [], files: []),
-            about: key)
+        let answer = HeldAnswer(questionId: request.requestId, answer: answer)
+        if hold(answer, of: key) { return }
+        for held in releaseHeld(key, but: answer.questionId) {
+            await send(held.command(key), about: key)
+        }
+        await send(answer.command(key), about: key)
+    }
+
+    /// The answers held for `key`'s questions still pending, in the order given.
+    func heldAnswers(_ key: SessionKey) -> [HeldAnswer] {
+        guard let pending = session(key)?.questions else { return [] }
+        return (held[key] ?? []).filter { answer in pending.contains { $0.id == answer.questionId } }
+    }
+
+    /// Takes back the last answer held for `key`: its question is asked again, showing it.
+    func takeBack(_ key: SessionKey) {
+        var answers = heldAnswers(key)
+        guard let last = answers.popLast() else { return }
+        takenBack[key] = last
+        held[key] = answers.isEmpty ? nil : answers
+    }
+
+    /// Holds `answer` when other questions of its batch wait unanswered after it. A batch is the
+    /// questions asked since none was pending, with no approval among them.
+    private func hold(_ answer: HeldAnswer, of key: SessionKey) -> Bool {
+        takenBack[key] = nil
+        guard let session = session(key), session.approvals.isEmpty, session.questionRun > 1 else { return false }
+        var answers = heldAnswers(key).filter { $0.questionId != answer.questionId }
+        let waiting = session.questions.contains { question in
+            question.id != answer.questionId && !answers.contains { $0.questionId == question.id }
+        }
+        guard waiting else { return false }
+        answers.append(answer)
+        held[key] = answers
+        return true
+    }
+
+    /// The answers held for `key`, but one to `questionId`, which its new answer replaces; no
+    /// longer held.
+    private func releaseHeld(_ key: SessionKey, but questionId: String) -> [HeldAnswer] {
+        let answers = heldAnswers(key).filter { $0.questionId != questionId }
+        held[key] = nil
+        return answers
     }
 
     /// The provider new sessions start on: the project's default account's, else Claude when the
@@ -962,13 +1011,17 @@ public final class Fleet {
     /// typed goes as a prompt instead of being lost.
     func submit(_ text: String, images: [Herder.Image] = [], files: [PromptFile] = [], to key: SessionKey) async {
         guard let session = session(key) else { return }
-        if let question = session.questions.first {
+        // The question the session view asks: the first not answered and held here.
+        let held = heldAnswers(key)
+        if let question = session.questions.first(where: { q in !held.contains { $0.questionId == q.id } })
+            ?? session.questions.first(where: { $0.id == held.last?.questionId }) {
+            let answer = HeldAnswer(questionId: question.id, answer: .text(text: text), images: images, files: files)
+            if hold(answer, of: key) { return }
+            for earlier in releaseHeld(key, but: question.id) {
+                await send(earlier.command(key), about: key)
+            }
             do {
-                try await deliver(
-                    .answerQuestion(
-                        sessionId: key.sessionId, questionId: question.id, answer: .text(text: text), images: images,
-                        files: files),
-                    about: key)
+                try await deliver(answer.command(key), about: key)
                 refusals[key] = nil
                 return
             } catch HerderError.Rejected(let info) where info.code == .conflict {
@@ -1593,5 +1646,17 @@ extension SessionUpdate {
             default: false
             }
         }
+    }
+}
+
+/// An answer to one of a batch of questions, held on this device until the last is answered.
+struct HeldAnswer {
+    let questionId: String
+    let answer: Answer
+    var images: [Herder.Image] = []
+    var files: [PromptFile] = []
+
+    func command(_ key: SessionKey) -> CommandBody {
+        .answerQuestion(sessionId: key.sessionId, questionId: questionId, answer: answer, images: images, files: files)
     }
 }

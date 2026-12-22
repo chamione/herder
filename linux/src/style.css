@@ -254,6 +254,16 @@ button.tool-header label.tool-label {
   padding: 6px 10px;
 }
 
+/* The choice given before Back brought its question again. */
+.request .choice.chosen {
+  background-color: alpha(@herder_primary, 0.12);
+  border-radius: 6px;
+}
+
+.request .choice.chosen image {
+  color: @herder_primary;
+}
+
 /* A secret hint's step number, in a small circle. */
 .request .secret-step {
   min-width: 18px;

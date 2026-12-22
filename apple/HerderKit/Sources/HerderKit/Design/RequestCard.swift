@@ -19,6 +19,8 @@ struct RequestCard: View {
     @State private var answer = ""
     /// The choices ticked on a multi-select question, sent together with Submit.
     @State private var picks = Picks()
+    /// The choice of a single-choice question given before Back brought it again.
+    @State private var chosen: Int?
     /// The set a `store_secret` or `request_secret` goes to, when the user picked another than
     /// the agent's.
     @State private var storeSet: String?
@@ -71,13 +73,39 @@ struct RequestCard: View {
         }
         .padding(Space.p12)
         .surface()
-        // The next question of a batch starts with nothing ticked.
+        // The next question of a batch starts with nothing ticked, one Back brought again with
+        // the answer it had.
         .onChange(of: request.requestId) {
             answering = false
             settling = false
-            picks = Picks()
             storeSet = nil
             secretValue = SecretInput()
+            showGiven()
+        }
+        .onAppear(perform: showGiven)
+    }
+
+    /// The answer this question had on this device, before Back brought it again.
+    private var given: Answer? {
+        let key = request.session.key
+        if let taken = fleet.takenBack[key], taken.questionId == request.requestId { return taken.answer }
+        return fleet.heldAnswers(key).first { $0.questionId == request.requestId }?.answer
+    }
+
+    /// Whether an earlier question of the batch has its answer held, for Back to bring again.
+    private var goesBack: Bool {
+        request.isQuestion && fleet.heldAnswers(request.session.key).contains { $0.questionId != request.requestId }
+    }
+
+    private func showGiven() {
+        answer = ""
+        picks = Picks()
+        chosen = nil
+        switch given {
+        case .choice(let index)?: chosen = Int(index)
+        case .choices(let indices)?: picks = Picks(indices.map(Int.init))
+        case .text(let text)? where !answersInComposer: answer = text
+        default: break
         }
     }
 
@@ -195,6 +223,19 @@ struct RequestCard: View {
                 Badge("+\(request.more) more")
             }
             Spacer(minLength: Space.p8)
+            if goesBack {
+                Button { fleet.takeBack(request.session.key) } label: {
+                    Label("Back", systemImage: "chevron.left")
+                        .font(Theme.meta.weight(.medium))
+                        .foregroundStyle(Theme.accent)
+                        .hitOutset()
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help("Back to the previous question")
+                .accessibilityHint("Shows the previous question to change its answer")
+                .accessibilityIdentifier("question-back")
+            }
             // "now", "5 min. ago", "11 mo. ago": as the system says how long ago, never "340d".
             Text(request.since, format: .relative(presentation: .named, unitsStyle: .abbreviated))
                 .font(Theme.meta).foregroundStyle(Theme.tertiary)
@@ -241,6 +282,12 @@ struct RequestCard: View {
                 MarkdownText(text: question.body)
             }
             reasonLines.fixedSize(horizontal: false, vertical: true)
+            if answersInComposer, case .text(let text)? = given {
+                Label("You answered: \(text)", systemImage: "arrow.uturn.backward")
+                    .font(Theme.meta)
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !question.choices.isEmpty {
                 // Laid out before the text, so the choices take the room they need first.
                 FitsOrScrolls(least: ChoiceButton.height * 2 + 6, most: .infinity) {
@@ -291,7 +338,7 @@ struct RequestCard: View {
                         picks.toggle(index)
                     }
                 } else {
-                    ChoiceButton(index: index + 1, choice: choice) {
+                    ChoiceButton(index: index + 1, choice: choice, chosen: chosen == index) {
                         guard !answering else { return }
                         answering = true
                         await fleet.answer(request, with: .choice(index: UInt32(index)))
@@ -414,6 +461,10 @@ private struct FitsOrScrolls<Content: View>: View {
 struct Picks: Equatable {
     private(set) var ticked: Set<Int> = []
 
+    init(_ ticked: [Int] = []) {
+        self.ticked = Set(ticked)
+    }
+
     /// Ticks choice `index`, or unticks it.
     mutating func toggle(_ index: Int) {
         ticked.formSymmetricDifference([index])
@@ -491,6 +542,8 @@ private struct ChoiceButton: View {
     /// Whether a multi-select question's choice is ticked; `nil` for a single choice, which
     /// answers at once.
     var ticked: Bool? = nil
+    /// Whether a single choice is the one given before Back brought its question again.
+    var chosen = false
     let action: () async -> Void
     @State private var hovering = false
 
@@ -526,15 +579,16 @@ private struct ChoiceButton: View {
             .padding(.horizontal, Space.p12)
             .padding(.vertical, Space.p8)
             .frame(minHeight: Self.height)
-            .selectionFill(in: RoundedRectangle(cornerRadius: Radius.md), selected: ticked == true,
+            .selectionFill(in: RoundedRectangle(cornerRadius: Radius.md), selected: ticked == true || chosen,
                            off: AnyShapeStyle(hovering ? Theme.raised : Theme.card))
-            .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(ticked == true ? .clear : Theme.strokeStrong))
+            .overlay(RoundedRectangle(cornerRadius: Radius.md)
+                .strokeBorder(ticked == true || chosen ? .clear : Theme.strokeStrong))
             .contentShape(.rect)
             .animation(Motion.quick, value: hovering)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .accessibilityAddTraits(ticked == true ? .isSelected : [])
+        .accessibilityAddTraits(ticked == true || chosen ? .isSelected : [])
     }
 }
 

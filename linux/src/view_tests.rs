@@ -204,6 +204,43 @@ fn a_question_is_answered_by_a_choice_or_in_words() {
     );
 }
 
+/// Questions asked together are answered here one after another, with Back to change an earlier
+/// answer, and all go to the machine with the last.
+#[gtk::test]
+fn questions_asked_together_go_back_and_send_with_the_last() {
+    let (window, sent) = open("questions");
+    let view = window.session_view();
+    assert!(has(&view.request_texts(), "Which heading level"));
+    view.answer_choice(0);
+    settle(Duration::from_millis(50));
+    assert!(
+        sent.borrow().is_empty(),
+        "held until the last: {:?}",
+        sent.borrow()
+    );
+    assert!(has(&view.request_texts(), "error codes"));
+
+    view.go_back();
+    settle(Duration::from_millis(50));
+    assert!(has(&view.request_texts(), "Which heading level"));
+    let mut rows: Vec<gtk::Box> = Vec::new();
+    crate::window::find_all_for_test(&view.request_box(), &mut rows);
+    assert!(rows.iter().any(|row| row.has_css_class("chosen")));
+    view.answer_choice(1);
+    settle(Duration::from_millis(50));
+    assert!(sent.borrow().is_empty());
+    view.answer_choice(0);
+    settle(Duration::from_millis(50));
+    let question = |id: &str, index| CommandBody::AnswerQuestion {
+        session_id: SessionId::new("s-api"),
+        question_id: QuestionId::new(id),
+        images: Vec::new(),
+        files: Vec::new(),
+        answer: Answer::Choice { index },
+    };
+    assert_eq!(*sent.borrow(), [question("q1", 1), question("q2", 0)]);
+}
+
 #[gtk::test]
 fn a_long_questions_text_scrolls_and_its_choices_stay_in_view() {
     let (window, _) = open("long-question");

@@ -688,10 +688,16 @@ struct SessionModel {
     }
 
     /// The request to answer first, as the TUI pins them: the oldest approval, else the oldest
-    /// question, on any route or, `userOnly`, only those routed to the user.
-    func pinned(_ session: SessionSummary, userOnly: Bool, now: Date = .now) -> PendingRequest? {
+    /// question, on any route or, `userOnly`, only those routed to the user. The questions in
+    /// `held`, answered on this device and held until the last of their batch is, are passed
+    /// over; with every question held, the last one held is asked again, its answer to change.
+    func pinned(_ session: SessionSummary, userOnly: Bool, held: [String] = [], now: Date = .now) -> PendingRequest? {
         let approvals = approvals.filter { !userOnly || $0.routedTo == .user }
-        let questions = questions.filter { !userOnly || $0.routedTo == .user }
+        let open = self.questions.filter { !held.contains($0.id) }
+        let reasked = open.isEmpty ? held.last { id in self.questions.contains { $0.id == id } } : nil
+        let questions = self.questions.filter {
+            (!userOnly || $0.routedTo == .user) && (!held.contains($0.id) || $0.id == reasked)
+        }
         guard let pending = approvals.first ?? questions.first else { return nil }
         let kind: PendingRequest.Kind = switch pending.kind {
         case .approval(let summary): .approval(summary: summary)
@@ -706,7 +712,7 @@ struct SessionModel {
             more: approvals.count + questions.count - 1, secret: pending.secret,
             secretRequest: pending.secretRequest,
             step: approvals.isEmpty && questionRun > 1
-                ? .init(number: questionRun - self.questions.count + 1, of: questionRun) : nil)
+                ? .init(number: questionRun - max(open.count, 1) + 1, of: questionRun) : nil)
     }
 
     var needsUser: Bool {
