@@ -21,6 +21,12 @@
 //! and hands the task back. A task that leaves the agent's tasks while its run goes on, as it
 //! is completed, deleted or reassigned, is closed in tracker: its run carries on, and the hub
 //! posts nothing more on it.
+//!
+//! A person also lists the tasks assigned to them through their own connections, and starts
+//! any task by hand ([`Tasks::command`]): a run acting for them, in the herder project its
+//! tracker project feeds or the one they name, that counts toward no **At once**. The hub
+//! writes back on it through the project connection on a linked tracker project, and through
+//! the person's own connection on one no source links.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -199,12 +205,33 @@ impl Tasks {
     /// The project connection of `tracker`'s integration and the tracker through it; `None`
     /// while the integration is off or has no project connection.
     async fn connect(&self, tracker: Tracker) -> anyhow::Result<Option<(TrackerLink, Conn)>> {
+        // The project connection is found whoever made it.
+        self.connect_as(tracker, ConnectionScope::Project, PersonId::new(""))
+            .await
+    }
+
+    /// `person`'s own connection to `tracker` and the tracker through it; `None` while the
+    /// integration is off or they have not connected.
+    async fn connect_yours(
+        &self,
+        tracker: Tracker,
+        person: &PersonId,
+    ) -> anyhow::Result<Option<(TrackerLink, Conn)>> {
+        self.connect_as(tracker, ConnectionScope::Yours, person.clone())
+            .await
+    }
+
+    async fn connect_as(
+        &self,
+        tracker: Tracker,
+        scope: ConnectionScope,
+        person: PersonId,
+    ) -> anyhow::Result<Option<(TrackerLink, Conn)>> {
         let link = blocking(&self.store, move |store| {
             if store.tracker_integration(tracker)?.is_none() {
                 return Ok(None);
             }
-            // The project connection is found whoever made it.
-            store.tracker_link(tracker, ConnectionScope::Project, &PersonId::new(""))
+            store.tracker_link(tracker, scope, &person)
         })
         .await?;
         let Some(link) = link else {
@@ -214,7 +241,7 @@ impl Tasks {
             (Arc::clone(&self.trackers), self.timing().apis, link.clone());
         let conn = tokio::task::spawn_blocking(move || {
             let credential = trackers
-                .credential(tracker, ConnectionScope::Project, &opened.person_id)
+                .credential(tracker, scope, &opened.person_id)
                 .map_err(|err| err.to_string())?;
             Conn::open(credential, &apis, &opened)
         })
@@ -303,7 +330,15 @@ impl Tasks {
                     continue;
                 }
                 let runs = store.task_runs(tracker, &task.task_id)?;
-                if runs.first().is_none_or(|run| !run.state.is_final()) {
+                let going = match runs.first() {
+                    None => true,
+                    // A run started by hand is not the agent's: leaving its tasks closes nothing.
+                    Some(run) => {
+                        !run.state.is_final()
+                            && !store.task_run(&run.run_id)?.is_some_and(|spec| spec.by_hand)
+                    }
+                };
+                if going {
                     gone.push(task.task_id);
                 }
             }
@@ -478,27 +513,29 @@ impl Tasks {
         else {
             return;
         };
-        {
-            let mut state = self.lock();
-            if state.closed.contains(&(task.tracker, task.task_id.clone()))
-                || !state.started.insert(run.run_id.clone())
-            {
-                return;
-            }
-        }
         let run_id = run.run_id.clone();
-        let retry = blocking(&self.store, move |store| store.task_run(&run_id))
+        let Some(spec) = blocking(&self.store, move |store| store.task_run(&run_id))
             .await
             .ok()
             .flatten()
-            .is_some_and(|spec| spec.retry_of.is_some());
+        else {
+            return;
+        };
+        {
+            let mut state = self.lock();
+            let closed =
+                !spec.by_hand && state.closed.contains(&(task.tracker, task.task_id.clone()));
+            if closed || !state.started.insert(run.run_id.clone()) {
+                return;
+            }
+        }
         let link = session_link(host, session);
-        let text = if retry {
+        let text = if spec.retry_of.is_some() {
             format!("herder is trying this task again: {link}")
         } else {
             format!("herder started working on this task: {link}")
         };
-        if let Err(err) = self.post(task, text).await {
+        if let Err(err) = self.post(task, &spec, text).await {
             warn!(tracker = task.tracker.as_str(), task_id = %task.task_id, "cannot comment on a task: {err:#}");
         }
     }
@@ -526,7 +563,9 @@ impl Tasks {
             blocking(&self.store, move |store| store.put_task_run(&kept)).await?;
         }
         let key = (task.tracker, task.task_id.clone());
-        let closed = self.lock().closed.contains(&key) || !self.still_agents(&task).await;
+        // A run started by hand is not the agent's, so leaving the agent's tasks closes nothing.
+        let closed =
+            !spec.by_hand && (self.lock().closed.contains(&key) || !self.still_agents(&task).await);
         if closed {
             info!(tracker = task.tracker.as_str(), task_id = %task.task_id, "a run ended on a task closed in tracker");
             self.lock().closed.insert(key);
@@ -543,8 +582,8 @@ impl Tasks {
             if let Some(reply) = reply.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
                 text.push_str(&format!("\n\nSummary:\n{reply}"));
             }
-            self.post(&task, text).await?;
-            self.hand_back(&task).await?;
+            self.post(&task, &spec, text).await?;
+            self.hand_back(&task, &spec).await?;
             info!(tracker = task.tracker.as_str(), task_id = %task.task_id, "a task's run opened a pull request; handed it back");
             return Ok(());
         }
@@ -591,8 +630,8 @@ impl Tasks {
         if let Some(reply) = reply.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
             text.push_str(&format!("\n\nThe agent's last message:\n{reply}"));
         }
-        self.post(&task, text).await?;
-        self.hand_back(&task).await?;
+        self.post(&task, &spec, text).await?;
+        self.hand_back(&task, &spec).await?;
         info!(tracker = task.tracker.as_str(), task_id = %task.task_id, "a task failed twice; reported and handed back");
         Ok(())
     }
@@ -636,10 +675,46 @@ impl Tasks {
         }
     }
 
-    /// Posts `text` on `task` through its tracker's project connection.
-    async fn post(&self, task: &TaskRef, text: String) -> anyhow::Result<()> {
-        let (project, _) = self.source_of(task).await?;
-        let Some((_, conn)) = self.connect(task.tracker).await? else {
+    /// The tracker project of `task`, and whether a source links it to a herder project:
+    /// as it was picked up, else as its page or key names it.
+    async fn tracker_project_of(&self, task: &TaskRef) -> anyhow::Result<(String, bool)> {
+        let (tracker, task_id) = (task.tracker, task.task_id.clone());
+        let named = tracker::tracker_project(task);
+        blocking(&self.store, move |store| {
+            if let Some(picked) = store.picked_task(tracker, &task_id)? {
+                return Ok((picked.tracker_project, true));
+            }
+            let linked = links(store)?.contains_key(&(tracker, named.clone()));
+            Ok((named, linked))
+        })
+        .await
+    }
+
+    /// The connection that writes back on `task`, with the task's tracker project: the
+    /// project connection on a linked tracker project; else, for a run started by hand by
+    /// `by_hand`, that person's own. `None` when there is neither.
+    async fn writer(
+        &self,
+        task: &TaskRef,
+        by_hand: Option<&PersonId>,
+    ) -> anyhow::Result<Option<(String, Conn)>> {
+        let (project, linked) = self.tracker_project_of(task).await?;
+        if linked && let Some((_, conn)) = self.connect(task.tracker).await? {
+            return Ok(Some((project, conn)));
+        }
+        let Some(person) = by_hand else {
+            return Ok(None);
+        };
+        let yours = self.connect_yours(task.tracker, person).await?;
+        Ok(yours.map(|(_, conn)| (project, conn)))
+    }
+
+    /// Posts `text` on `task` for its run `spec`, through [`Self::writer`].
+    async fn post(&self, task: &TaskRef, spec: &TaskRunSpec, text: String) -> anyhow::Result<()> {
+        let Some((project, conn)) = self
+            .writer(task, spec.by_hand.then_some(&spec.person_id))
+            .await?
+        else {
             return Ok(());
         };
         let task = task.clone();
@@ -648,10 +723,12 @@ impl Tasks {
             .map_err(|why| anyhow::anyhow!(why))
     }
 
-    /// Hands `task` back to whoever created it through its tracker's project connection.
-    async fn hand_back(&self, task: &TaskRef) -> anyhow::Result<()> {
-        let (project, _) = self.source_of(task).await?;
-        let Some((_, conn)) = self.connect(task.tracker).await? else {
+    /// Hands `task` back to whoever created it for its run `spec`, through [`Self::writer`].
+    async fn hand_back(&self, task: &TaskRef, spec: &TaskRunSpec) -> anyhow::Result<()> {
+        let Some((project, conn)) = self
+            .writer(task, spec.by_hand.then_some(&spec.person_id))
+            .await?
+        else {
             return Ok(());
         };
         let task = task.clone();
@@ -660,9 +737,14 @@ impl Tasks {
             .map_err(|why| anyhow::anyhow!(why))
     }
 
-    /// Answers a task settings, task list or tracker project list command, which
-    /// [`crate::auth::authorize`] let through.
-    pub(crate) async fn command(&self, command: CommandBody) -> Result<CommandResult, ErrorInfo> {
+    /// Answers a task settings, task list, tracker project list or start command from
+    /// `person`, which [`crate::auth::authorize`] let through; `None` for a device that signs
+    /// in as nobody.
+    pub(crate) async fn command(
+        &self,
+        person: Option<PersonId>,
+        command: CommandBody,
+    ) -> Result<CommandResult, ErrorInfo> {
         match command {
             CommandBody::GetTaskSettings { project_id } => {
                 let settings = self
@@ -711,13 +793,296 @@ impl Tasks {
             }
             CommandBody::ListTasks => {
                 let closed = self.lock().closed.clone();
-                let tasks = self
+                let mut tasks = self
                     .store_call(move |store| agent_tasks(store, &closed))
                     .await?;
+                if let Some(person) = person {
+                    // A task both the agent's and the person's shows once, as the agent's.
+                    let agents: HashSet<(Tracker, String)> = tasks
+                        .iter()
+                        .map(|task| (task.task.tracker, task.task.task_id.clone()))
+                        .collect();
+                    let mine = self.assigned_tasks(&person).await?;
+                    tasks.extend(mine.into_iter().filter(|task| {
+                        !agents.contains(&(task.task.tracker, task.task.task_id.clone()))
+                    }));
+                }
+                // Assigned to me first; each section by herder project, unlinked ones last.
+                tasks.sort_by(|a, b| {
+                    let key = |task: &TrackerTask| {
+                        (
+                            task.section == TaskSection::ForTheAgent,
+                            task.project_id.is_none(),
+                            task.project_id.clone(),
+                        )
+                    };
+                    key(a).cmp(&key(b))
+                });
                 Ok(CommandResult::Tasks { tasks })
+            }
+            CommandBody::StartTask {
+                tracker,
+                task_id,
+                project_id,
+            } => {
+                let Some(person) = person else {
+                    return Err(error(
+                        ErrorCode::Forbidden,
+                        "a task starts acting for a person; this device signs in as nobody".into(),
+                    ));
+                };
+                self.start(person, tracker, task_id, project_id).await
             }
             _ => Err(error(ErrorCode::BadRequest, "not a task command".into())),
         }
+    }
+
+    /// The open tasks assigned to `person` through their own connection to each tracker that
+    /// is on, linked to a herder project or not, with where each stands. A tracker their
+    /// connection cannot list is left out.
+    async fn assigned_tasks(&self, person: &PersonId) -> Result<Vec<TrackerTask>, ErrorInfo> {
+        let mut tasks = Vec::new();
+        for tracker in TRACKERS {
+            let listed = match self.connect_yours(tracker, person).await {
+                Ok(Some((_, conn))) => tokio::task::spawn_blocking(move || conn.assigned())
+                    .await
+                    .map_err(|err| err.to_string())
+                    .and_then(|listed| listed),
+                Ok(None) => continue,
+                Err(err) => Err(format!("{err:#}")),
+            };
+            let listed = match listed {
+                Ok(listed) => listed,
+                Err(why) => {
+                    warn!(tracker = tracker.as_str(), %person, "cannot list a person's tasks: {why}");
+                    continue;
+                }
+            };
+            let found = self
+                .store_call(move |store| {
+                    let links = links(store)?;
+                    let mut found = Vec::new();
+                    for task in listed {
+                        let linked = links.get(&(tracker, task.tracker_project.clone()));
+                        let standing =
+                            standing(store, tracker, &task.found.task_id, false, TaskState::New)?;
+                        found.push(TrackerTask {
+                            task: TaskRef {
+                                tracker,
+                                task_id: task.found.task_id,
+                                url: task.found.url,
+                            },
+                            title: task.found.title,
+                            tracker_project: task.tracker_project,
+                            tracker_project_name: linked
+                                .map_or(task.tracker_project_name, |(_, name)| name.clone()),
+                            section: TaskSection::AssignedToMe,
+                            project_id: linked.map(|(project, _)| project.clone()),
+                            state: standing.state,
+                            host_id: standing.host_id,
+                            session_id: standing.session_id,
+                            pr_url: standing.pr_url,
+                            message: standing.message,
+                        });
+                    }
+                    Ok(found)
+                })
+                .await?;
+            tasks.extend(found);
+        }
+        Ok(tasks)
+    }
+
+    /// Starts `task_id` by hand, acting for `person`, in `project_id` or the herder project
+    /// its tracker project feeds: a new run, even of a task herder ran before, that counts
+    /// toward no project's **At once**.
+    async fn start(
+        &self,
+        person: PersonId,
+        tracker: Tracker,
+        task_id: String,
+        project_id: Option<ProjectId>,
+    ) -> Result<CommandResult, ErrorInfo> {
+        let name = tracker_name(tracker);
+        let unavailable = |why: String| error(ErrorCode::Unavailable, format!("{name}: {why}"));
+        let (on, picked, links) = {
+            let task_id = task_id.clone();
+            self.store_call(move |store| {
+                Ok((
+                    store.tracker_integration(tracker)?.is_some(),
+                    store.picked_task(tracker, &task_id)?,
+                    links(store)?,
+                ))
+            })
+            .await?
+        };
+        if !on {
+            return Err(error(
+                ErrorCode::Unsupported,
+                format!("the {name} integration is off"),
+            ));
+        }
+        // Where the task is: as the agent picked it up, else as the person's own connection
+        // finds it.
+        let (found, section, linked) = match picked {
+            Some(picked) => (
+                tracker::Assigned {
+                    found: Found {
+                        task_id: picked.task_id,
+                        url: picked.url,
+                        title: picked.title,
+                    },
+                    tracker_project_name: links
+                        .get(&(tracker, picked.tracker_project.clone()))
+                        .map_or_else(|| picked.tracker_project.clone(), |(_, n)| n.clone()),
+                    tracker_project: picked.tracker_project,
+                },
+                TaskSection::ForTheAgent,
+                Some(picked.project_id),
+            ),
+            None => {
+                let Some((_, conn)) = self
+                    .connect_yours(tracker, &person)
+                    .await
+                    .map_err(|err| unavailable(format!("{err:#}")))?
+                else {
+                    return Err(error(
+                        ErrorCode::NotFound,
+                        format!("connect your own {name} account to start its tasks"),
+                    ));
+                };
+                let find = task_id.clone();
+                let found = tokio::task::spawn_blocking(move || conn.find(&find))
+                    .await
+                    .map_err(|err| unavailable(err.to_string()))?
+                    .map_err(unavailable)?
+                    .ok_or_else(|| {
+                        error(
+                            ErrorCode::NotFound,
+                            format!("your {name} account has no task {task_id}"),
+                        )
+                    })?;
+                let linked = links.get(&(tracker, found.tracker_project.clone()));
+                let found = tracker::Assigned {
+                    tracker_project_name: linked
+                        .map_or(found.tracker_project_name.clone(), |(_, n)| n.clone()),
+                    ..found
+                };
+                (
+                    found,
+                    TaskSection::AssignedToMe,
+                    linked.map(|(project, _)| project.clone()),
+                )
+            }
+        };
+        let Some(project_id) = project_id.or_else(|| linked.clone()) else {
+            return Err(error(
+                ErrorCode::BadRequest,
+                format!(
+                    "{} feeds no herder project; name the herder project to run it in",
+                    found.tracker_project_name
+                ),
+            ));
+        };
+        let task = TaskRef {
+            tracker,
+            task_id: found.found.task_id.clone(),
+            url: found.found.url.clone(),
+        };
+        // Read through the connection that will write back on it.
+        let (project, conn) = self
+            .writer(&task, Some(&person))
+            .await
+            .map_err(|err| unavailable(format!("{err:#}")))?
+            .ok_or_else(|| {
+                error(
+                    ErrorCode::NotFound,
+                    format!("connect your own {name} account to start its tasks"),
+                )
+            })?;
+        let read = task.clone();
+        let details = tokio::task::spawn_blocking(move || conn.details(&read, &project))
+            .await
+            .map_err(|err| unavailable(err.to_string()))?
+            .map_err(unavailable)?
+            .ok_or_else(|| {
+                error(
+                    ErrorCode::NotFound,
+                    format!("{name} has no task {}", task.task_id),
+                )
+            })?;
+        let now = self.schedules.now();
+        let run = ScheduleRun {
+            run_id: RunId::new(ulid::Ulid::generate().to_string()),
+            run_for: RunFor::Task(task.clone()),
+            fired_at: now,
+            state: RunState::Pending,
+            host_id: None,
+            session_id: None,
+            lease_until: None,
+            ended_at: None,
+            message: None,
+        };
+        let run_project = project_id.clone();
+        let (key, linked_project) = ((tracker, task.task_id.clone()), linked);
+        let started_id = task.task_id.clone();
+        let started = self
+            .store_call(move |store| {
+                let runs = store.task_runs(tracker, &started_id)?;
+                if runs.first().is_some_and(|run| !run.state.is_final()) {
+                    return Ok(None);
+                }
+                let settings = store.task_settings(&run_project)?;
+                let spec = TaskRunSpec {
+                    run_id: run.run_id.clone(),
+                    project_id: run_project,
+                    title: details.title.clone(),
+                    prompt: prompt(settings.template.as_deref(), tracker, &details),
+                    provider: settings.provider,
+                    model: settings.model,
+                    account_id: settings.account_id,
+                    permission: settings.permission,
+                    person_id: person,
+                    by_hand: true,
+                    retry_of: None,
+                    pr_url: None,
+                };
+                store.put_task_run(&spec)?;
+                store.put_run(&run)?;
+                Ok(Some(standing(
+                    store,
+                    tracker,
+                    &started_id,
+                    false,
+                    TaskState::New,
+                )?))
+            })
+            .await?;
+        let Some(standing) = started else {
+            return Err(error(
+                ErrorCode::Conflict,
+                format!("{name} task {} is already running", task.task_id),
+            ));
+        };
+        // A run started by hand is the person's, whatever the agent's tasks say now.
+        self.lock().closed.remove(&key);
+        info!(tracker = tracker.as_str(), task_id = %task.task_id, %project_id, "a task was started by hand");
+        self.schedules.wake();
+        Ok(CommandResult::Task {
+            task: TrackerTask {
+                task,
+                title: found.found.title,
+                tracker_project: found.tracker_project,
+                tracker_project_name: found.tracker_project_name,
+                section,
+                project_id: linked_project,
+                state: standing.state,
+                host_id: standing.host_id,
+                session_id: standing.session_id,
+                pr_url: standing.pr_url,
+                message: standing.message,
+            },
+        })
     }
 
     /// Runs `call` on the store, failing as an internal error.
@@ -761,8 +1126,8 @@ fn validate(settings: &ProjectTaskSettings) -> Result<(), ErrorInfo> {
     Ok(())
 }
 
-/// Every task picked up for the agent, by herder project and then as picked up, with where
-/// it stands. A task of a tracker whose integration is off is left out.
+/// Every task picked up for the agent, as picked up, with where it stands. A task of a
+/// tracker whose integration is off is left out.
 fn agent_tasks(
     store: &mut HubStore,
     closed: &HashSet<(Tracker, String)>,
@@ -773,48 +1138,20 @@ fn agent_tasks(
             on.insert(tracker);
         }
     }
-    let names: HashMap<(Tracker, String), String> = store
-        .all_task_settings()?
-        .into_iter()
-        .flat_map(|settings| settings.sources)
-        .map(|source| ((source.tracker, source.tracker_project), source.name))
-        .collect();
+    let links = links(store)?;
     let mut tasks = Vec::new();
     for picked in store.picked_tasks()? {
         if !on.contains(&picked.tracker) {
             continue;
         }
-        let latest = store
-            .task_runs(picked.tracker, &picked.task_id)?
-            .into_iter()
-            .next();
-        let spec = match &latest {
-            Some(run) => store.task_run(&run.run_id)?,
-            None => None,
-        };
-        let pr_url = spec.and_then(|spec| spec.pr_url);
-        let closed = closed.contains(&(picked.tracker, picked.task_id.clone()))
-            || latest
-                .as_ref()
-                .and_then(|run| run.message.as_deref())
-                .is_some_and(|message| message.ends_with(CLOSED));
-        let state = match (&latest, closed) {
-            (_, true) => TaskState::ClosedInTracker,
-            (None, false) => TaskState::Queued,
-            (Some(run), false) => match run.state {
-                RunState::Pending => TaskState::Queued,
-                RunState::Running => TaskState::Running,
-                RunState::Done if pr_url.is_some() => TaskState::PrOpen,
-                RunState::Done | RunState::Failed | RunState::Missed => TaskState::Failed,
-                RunState::Skipped => TaskState::ClosedInTracker,
-            },
-        };
-        let message = (state == TaskState::Failed).then(|| {
-            latest
-                .as_ref()
-                .and_then(|run| run.message.clone())
-                .unwrap_or_else(|| "it ended without a pull request".to_owned())
-        });
+        let closed = closed.contains(&(picked.tracker, picked.task_id.clone()));
+        let standing = standing(
+            store,
+            picked.tracker,
+            &picked.task_id,
+            closed,
+            TaskState::Queued,
+        )?;
         let key = (picked.tracker, picked.tracker_project.clone());
         tasks.push(TrackerTask {
             task: TaskRef {
@@ -823,22 +1160,94 @@ fn agent_tasks(
                 url: picked.url,
             },
             title: picked.title,
-            tracker_project_name: names
+            tracker_project_name: links
                 .get(&key)
-                .cloned()
-                .unwrap_or_else(|| picked.tracker_project.clone()),
+                .map_or_else(|| picked.tracker_project.clone(), |(_, name)| name.clone()),
             tracker_project: picked.tracker_project,
             section: TaskSection::ForTheAgent,
             project_id: Some(picked.project_id),
-            state,
-            host_id: latest.as_ref().and_then(|run| run.host_id.clone()),
-            session_id: latest.as_ref().and_then(|run| run.session_id.clone()),
-            pr_url,
-            message,
+            state: standing.state,
+            host_id: standing.host_id,
+            session_id: standing.session_id,
+            pr_url: standing.pr_url,
+            message: standing.message,
         });
     }
-    tasks.sort_by(|a, b| a.project_id.cmp(&b.project_id));
     Ok(tasks)
+}
+
+/// Each tracker project a source links, with the herder project it feeds and its name.
+fn links(
+    store: &mut HubStore,
+) -> super::store::Result<HashMap<(Tracker, String), (ProjectId, String)>> {
+    Ok(store
+        .all_task_settings()?
+        .into_iter()
+        .flat_map(|settings| {
+            let project = settings.project_id;
+            settings.sources.into_iter().map(move |source| {
+                (
+                    (source.tracker, source.tracker_project),
+                    (project.clone(), source.name),
+                )
+            })
+        })
+        .collect())
+}
+
+/// Where a task stands, from its latest run.
+struct Standing {
+    state: TaskState,
+    host_id: Option<HostId>,
+    session_id: Option<SessionId>,
+    pr_url: Option<String>,
+    message: Option<String>,
+}
+
+/// Where the task `task_id` stands from its latest run: `unrun` before it has one, and closed
+/// in tracker when `closed` or its run ended so.
+fn standing(
+    store: &mut HubStore,
+    tracker: Tracker,
+    task_id: &str,
+    closed: bool,
+    unrun: TaskState,
+) -> super::store::Result<Standing> {
+    let latest = store.task_runs(tracker, task_id)?.into_iter().next();
+    let spec = match &latest {
+        Some(run) => store.task_run(&run.run_id)?,
+        None => None,
+    };
+    let pr_url = spec.and_then(|spec| spec.pr_url);
+    let closed = closed
+        || latest
+            .as_ref()
+            .and_then(|run| run.message.as_deref())
+            .is_some_and(|message| message.ends_with(CLOSED));
+    let state = match (&latest, closed) {
+        (_, true) => TaskState::ClosedInTracker,
+        (None, false) => unrun,
+        (Some(run), false) => match run.state {
+            RunState::Pending => TaskState::Queued,
+            RunState::Running => TaskState::Running,
+            RunState::Done if pr_url.is_some() => TaskState::PrOpen,
+            RunState::Done | RunState::Failed | RunState::Missed => TaskState::Failed,
+            RunState::Skipped => TaskState::ClosedInTracker,
+        },
+    };
+    let message = (state == TaskState::Failed).then(|| {
+        latest
+            .as_ref()
+            .and_then(|run| run.message.clone())
+            .unwrap_or_else(|| "it ended without a pull request".to_owned())
+    });
+    Ok(Standing {
+        state,
+        host_id: latest.as_ref().and_then(|run| run.host_id.clone()),
+        session_id: latest.as_ref().and_then(|run| run.session_id.clone()),
+        pr_url,
+        message,
+    })
 }
 
 /// The link a comment gives to a session: it opens in the herder app.

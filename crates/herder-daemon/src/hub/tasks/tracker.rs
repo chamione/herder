@@ -2,7 +2,7 @@
 //! a task's details, comments and handing a task back. Every call blocks, so callers run them
 //! on a blocking thread.
 
-use herder_protocol::{TaskRef, TaskSource, TrackerList, TrackerProject};
+use herder_protocol::{TaskRef, TaskSource, Tracker, TrackerList, TrackerProject};
 
 use crate::hub::store::TrackerLink;
 use crate::trackers::auth::Credential;
@@ -155,6 +155,50 @@ impl Conn {
         }
     }
 
+    /// The open tasks assigned to the connection's own account, across every tracker project
+    /// it sees: in Basecamp, the to-dos assigned to its person; in Jira, the issues assigned
+    /// to it that are not done.
+    pub(crate) fn assigned(&self) -> Result<Vec<Assigned>, String> {
+        match self {
+            Self::Basecamp { client, me } => Ok(client
+                .assigned_todos(*me)
+                .map_err(|err| err.to_string())?
+                .into_iter()
+                .map(|todo| Assigned {
+                    found: Found {
+                        task_id: todo.id.to_string(),
+                        url: todo.url,
+                        title: todo.title,
+                    },
+                    tracker_project: todo.project.to_string(),
+                    tracker_project_name: todo.project_name,
+                })
+                .collect()),
+            Self::Jira { client, site } => Ok(client
+                .assigned_to_me()
+                .map_err(|err| err.to_string())?
+                .into_iter()
+                .map(|issue| jira_task(site, issue))
+                .collect()),
+        }
+    }
+
+    /// The task `task_id` as the connection sees it: in Basecamp, one of the to-dos assigned
+    /// to its person; in Jira, any issue it can read. `None` when it cannot find it.
+    pub(crate) fn find(&self, task_id: &str) -> Result<Option<Assigned>, String> {
+        match self {
+            Self::Basecamp { .. } => Ok(self
+                .assigned()?
+                .into_iter()
+                .find(|task| task.found.task_id == task_id)),
+            Self::Jira { client, site } => match client.issue(task_id) {
+                Ok(issue) => Ok(Some(jira_task(site, issue.issue))),
+                Err(jira::Error::NotFound { .. }) => Ok(None),
+                Err(err) => Err(err.to_string()),
+            },
+        }
+    }
+
     /// `task`, in tracker project `project`, read whole; `None` once the tracker has no such
     /// task, or the connection cannot see it.
     pub(crate) fn details(&self, task: &TaskRef, project: &str) -> Result<Option<Details>, String> {
@@ -266,6 +310,42 @@ pub(crate) struct Found {
     pub(crate) task_id: String,
     pub(crate) url: String,
     pub(crate) title: String,
+}
+
+/// A task assigned to a connection's own account, with the tracker project it is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Assigned {
+    pub(crate) found: Found,
+    pub(crate) tracker_project: String,
+    pub(crate) tracker_project_name: String,
+}
+
+/// A Jira issue as a task of its project, whose key names it.
+fn jira_task(site: &str, issue: jira::Issue) -> Assigned {
+    Assigned {
+        found: Found {
+            url: format!("{site}/browse/{}", issue.key),
+            task_id: issue.key,
+            title: issue.summary,
+        },
+        tracker_project_name: issue.project_key.clone(),
+        tracker_project: issue.project_key,
+    }
+}
+
+/// The tracker project `task` is in, as a source names it: a Basecamp project's id, from the
+/// to-do's page, or a Jira project's key, from the issue's key; empty when neither tells.
+pub(crate) fn tracker_project(task: &TaskRef) -> String {
+    match task.tracker {
+        Tracker::Basecamp => basecamp_project(&task.url)
+            .map(|project| project.to_string())
+            .unwrap_or_default(),
+        Tracker::Jira => task
+            .task_id
+            .rsplit_once('-')
+            .map(|(project, _)| project.to_owned())
+            .unwrap_or_default(),
+    }
 }
 
 /// What a task's prompt is filled in with.

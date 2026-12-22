@@ -312,6 +312,44 @@ The owner has not reviewed these yet. Change them here before they are built:
   is the connection's `account_id`; a Jira issue's page is under the API token's site, or the
   OAuth connection's `site`.
 
+### Decided in P42.6
+
+- **Assigned to me.** `list_tasks` adds, for the asking person, the open tasks assigned to them
+  through their own connection to each tracker that is on: Basecamp's to-dos assigned to the
+  connection's person (the `my/profile.json` person P42.2 records, so no extra call), and
+  Jira's issues assigned to them that are not done. A task carries the herder project a
+  source links its tracker project to, else none, and its state from its latest run; one
+  herder never ran is `new`. A Jira task's tracker project name is its project key unless a
+  source names it. A tracker their connection cannot list is left out of the answer, and the
+  hub logs why; the rest still answer.
+- **Shown once.** A task both assigned to the person and picked up for the agent is listed
+  once, in **For the agent**. That section is the same for everyone and is where the run
+  that picked it up shows; **Start** still sits on it there.
+- **Order.** **Assigned to me** first, then **For the agent**; in each, by herder project, with
+  tasks of unlinked tracker projects last.
+- **Start.** `start_task` finds the task as the agent picked it up, else through the
+  person's own connection: among the to-dos assigned to them in Basecamp, or any issue
+  their Jira account can read. Without their own connection, a task the agent never picked
+  up is refused with `not_found`, as is one their connection cannot find. The run goes to
+  `project_id` when given, else to the herder project the task's tracker project feeds;
+  with neither, it is refused with `bad_request`. It is refused with `conflict` while the
+  task's latest run is pending or running. The prompt, provider, model, account and
+  permission are the run's project's task settings. The run is `by_hand`, acting for the
+  person, and does not count toward **At once**; its retry is too.
+- **Who writes back.** The project connection when the task's tracker project is linked by
+  a source (a task the agent picked up always is) and the integration has a project
+  connection; otherwise, for a run started by hand, the starting person's own connection.
+  A task not picked up has its tracker project from its page (Basecamp's
+  `/buckets/<project>/`) or its key (Jira's `ENG` of `ENG-42`). The task is read for the
+  prompt through the same connection.
+- **Handing back** is P42.5's on either connection. On a linked project the project
+  connection's person is replaced by the creator, so the person who started it stays
+  assigned alongside the creator; through the person's own connection the person is
+  replaced by the creator.
+- **Closed in tracker** applies to the agent's runs only. A run started by hand on a task
+  that is no longer the agent's, such as one handed back, is never closed in tracker by the
+  poll or at its end, and Start clears a task's closed mark.
+
 ## Work items
 
 | Item | Scope |
