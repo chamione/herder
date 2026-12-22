@@ -580,6 +580,20 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "A skill command for the hub's library, from one of the host's clients, or one of the\nhost's own skills when it first links; the hub answers with\n[`HubMessage::SkillWriteResult`].",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "skill_write"
+        }
+      },
+      "$ref": "#/$defs/SkillWrite",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
@@ -3707,6 +3721,152 @@
         "prs",
         "head_seq",
         "updated_at"
+      ]
+    },
+    "SkillFile": {
+      "description": "One file of a skill's folder, for `put_skill` and the hub's library.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "description": "The file's bytes.",
+          "$ref": "#/$defs/Bytes"
+        },
+        "executable": {
+          "description": "Whether the file is executable, as a script the skill runs is; `false` when absent.",
+          "type": "boolean",
+          "default": false
+        },
+        "path": {
+          "description": "Path within the skill's folder, `/`-separated, without `.` or `..` components, e.g.\n`SKILL.md` or `scripts/run.sh`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "data"
+      ]
+    },
+    "SkillWrite": {
+      "description": "A host's change to the hub's library, sent with [`crate::HostMessage::SkillWrite`] for a\nskill command one of its clients sent, or for its own skills when it first links. The hub\ntakes it only from a paired host, applies it as it would the same command from its own\nowner, and answers every one with [`crate::HubMessage::SkillWriteResult`]; a hub older than\nthis message skips it, so the host hears nothing back.",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "description": "Chosen by the host to match the answer.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "write": {
+          "description": "The change.",
+          "$ref": "#/$defs/SkillWriteBody"
+        }
+      },
+      "required": [
+        "request_id",
+        "write"
+      ]
+    },
+    "SkillWriteBody": {
+      "description": "The changes a host makes to the hub's library: each the client command of the same name,\nand the upload of a skill of the host's own.",
+      "oneOf": [
+        {
+          "description": "`put_skill`, or an `import_skill` the host already cloned.",
+          "type": "object",
+          "properties": {
+            "files": {
+              "description": "Every file of the skill's folder.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SkillFile"
+              }
+            },
+            "name": {
+              "description": "The skill.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "put"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "files"
+          ]
+        },
+        {
+          "description": "`delete_skill`.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "description": "The skill.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "delete"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ]
+        },
+        {
+          "description": "`set_skill_enabled`.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Whether it is to be enabled.",
+              "type": "boolean"
+            },
+            "name": {
+              "description": "The skill.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "set_enabled"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "enabled"
+          ]
+        },
+        {
+          "description": "A skill the host had before it linked, added unless the hub has one of that name: the\nhub's copy wins. Applied either way.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Whether the host had it enabled.",
+              "type": "boolean"
+            },
+            "files": {
+              "description": "Every file of the skill's folder.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SkillFile"
+              }
+            },
+            "name": {
+              "description": "The skill.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "upload"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "files",
+            "enabled"
+          ]
+        }
       ]
     },
     "ThreadLink": {

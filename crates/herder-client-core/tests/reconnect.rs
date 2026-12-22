@@ -2367,11 +2367,13 @@ async fn skills_stay_current_while_connected() {
     )
     .await;
     let status = |head: &str| herder_protocol::SkillsStatus {
-        repo: Some("https://github.com/you/herder-skills".into()),
-        head: Some(head.into()),
-        last_pull: None,
-        pull_error: None,
-        skills: Vec::new(),
+        hub: true,
+        skills: vec![herder_protocol::LibrarySkill {
+            name: head.into(),
+            description: String::new(),
+            enabled: true,
+            providers: Vec::new(),
+        }],
         reload: Vec::new(),
         accounts: Vec::new(),
     };
@@ -3623,11 +3625,13 @@ async fn a_refused_passkey_sign_in_says_why() {
 
 fn skills_status(head: &str) -> herder_protocol::SkillsStatus {
     herder_protocol::SkillsStatus {
-        repo: Some("https://github.com/you/herder-skills".into()),
-        head: Some(head.into()),
-        last_pull: None,
-        pull_error: None,
-        skills: Vec::new(),
+        hub: true,
+        skills: vec![herder_protocol::LibrarySkill {
+            name: head.into(),
+            description: String::new(),
+            enabled: true,
+            providers: Vec::new(),
+        }],
         reload: Vec::new(),
         accounts: Vec::new(),
     }

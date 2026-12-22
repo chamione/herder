@@ -2114,9 +2114,6 @@ async fn only_owners_change_the_skill_library() {
     member.hello(Vec::new()).await;
     let commands = || {
         [
-            CommandBody::SetSkillsRepo {
-                url: "https://github.com/you/herder-skills".into(),
-            },
             CommandBody::PutSkill {
                 name: "deploy".into(),
                 files: vec![herder_protocol::SkillFile {
@@ -2132,7 +2129,6 @@ async fn only_owners_change_the_skill_library() {
                 git_url: "https://github.com/you/skills".into(),
                 path: None,
             },
-            CommandBody::PullSkills,
             CommandBody::SetSkillEnabled {
                 name: "deploy".into(),
                 enabled: false,
@@ -2158,7 +2154,7 @@ async fn only_owners_change_the_skill_library() {
         };
         assert_eq!(error.code, ErrorCode::Unsupported);
     }
-    assert_eq!(daemon.commands.load(Ordering::SeqCst), 6);
+    assert_eq!(daemon.commands.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

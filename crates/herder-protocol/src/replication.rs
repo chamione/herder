@@ -81,6 +81,11 @@
 //! scheduled jobs with [`HubMessage::OfferRun`], and the host takes each in a new session of
 //! its own and holds a lease on it while it runs (see [`crate::RunOffer`]).
 //!
+//! It carries the skill library too (`docs/specs/hub-skills.md`): the hub sends the whole of it
+//! with [`HubMessage::Skills`] after the hello and on every change, and a host sends its
+//! clients' skill commands to the hub with [`HostMessage::SkillWrite`], each answered once with
+//! [`HubMessage::SkillWriteResult`].
+//!
 //! Evolution follows the same rules as the client protocol, under its own
 //! [`REPLICATION_VERSION`]; peers with different versions disconnect after the hellos.
 
@@ -271,6 +276,11 @@ pub enum HostMessage {
     /// A person pressed Stop in a thread of one of this host's bots, for their personal agent;
     /// the hub answers with [`HubMessage::AgentPromptResult`].
     AgentStop(crate::AgentStop),
+    // Skills on the hub (#1313); see `crate::SkillsStatus`.
+    /// A skill command for the hub's library, from one of the host's clients, or one of the
+    /// host's own skills when it first links; the hub answers with
+    /// [`HubMessage::SkillWriteResult`].
+    SkillWrite(crate::SkillWrite),
     /// A message type newer than this build; skip it.
     #[serde(other, skip_serializing)]
     #[schemars(skip)]
@@ -601,6 +611,16 @@ pub enum HubMessage {
         /// The logins.
         logins: Vec<crate::ProviderLogin>,
     },
+    // Skills on the hub (#1313); see `crate::SkillsStatus`.
+    /// The hub's whole skill library, ordered by name; sent on the control connection right
+    /// after the hello and whenever it changes. The host makes its own library exactly this,
+    /// and links the enabled skills.
+    Skills {
+        /// Every skill.
+        skills: Vec<crate::HubSkill>,
+    },
+    /// How a [`HostMessage::SkillWrite`] went.
+    SkillWriteResult(crate::SkillWriteResult),
     /// Offer a run of a scheduled job. Sent only to a host its owner owns, marked 24/7, whose latest [`HostMessage::HostFacts`] meet the run's
     /// needs. The host
     /// answers [`HostMessage::AcceptRun`] or [`HostMessage::DeclineRun`]; an offer it does

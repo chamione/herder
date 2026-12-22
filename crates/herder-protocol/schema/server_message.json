@@ -3095,6 +3095,11 @@
           "description": "The host cannot get a repository from GitHub ([`HostNeed::Github`]). The message is\ngit's own words.",
           "type": "string",
           "const": "needs_github"
+        },
+        {
+          "description": "Something this needs cannot be reached now, such as the hub a host forwards a skill\nlibrary write to; nothing changed, so it may be sent again later.",
+          "type": "string",
+          "const": "unavailable"
         }
       ]
     },
@@ -4878,7 +4883,7 @@
           "type": "string"
         },
         "enabled": {
-          "description": "Whether the skill is enabled on this machine, as `set_skill_enabled` set it; a new skill\nis.",
+          "description": "Whether the skill is enabled, as `set_skill_enabled` set it: on every machine when the\nlibrary is the hub's, else on this one; a new skill is.",
           "type": "boolean"
         },
         "name": {
@@ -7412,27 +7417,9 @@
             "$ref": "#/$defs/AccountSkills"
           }
         },
-        "head": {
-          "description": "The commit the daemon's checkout is at; absent until it has one.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "last_pull": {
-          "description": "When the daemon last pulled the library, successfully or not; absent until it tried.",
-          "type": [
-            "string",
-            "null"
-          ],
-          "format": "date-time"
-        },
-        "pull_error": {
-          "description": "Why the last pull failed; absent when it succeeded.",
-          "type": [
-            "string",
-            "null"
-          ]
+        "hub": {
+          "description": "Whether the library is the hub's, shared by every machine linked to it, as on a hub and\non a host linked to one; absent while it is this machine's own.",
+          "type": "boolean"
         },
         "reload": {
           "description": "When each provider CLI on this machine picks up a change to the skills.",
@@ -7441,15 +7428,8 @@
             "$ref": "#/$defs/ProviderReload"
           }
         },
-        "repo": {
-          "description": "The library's git URL, as `set_skills_repo` set it, without any credentials it held;\nabsent while the library is the machine's own.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "skills": {
-          "description": "The library's skills at `head`, ordered by name.",
+          "description": "The library's skills, ordered by name.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/LibrarySkill"

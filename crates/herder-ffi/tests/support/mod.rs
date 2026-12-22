@@ -1,7 +1,7 @@
 //! A daemon for the bindings' tests and samples: in-process, on localhost, with one account
 //! on the fake adapter replaying `fixtures/hello.jsonl`, another replaying `fixtures/hold.jsonl`,
 //! a third replaying `fixtures/approval.jsonl`, and a git repository to create a session on,
-//! with a project skill. Its skill library is a bare repository of its own with
+//! with a project skill. Its skill library, its own, starts with
 //! [`DEMO_SKILLS`], and [`FakeDaemon::skill_source`] is a repository to import a skill from.
 //! It admits [`MAX_TURNS`] turns at once on a host that always has room otherwise, and an
 //! owner may change that limit. Adding an OpenCode account runs [`fake_login`], which logs in
@@ -27,7 +27,7 @@ use herder_daemon::terminal::Terminals;
 use herder_daemon::worktree::Worktrees;
 use herder_daemon::ws::{Host, Server, Tls};
 use herder_daemon::{Config, Fanout, session};
-use herder_protocol::{AccountId, CommandBody, HostId, Provider, Role, TurnId};
+use herder_protocol::{AccountId, Bytes, CommandBody, HostId, Provider, Role, SkillFile, TurnId};
 use herder_store::Store;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -131,7 +131,6 @@ impl FakeDaemon {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path().join("daemon");
         let app = repo(&tmp.path().join("app"), &[PROJECT_SKILL], ".claude/skills/")?;
-        let library = library(tmp.path())?;
         let skill_source = repo(&tmp.path().join("imports"), &[IMPORTED_SKILL], "")?;
         std::fs::create_dir_all(dir.join("tls"))?;
 
@@ -192,10 +191,20 @@ impl FakeDaemon {
             &sessions.providers(),
             Arc::clone(&fanout) as Arc<dyn SkillsSink>,
         )?);
-        skills
-            .command(CommandBody::SetSkillsRepo { url: library })
-            .await
-            .map_err(|err| anyhow::anyhow!("cannot set the skill library: {}", err.message))?;
+        for (name, description) in DEMO_SKILLS {
+            let md = format!("---\nname: {name}\ndescription: {description}\n---\n");
+            skills
+                .command(CommandBody::PutSkill {
+                    name: name.into(),
+                    files: vec![SkillFile {
+                        path: "SKILL.md".into(),
+                        data: Bytes(md.into_bytes()),
+                        executable: false,
+                    }],
+                })
+                .await
+                .map_err(|err| anyhow::anyhow!("cannot put a demo skill: {}", err.message))?;
+        }
         sessions.deliver_skills(skills)?;
         // The config file holds the turn limit, so the app can change it and the settings.
         let config_file = dir.join("daemon.toml");
@@ -326,19 +335,6 @@ fn repo(dir: &Path, skills: &[(&str, &str)], prefix: &str) -> Result<String> {
     dir.to_str()
         .map(str::to_owned)
         .context("the repository path is not UTF-8")
-}
-
-/// A bare repository in `tmp` with [`DEMO_SKILLS`], for the skill library to push to.
-fn library(tmp: &Path) -> Result<String> {
-    let work = repo(&tmp.join("skills-work"), &DEMO_SKILLS, "")?;
-    let bare = tmp.join("skills.git");
-    git(
-        tmp,
-        &["clone", "--quiet", "--bare", &work, &bare.to_string_lossy()],
-    )?;
-    bare.to_str()
-        .map(str::to_owned)
-        .context("the library path is not UTF-8")
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<()> {

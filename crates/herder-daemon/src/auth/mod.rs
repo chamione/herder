@@ -1799,11 +1799,9 @@ pub fn authorize(role: Role, command: &CommandBody) -> Result<(), ErrorInfo> {
     }
     let skills = matches!(
         command,
-        CommandBody::SetSkillsRepo { .. }
-            | CommandBody::PutSkill { .. }
+        CommandBody::PutSkill { .. }
             | CommandBody::DeleteSkill { .. }
             | CommandBody::ImportSkill { .. }
-            | CommandBody::PullSkills
             | CommandBody::SetSkillEnabled { .. }
     );
     if skills && role != Role::Owner {

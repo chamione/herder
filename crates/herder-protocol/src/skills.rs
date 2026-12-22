@@ -2,18 +2,25 @@
 //! provider CLIs load.
 //!
 //! The skill library is one folder per skill in each daemon's data dir, outside any worktree;
-//! the daemon links the enabled skills where each provider CLI looks for skills. Until the
-//! owner picks a git repository for it, the library is the machine's own: a write (`put_skill`,
-//! `delete_skill`, `import_skill`) commits there and goes nowhere else. Once a repository is
-//! set, the library is a checkout of it: a write commits and pushes through the one daemon it
-//! is sent to, and the client then sends `pull_skills` to its other machines. Whether a skill
-//! is enabled is kept per machine. Sessions also see the project skills checked in to their
-//! worktree and the skills in their account's own config dir.
+//! the daemon links the enabled skills where each provider CLI looks for skills. Sessions also
+//! see the project skills checked in to their worktree and the skills in their account's own
+//! config dir.
+//!
+//! A machine linked to a hub has the hub's library (`docs/specs/hub-skills.md`): the hub keeps
+//! every skill, and whether it is enabled, in its own store, and sends the whole library to
+//! each host with [`crate::HubMessage::Skills`] after the hello and whenever it changes. A host
+//! writes that copy into its data dir, and keeps serving it while the hub is unreachable. A
+//! write sent to a host (`put_skill`, `delete_skill`, `import_skill`, `set_skill_enabled`) goes
+//! on to the hub as a [`crate::HostMessage::SkillWrite`], and is answered once the hub's
+//! [`crate::HubMessage::SkillWriteResult`] says it applied; while the hub is unreachable it
+//! fails with `unavailable`. When a host first links, it uploads the skills of its own the hub
+//! lacks. A machine with no hub keeps a library of its own, whose disabled skills only it
+//! knows.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountId, Bytes, Provider, Timestamp};
+use crate::{AccountId, Bytes, ErrorInfo, Provider, Timestamp};
 
 /// Most characters a skill name may have.
 pub const MAX_SKILL_NAME_CHARS: usize = 64;
@@ -35,7 +42,7 @@ pub fn is_valid_skill_name(name: &str) -> bool {
         && !name.contains("--")
 }
 
-/// One file of a skill's folder, for `put_skill`.
+/// One file of a skill's folder, for `put_skill` and the hub's library.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SkillFile {
     /// Path within the skill's folder, `/`-separated, without `.` or `..` components, e.g.
@@ -51,21 +58,11 @@ pub struct SkillFile {
 /// The skill library as one daemon has it, and how its skills reach the provider CLIs there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SkillsStatus {
-    /// The library's git URL, as `set_skills_repo` set it, without any credentials it held;
-    /// absent while the library is the machine's own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repo: Option<String>,
-    /// The commit the daemon's checkout is at; absent until it has one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub head: Option<String>,
-    /// When the daemon last pulled the library, successfully or not; absent until it tried.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "Option<crate::TimestampSchema>")]
-    pub last_pull: Option<Timestamp>,
-    /// Why the last pull failed; absent when it succeeded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pull_error: Option<String>,
-    /// The library's skills at `head`, ordered by name.
+    /// Whether the library is the hub's, shared by every machine linked to it, as on a hub and
+    /// on a host linked to one; absent while it is this machine's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hub: bool,
+    /// The library's skills, ordered by name.
     pub skills: Vec<LibrarySkill>,
     /// When each provider CLI on this machine picks up a change to the skills.
     pub reload: Vec<ProviderReload>,
@@ -91,8 +88,8 @@ pub struct LibrarySkill {
     pub name: String,
     /// What the skill is for, from its `SKILL.md`.
     pub description: String,
-    /// Whether the skill is enabled on this machine, as `set_skill_enabled` set it; a new skill
-    /// is.
+    /// Whether the skill is enabled, as `set_skill_enabled` set it: on every machine when the
+    /// library is the hub's, else on this one; a new skill is.
     pub enabled: bool,
     /// The providers whose CLIs on this machine load the skill; empty while it is disabled.
     pub providers: Vec<Provider>,
@@ -146,4 +143,90 @@ pub enum SkillSource {
     /// The account: in the `skills` dir of the account's own config dir, where its CLI looks
     /// for the user's skills.
     Account,
+}
+
+/// A skill of the hub's library, as [`crate::HubMessage::Skills`] carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HubSkill {
+    /// The skill's name, its folder in each host's library.
+    pub name: String,
+    /// Whether the skill is enabled on every machine.
+    pub enabled: bool,
+    /// Every file of the skill's folder.
+    pub files: Vec<SkillFile>,
+    /// When the skill last changed on the hub.
+    #[schemars(with = "crate::TimestampSchema")]
+    pub updated_at: Timestamp,
+}
+
+/// A host's change to the hub's library, sent with [`crate::HostMessage::SkillWrite`] for a
+/// skill command one of its clients sent, or for its own skills when it first links. The hub
+/// takes it only from a paired host, applies it as it would the same command from its own
+/// owner, and answers every one with [`crate::HubMessage::SkillWriteResult`]; a hub older than
+/// this message skips it, so the host hears nothing back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SkillWrite {
+    /// Chosen by the host to match the answer.
+    pub request_id: u64,
+    /// The change.
+    pub write: SkillWriteBody,
+}
+
+/// The changes a host makes to the hub's library: each the client command of the same name,
+/// and the upload of a skill of the host's own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SkillWriteBody {
+    /// `put_skill`, or an `import_skill` the host already cloned.
+    Put {
+        /// The skill.
+        name: String,
+        /// Every file of the skill's folder.
+        files: Vec<SkillFile>,
+    },
+    /// `delete_skill`.
+    Delete {
+        /// The skill.
+        name: String,
+    },
+    /// `set_skill_enabled`.
+    SetEnabled {
+        /// The skill.
+        name: String,
+        /// Whether it is to be enabled.
+        enabled: bool,
+    },
+    /// A skill the host had before it linked, added unless the hub has one of that name: the
+    /// hub's copy wins. Applied either way.
+    Upload {
+        /// The skill.
+        name: String,
+        /// Every file of the skill's folder.
+        files: Vec<SkillFile>,
+        /// Whether the host had it enabled.
+        enabled: bool,
+    },
+}
+
+/// The hub's answer to a [`SkillWrite`], sent with [`crate::HubMessage::SkillWriteResult`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SkillWriteResult {
+    /// The write's `request_id`.
+    pub request_id: u64,
+    /// How it went.
+    pub outcome: SkillWriteOutcome,
+}
+
+/// How a [`SkillWrite`] went.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum SkillWriteOutcome {
+    /// The hub applied it; its new library follows with [`crate::HubMessage::Skills`].
+    Applied,
+    /// The hub refused it and changed nothing, as it would refuse the command from its own
+    /// client, such as `not_found` for a skill it does not have.
+    Refused {
+        /// Why.
+        error: ErrorInfo,
+    },
 }

@@ -1090,6 +1090,9 @@ impl Link {
             | HubMessage::RunWithdrawn { .. }
             | HubMessage::StartPlacedSession(_)
             | HubMessage::StartPersonalAgent(_)
+            // Skills on the hub land in P41.2 (#1315).
+            | HubMessage::Skills { .. }
+            | HubMessage::SkillWriteResult(_)
             | HubMessage::Unknown => {}
             // Children on other machines are taken before.
             HubMessage::SpawnChild(_)

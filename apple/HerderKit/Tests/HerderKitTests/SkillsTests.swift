@@ -3,12 +3,8 @@ import Herder
 @testable import HerderKit
 import Testing
 
-private func status(
-    repo: String? = "git@example.com:you/skills.git", head: String? = "0123456789abcdef", error: String? = nil,
-    skills: [LibrarySkill] = []
-) -> SkillsStatus {
-    SkillsStatus(repo: repo, head: head, lastPull: "2026-01-01T04:00:00Z", pullError: error, skills: skills,
-                 reload: [ProviderReload(provider: "claude", reload: .live)])
+private func status(hub: Bool = true, skills: [LibrarySkill] = []) -> SkillsStatus {
+    SkillsStatus(hub: hub, skills: skills, reload: [ProviderReload(provider: "claude", reload: .live)])
 }
 
 private func skill(_ name: String, enabled: Bool = true, providers: [Provider] = ["claude"]) -> LibrarySkill {
@@ -31,29 +27,17 @@ struct SkillLibraryTests {
         // A disabled skill reaches no CLI on its machine; the providers are every machine's.
         #expect(review.providers == ["claude"])
         #expect(library.skills[0].providers == ["claude", "codex"])
-        #expect(library.repo == "git@example.com:you/skills.git")
         #expect(library.writer == "desk")
-        #expect(library.pullable == ["desk", "laptop"])
     }
 
-    @Test func eachMachineShowsItsCheckout() throws {
+    @Test func aMachineThatHasNotReportedIsNotWrittenTo() {
         var desk = machine("desk", name: "desk", sessions: [])
-        desk.skills = status(error: "cannot fetch: connection refused")
-        var fresh = machine("fresh", name: "fresh", sessions: [])
-        fresh.skills = status(repo: nil, head: nil)
+        desk.skills = status(hub: false)
         let silent = machine("silent", name: "silent", sessions: [])
-        let library = SkillLibrary([desk, fresh, silent])
-
-        let checkout = try #require(library.checkouts.first)
-        #expect(checkout.head.map(SkillLibrary.shortHead) == "0123456")
-        #expect(checkout.lastPull == Timestamp.date("2026-01-01T04:00:00Z"))
-        #expect(checkout.pullError == "cannot fetch: connection refused")
-        #expect(library.checkouts.map(\.reported) == [true, true, false])
+        let library = SkillLibrary([desk, silent])
+        #expect(library.checkouts.map(\.reported) == [true, false])
         #expect(library.checkouts.last?.readOnlyReason == "silent hasn't reported its skills yet")
-        #expect(library.checkouts.map(\.repo) == ["git@example.com:you/skills.git", nil, nil])
-        // Writes and pulls go only through a machine with the library.
-        #expect(library.writer == "desk")
-        #expect(library.pullable == ["desk"])
+        #expect(library.writers == ["desk"])
     }
 
     @Test func aMemberSeesTheSkillsButChangesNothing() {
@@ -63,27 +47,42 @@ struct SkillLibraryTests {
         let library = SkillLibrary([shared])
         #expect(library.skills.map(\.name) == ["review-pr"])
         #expect(library.writer == nil)
-        #expect(library.setter == nil)
-        #expect(library.pullable.isEmpty)
+        #expect(library.writers.isEmpty)
         #expect(library.skills[0].machines.map(\.changeable) == [false])
         // The table shows why, not a dimmed switch.
         #expect(library.checkouts.map(\.readOnlyReason) == ["Only shared's owners can turn its skills on or off"])
     }
 
-    @Test func withoutARepositoryEachMachineIsWrittenToAndNonePulled() {
+    @Test func theHubsLibraryIsWrittenThroughOneMachineAndReachesThemAll() {
         var desk = machine("desk", name: "desk", sessions: [])
-        desk.skills = status(repo: nil, skills: [skill("notes")])
-        var laptop = machine("laptop", name: "laptop", sessions: [])
-        laptop.skills = status(repo: nil, head: nil)
-        let silent = machine("silent", name: "silent", sessions: [])
-        let library = SkillLibrary([desk, laptop, silent])
-        #expect(library.repo == nil)
-        #expect(library.writers == ["desk", "laptop"])
-        #expect(library.pullable.isEmpty)
-
-        // Once a repository is set, a write goes through one machine; the others pull it.
         desk.skills = status(skills: [skill("notes")])
-        #expect(SkillLibrary([desk, laptop]).writers == ["desk"])
+        var laptop = machine("laptop", name: "laptop", sessions: [])
+        laptop.skills = status(skills: [skill("notes")])
+        var studio = machine("studio", name: "studio", sessions: [], connection: .disconnected(error: ""))
+        studio.skills = status(skills: [skill("notes")])
+        let library = SkillLibrary([desk, laptop, studio])
+        #expect(library.hub)
+        #expect(library.status == "1 in library · synced through your hub")
+        #expect(library.writers == ["desk"])
+        // The hub applies it on every machine linked to it, the offline one too.
+        #expect(library.scope(of: "notes") == .allMachines)
+    }
+
+    @Test func withoutAHubEachMachineIsWrittenTo() {
+        var desk = machine("desk", name: "desk", sessions: [])
+        desk.skills = status(hub: false, skills: [skill("notes")])
+        var laptop = machine("laptop", name: "laptop", sessions: [])
+        laptop.skills = status(hub: false)
+        let library = SkillLibrary([desk, laptop])
+        #expect(!library.hub)
+        #expect(library.status == "1 in library · not synced")
+        #expect(library.writers == ["desk", "laptop"])
+
+        // A machine with its own library beside the hub's is written to as well.
+        desk.skills = status(skills: [skill("notes")])
+        var studio = machine("studio", name: "studio", sessions: [])
+        studio.skills = status(skills: [skill("notes")])
+        #expect(SkillLibrary([desk, laptop, studio]).writers == ["desk", "laptop"])
     }
 
     @Test func eachAccountsOwnSkillsAreListedWithItsMachine() {
@@ -103,60 +102,6 @@ struct SkillLibraryTests {
         #expect(SkillLibrary([hub]).checkouts.isEmpty)
     }
 
-    @Test func aMachineOffTheHeadMostMachinesShareIsBehind() {
-        var desk = machine("desk", name: "desk", sessions: [])
-        desk.skills = status(head: "aaaaaaa1", skills: [skill("deploy"), skill("review-pr")])
-        var studio = machine("studio", name: "studio", sessions: [])
-        studio.skills = status(head: "aaaaaaa1", skills: [skill("deploy"), skill("review-pr")])
-        var laptop = machine("laptop", name: "laptop", sessions: [])
-        laptop.skills = status(head: "bbbbbbb2", skills: [skill("deploy")])
-        let library = SkillLibrary([desk, studio, laptop])
-
-        #expect(library.head == "aaaaaaa1")
-        #expect(library.behind.map(\.hostId) == ["laptop"])
-        #expect(library.health == "laptop is behind")
-        #expect(library.status == "2 in library · synced from git · 1 machine behind")
-
-        laptop.skills = status(head: "aaaaaaa1", skills: [skill("deploy"), skill("review-pr")])
-        let synced = SkillLibrary([desk, studio, laptop])
-        #expect(synced.behind.isEmpty)
-        #expect(synced.health == "Every machine at aaaaaaa")
-        #expect(synced.status == "2 in library · synced from git")
-    }
-
-    @Test func aMachineOfflineDuringAWriteIsBehindTheWriter() {
-        var desk = machine("desk", name: "desk", sessions: [])
-        desk.skills = status(head: "new", skills: [skill("deploy")])
-        var laptop = machine("laptop", name: "laptop", sessions: [], connection: .disconnected(error: ""))
-        laptop.skills = status(head: "old")
-        let library = SkillLibrary([desk, laptop])
-        // Only connected machines say where the library is.
-        #expect(library.head == "new")
-        #expect(library.behind.map(\.hostId) == ["laptop"])
-    }
-
-    @Test func aFailedPullOrAnotherRepositoryIsSaidOnce() {
-        var desk = machine("desk", name: "desk", sessions: [])
-        desk.skills = status()
-        var laptop = machine("laptop", name: "laptop", sessions: [])
-        laptop.skills = status(head: "fedcba9876", error: "cannot fetch: connection refused")
-        var studio = machine("studio", name: "studio", sessions: [])
-        studio.skills = status(repo: "git@example.com:other/skills.git")
-        let library = SkillLibrary([desk, laptop, studio])
-        #expect(library.stuck.map(\.hostId) == ["laptop", "studio"])
-        #expect(library.health == "laptop could not pull · studio is on another repository")
-        #expect(library.status == "0 in library · synced from git · 2 machines behind")
-    }
-
-    @Test func withoutARepositoryNothingIsBehind() {
-        var desk = machine("desk", name: "desk", sessions: [])
-        desk.skills = status(repo: nil, skills: [skill("notes")])
-        let library = SkillLibrary([desk])
-        #expect(library.behind.isEmpty && library.stuck.isEmpty)
-        #expect(library.health.isEmpty)
-        #expect(library.status == "1 in library · not synced")
-    }
-
     @Test func projectSkillsAreEachProjectsOnce() {
         var desk = machine("desk", name: "desk", sessions: ["a", "b", "c"],
                            projects: [Project(projectId: "web", name: "Web", paths: [], defaultPermissionMode: nil,
@@ -168,18 +113,6 @@ struct SkillLibraryTests {
         let library = SessionSkill(name: "review-pr", description: "Review.", source: .library, path: nil)
         desk.sessionSkills = ["a": [library, deploy], "b": [deploy], "c": [library]]
         #expect(ProjectSkills.all([desk]) == [ProjectSkills(projectId: "web", name: "Web", skills: [deploy])])
-    }
-}
-
-/// A narrow page breaks the library's repository only between its parts.
-@MainActor struct SkillRepoLineTests {
-    @Test func aRepositoryBreaksOnlyAfterASlashOrColon() {
-        let broken = SkillsPage.breakingAtSlashes("git@github.com:acme-eng/skills-library.git")
-        #expect(broken.filter { $0 != "\u{2060}" && $0 != "\u{200B}" } == "git@github.com:acme-eng/skills-library.git")
-        let parts = broken.split(separator: "\u{200B}").map { $0.filter { $0 != "\u{2060}" } }
-        #expect(parts == ["git@github.com:", "acme-eng/", "skills-library.git"])
-        // Nowhere else, not even at a hyphen.
-        #expect(String(broken.unicodeScalars.map { $0 == "\u{2060}" ? "|" : Character($0) }).contains("e|-|e|n|g|/"))
     }
 }
 
@@ -239,7 +172,7 @@ struct SkillDocumentTests {
 }
 
 /// The Skills screen against fake daemons, each with its own demo library
-/// (`crates/herder-ffi/tests/support`), which the client brings onto one repository.
+/// (`crates/herder-ffi/tests/support`) and no hub, so the app writes to each.
 @MainActor
 struct SkillsFleetTests {
     private static let demo = ["release-notes", "review-pr"]
@@ -257,12 +190,10 @@ struct SkillsFleetTests {
         return (fleet, following)
     }
 
-    /// Whether every machine is on the library's repository at one commit, with `skills`.
+    /// Whether every machine has reported its library, each with exactly `skills`.
     private func inSync(_ fleet: Fleet, skills: [String]) -> Bool {
         let library = SkillLibrary(fleet.machines)
-        let heads = Set(library.checkouts.map(\.head))
-        return library.checkouts.allSatisfy { $0.repo == library.repo && $0.head != nil && $0.pullError == nil }
-            && heads.count == 1 && library.skills.map(\.name) == skills
+        return library.checkouts.allSatisfy(\.reported) && library.skills.map(\.name) == skills
             && library.skills.allSatisfy { $0.machines.count == library.checkouts.count }
     }
 
@@ -272,18 +203,16 @@ struct SkillsFleetTests {
         let b = try FakeDaemon(name: "skills-b")
         let (fleet, following) = try await follow(pairing: [a, b])
         defer { following.cancel() }
-        // Sync state: both machines end up on one repository at one commit, pulled.
         #expect(await eventually { inSync(fleet, skills: Self.demo) })
-        let synced = SkillLibrary(fleet.machines)
-        #expect(synced.checkouts.count == 2)
-        #expect(synced.checkouts.allSatisfy { $0.lastPull != nil })
-        #expect(synced.writer != nil)
+        let library = SkillLibrary(fleet.machines)
+        #expect(library.checkouts.count == 2)
+        #expect(!library.hub)
+        #expect(library.writers.count == 2)
 
-        // Add: written through one machine, pulled on the other.
+        // Add: written to each machine.
         var document = SkillDocument(name: "triage", description: "Sort new issues by area.", body: "Label each issue.")
         try await fleet.putSkill(document.name, files: document.files)
         #expect(await eventually { inSync(fleet, skills: ["release-notes", "review-pr", "triage"]) })
-        #expect(SkillLibrary(fleet.machines).checkouts.first?.head != synced.checkouts.first?.head)
 
         // Edit: the new description reaches both.
         document.description = "Sort new issues by area and urgency."
@@ -302,9 +231,6 @@ struct SkillsFleetTests {
         try await fleet.importSkill(gitURL: a.skillSource, path: "changelog")
         #expect(await eventually { inSync(fleet, skills: ["changelog", "release-notes", "review-pr"]) })
         #expect(SkillLibrary(fleet.machines).skills.first?.description == "Keep CHANGELOG.md up to date.")
-
-        // A pull answers on every machine.
-        #expect(await fleet.pullSkills().isEmpty)
     }
 
     @Test(.enabled(if: FakeDaemon.path != nil, "needs HERDER_FAKE_DAEMON"))
@@ -331,9 +257,7 @@ struct SkillsFleetTests {
         let library = SkillLibrary(member.machines)
         #expect(member.machines.first?.role == .member)
         #expect(library.writer == nil)
-        #expect(library.setter == nil)
         #expect(library.skills.allSatisfy { $0.machines.allSatisfy { !$0.changeable } })
-        #expect(library.pullable.isEmpty)
     }
 
     @Test(.enabled(if: FakeDaemon.path != nil, "needs HERDER_FAKE_DAEMON"))

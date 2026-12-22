@@ -27,7 +27,7 @@
 //! waits for Enter, then reports the account logged in. Claude Code's vendor publishes a newer
 //! release than any machine has ([`LATEST`]), and the machines have MCP servers of the user's
 //! ([`MCP_SERVERS`]): stdio and HTTP ones, a disabled one and one for a single project. Their
-//! skill library is one repository ([`SKILLS`]), with one skill turned off on `studio`.
+//! skill library holds [`SKILLS`], with one skill turned off on `studio`.
 //!
 //! The user, Tomas, owns `devbox` and `studio` and is a member on `laptop`, which Pat and Kim
 //! own. Their teammates Sam and Kim are people on the machines too ([`TEAMMATES`]).
@@ -1361,12 +1361,21 @@ impl Daemon {
             &sessions.providers(),
             Arc::clone(&fanout) as Arc<dyn SkillsSink>,
         )?);
-        skills
-            .command(CommandBody::SetSkillsRepo {
-                url: path(&origins.join("skills.git"))?,
-            })
-            .await
-            .map_err(|err| anyhow::anyhow!("cannot set the skill library: {}", err.message))?;
+        for (name, description) in SKILLS {
+            let md =
+                format!("---\nname: {name}\ndescription: {description}\n---\n\n{description}\n");
+            skills
+                .command(CommandBody::PutSkill {
+                    name: (*name).into(),
+                    files: vec![herder_protocol::SkillFile {
+                        path: "SKILL.md".into(),
+                        data: herder_protocol::Bytes(md.into_bytes()),
+                        executable: false,
+                    }],
+                })
+                .await
+                .map_err(|err| anyhow::anyhow!("cannot put a demo skill: {}", err.message))?;
+        }
         sessions.deliver_skills(skills)?;
         let resources = ResourcesConfig {
             max_turns: Some(16),
@@ -1595,28 +1604,9 @@ impl ReadHost for Steady {
     }
 }
 
-/// A bare origin per repository in [`REPOS`], each with a commit that holds a README, and the
-/// skill library's, `skills.git`, with a folder per skill in [`SKILLS`].
+/// A bare origin per repository in [`REPOS`], each with a commit that holds a README.
 fn origins(dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
-    let seed = dir.join("skills-seed");
-    std::fs::create_dir(&seed)?;
-    git(&seed, &["init", "--quiet", "--initial-branch=main"])?;
-    for (name, description) in SKILLS {
-        let folder = seed.join(name);
-        std::fs::create_dir(&folder)?;
-        std::fs::write(
-            folder.join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: {description}\n---\n\n{description}\n"),
-        )?;
-    }
-    git(&seed, &["add", "--all"])?;
-    git(&seed, &["commit", "--quiet", "-m", "Add the skills"])?;
-    let bare = dir.join("skills.git");
-    git(
-        dir,
-        &["clone", "--quiet", "--bare", &path(&seed)?, &path(&bare)?],
-    )?;
     for repo in REPOS {
         let seed = dir.join(format!("{repo}-seed"));
         std::fs::create_dir(&seed)?;

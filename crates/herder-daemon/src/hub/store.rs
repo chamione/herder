@@ -22,6 +22,9 @@
 //! as ciphertext and nonce, never in plaintext. A set granted to a host lets that host fetch
 //! its values, for its sessions or, by a separate grant, for its own use; every fetch is
 //! recorded in the audit log, without the value.
+//!
+//! The skill library every linked machine has is kept here too, a row per skill with its
+//! files ([`HubStore::skills`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -41,6 +44,7 @@ pub(crate) mod agent_chats;
 mod personal_agent;
 mod schedules;
 mod secrets;
+mod skills;
 mod trackers;
 mod usage;
 
@@ -408,6 +412,15 @@ CREATE TABLE task_runs (
     by_hand    INTEGER NOT NULL,
     retry_of   TEXT,
     pr_url     TEXT
+) STRICT;
+",
+    // Skills on the hub (#1313): the library every linked machine has.
+    "
+CREATE TABLE skills (
+    name       TEXT NOT NULL PRIMARY KEY,
+    files      TEXT NOT NULL,
+    enabled    INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
 ) STRICT;
 ",
 ];

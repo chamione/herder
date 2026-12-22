@@ -18,7 +18,7 @@ enum SkillsTab: String, Hashable, CaseIterable {
     var about: String {
         switch self {
         case .library:
-            "Every machine keeps the library and gives the skills it has on to the agents it runs. A switch turns a skill on or off on one machine."
+            "Your hub keeps the library for every machine linked to it; a machine without one keeps its own. Each machine gives the skills that are on to the agents it runs, and a switch turns a skill on or off wherever its library reaches."
         case .account:
             "The skills in each account's own folder, such as ~/.claude/skills. Change them with that account's CLI."
         case .project:
@@ -28,10 +28,9 @@ enum SkillsTab: String, Hashable, CaseIterable {
 }
 
 /// Skills, in three tabs. **Library**: every skill with the providers it reaches and a switch
-/// per machine, then one line on how the machines' copies of the library stand. **Accounts**:
+/// per machine, then one line on whether the library is synced through the hub. **Accounts**:
 /// the skills in each account's own folder. **Projects**: the skills checked in to a project.
-/// Owners add, import, replace and delete skills (`SkillActions`) and sync the library through a
-/// git repository; members only look.
+/// Owners add, import, replace and delete skills (`SkillActions`); members only look.
 // screen: skills
 struct SkillsView: View {
     let fleet: Fleet
@@ -51,7 +50,7 @@ struct SkillsView: View {
             SkillActions(fleet: fleet, sheet: $sheet)
             #endif
         }
-        .refreshable { await SkillActions.pull(fleet) }
+        .refreshable { fleet.wake() }
     }
 }
 
@@ -62,8 +61,6 @@ struct SkillsPage: View {
     var session: SessionKey?
     @State private var tab = SkillsTab.library
     @State private var removal: DestructiveAction?
-    @State private var syncing = false
-    @State private var repoURL = ""
     @State private var projectId: ProjectId?
 
     var body: some View {
@@ -117,7 +114,12 @@ struct SkillsPage: View {
                 SortableTable("skills.library", rows: library.skills, sortedBy: TableSort(column: "Skill"),
                               columns: columns(library))
             }
-            if library.repo == nil { setup(library) } else { health(library) }
+            if library.hub {
+                Label("Synced through your hub", systemImage: Switcher.hubSymbol)
+                    .font(Theme.meta).foregroundStyle(Theme.secondary)
+            } else {
+                Text("Each machine keeps its own copy.").font(Theme.meta).foregroundStyle(Theme.secondary)
+            }
             if library.writer == nil {
                 Label(library.checkouts.contains(where: \.owner) ? "Connect a machine you own to change the library."
                                                                  : "Only a machine's owners can change its library.",
@@ -127,15 +129,11 @@ struct SkillsPage: View {
         }
     }
 
-    /// Deleting `skill`: where from, and whether the repository keeps it.
+    /// Deleting `skill`: where from.
     func deletion(_ skill: SkillLibrary.Skill, _ library: SkillLibrary) -> DestructiveAction {
-        var consequences = ["Its folder and every file in it are deleted."]
-        if let repo = library.repo {
-            consequences.append("The deletion is pushed to \(repo), so every machine that pulls it loses the skill.")
-        }
-        return DestructiveAction(
+        DestructiveAction(
             verb: "Delete", object: "skill", identity: skill.name, scope: library.scope(of: skill.name),
-            consequences: consequences, recovery: library.repo.map { "Restore it from \($0)'s history." },
+            consequences: ["Its folder and every file in it are deleted."],
             irreversible: "Its instructions and files are gone. To use it again, you have to write it again."
         ) {
             do {
@@ -163,10 +161,9 @@ struct SkillsPage: View {
                                     : skill.providers.map(ModelCatalog.providerName).joined(separator: ", "))
             },
         ]
-        let behind = Set(library.behind.map(\.hostId))
         for checkout in library.checkouts {
             columns.append(SortableColumn(checkout.name, width: 84, alignment: .center) { skill in
-                MachineCell(skill: skill, checkout: checkout, behind: behind.contains(checkout.hostId)) { enabled in
+                MachineCell(skill: skill, checkout: checkout) { enabled in
                     run("Could not turn \(skill.name) \(enabled ? "on" : "off")") {
                         try await fleet.setSkillEnabled(skill.name, enabled, on: checkout.hostId)
                     }
@@ -174,83 +171,6 @@ struct SkillsPage: View {
             })
         }
         return columns
-    }
-
-    /// The library's sync: its repository and how the machines stand, in one line; a machine
-    /// that could not pull says why.
-    private func health(_ library: SkillLibrary) -> some View {
-        let off = !library.behind.isEmpty || !library.stuck.isEmpty
-        return VStack(alignment: .leading, spacing: Space.p8) {
-            // The page's Pull does the work; this line only says how the machines stand. Where it
-            // does not fit, the repository and the health each take their own lines, wrapped.
-            let repo = Text(Self.breakingAtSlashes(library.repo ?? "")).font(Theme.monoSmall)
-                .foregroundStyle(Theme.secondary).textSelection(.enabled)
-            let health = Text(library.health).foregroundStyle(off ? Theme.text : Theme.secondary)
-            let glyph = Image(systemName: "arrow.triangle.branch").foregroundStyle(Theme.tertiary)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Space.p6) {
-                    glyph
-                    repo.fixedSize()
-                    Text("·").foregroundStyle(Theme.tertiary)
-                    health.fixedSize()
-                }
-                HStack(alignment: .firstTextBaseline, spacing: Space.p6) {
-                    glyph
-                    VStack(alignment: .leading, spacing: Space.p2) {
-                        repo.fixedSize(horizontal: false, vertical: true)
-                        health.fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            .font(Theme.meta)
-            ForEach(library.stuck.filter { $0.pullError != nil }) { checkout in
-                Callout(.danger, title: "\(checkout.name) could not pull", message: checkout.pullError ?? "")
-            }
-        }
-    }
-
-    /// `repo` breaking only after a "/" or ":", so a narrow page never splits a name in it:
-    /// "git@github.com:" / "acme/" / "skills.git".
-    static func breakingAtSlashes(_ repo: String) -> String {
-        var out = ""
-        for character in repo {
-            if !out.isEmpty, !out.hasSuffix("\u{200B}") { out += "\u{2060}" }
-            out.append(character)
-            if character == "/" || character == ":" { out += "\u{200B}" }
-        }
-        return out
-    }
-
-    /// While each machine keeps its own library: one line, and syncing it through a git
-    /// repository behind it.
-    @ViewBuilder private func setup(_ library: SkillLibrary) -> some View {
-        HStack(spacing: Space.p8) {
-            Text("Each machine keeps its own copy.").font(Theme.meta).foregroundStyle(Theme.secondary)
-            if library.setter != nil && !syncing {
-                Button("Sync with Git…") { syncing = true }.buttonStyle(.ghost).controlSize(.small).fixedSize()
-            }
-        }
-        if syncing, let setter = library.setter {
-            FormField(label: "Git repository",
-                      help: "Every machine clones it with its own git access, then pulls what the others push.") {
-                HStack(spacing: Space.p8) {
-                    TextInput(placeholder: "git@github.com:you/skills.git", text: $repoURL, mono: true)
-                        .accessibilityIdentifier("skills-repo-url")
-                    Button("Sync") {
-                        let url = repoURL.trimmingCharacters(in: .whitespaces)
-                        Task {
-                            do { try await fleet.setSkillsRepo(url, on: setter) } catch {
-                                fleet.toast = .failure("Could not sync with \(url)", error)
-                            }
-                        }
-                    }
-                    .buttonStyle(.secondary)
-                    .disabled(repoURL.trimmingCharacters(in: .whitespaces).isEmpty)
-                    Button("Cancel") { syncing = false }.buttonStyle(.ghost)
-                }
-            }
-            .frame(maxWidth: 560)
-        }
     }
 
     // MARK: Accounts and projects
@@ -306,18 +226,13 @@ struct SkillsPage: View {
     }
 }
 
-/// The Skills page's actions: **Pull** once there is a repository, **Import** and **New skill**
-/// for an owner.
+/// The Skills page's actions: **Import** and **New skill** for an owner.
 struct SkillActions: View {
     let fleet: Fleet
     @Binding var sheet: AppSheet?
 
     var body: some View {
         let library = SkillLibrary(fleet.machines)
-        if library.repo != nil {
-            button("Pull", symbol: "arrow.down.circle") { Task { await Self.pull(fleet) } }
-                .disabled(library.pullable.isEmpty)
-        }
         if library.writer != nil {
             button("Import", symbol: "square.and.arrow.down") { sheet = .importSkill }
             button("New skill", symbol: "plus", prominent: true) { sheet = .skill(.new) }
@@ -331,14 +246,6 @@ struct SkillActions: View {
         #else
         PaneButton(title: title, symbol: symbol, prominent: prominent, action: action)
         #endif
-    }
-
-    /// Pulls the library on every machine that can; what failed shows as a toast.
-    static func pull(_ fleet: Fleet) async {
-        let failures = await fleet.pullSkills()
-        if !failures.isEmpty {
-            fleet.toast = Toast(text: "Could not pull the skills", detail: failures.joined(separator: "\n"), failed: true)
-        }
     }
 }
 
@@ -361,12 +268,10 @@ private struct SkillLabel: View {
 }
 
 /// A skill's cell in a machine's column: its switch there, or "On" / "Off" with the reason when
-/// the user can't change it there; "Behind" when the machine has not pulled it yet; a dash when
-/// the machine does not have it.
+/// the user can't change it there; a dash when the machine does not have it.
 private struct MachineCell: View {
     let skill: SkillLibrary.Skill
     let checkout: SkillLibrary.Checkout
-    let behind: Bool
     let setEnabled: (Bool) -> Void
 
     var body: some View {
@@ -386,9 +291,6 @@ private struct MachineCell: View {
             .labelsHidden()
             .controlSize(.small)
             .accessibilityIdentifier("skill-\(skill.name)-\(checkout.hostId)")
-        } else if behind {
-            Badge("Behind", tone: .warning)
-                .help("\(checkout.name) has not pulled \(skill.name) yet")
         } else {
             Text("—").foregroundStyle(Theme.tertiary)
                 .help("Not on \(checkout.name)")
@@ -475,7 +377,6 @@ struct SkillEditorSheet: View {
         return DestructiveAction(
             verb: "Replace", object: "skill", identity: name, scope: library.scope(of: name), preposition: "on",
             consequences: ["Its instructions become the ones written here.", "Its other files are deleted."],
-            recovery: library.repo.map { "Restore the old version from \($0)'s history." },
             irreversible: "Its current instructions and files are gone. To use them again, you have to write them again."
         ) {
             do {
@@ -584,7 +485,6 @@ struct SkillImportSheet: View {
         return DestructiveAction(
             verb: "Replace", object: "skill", identity: name, scope: library.scope(of: name), preposition: "on",
             consequences: ["Its files become the \(files.count) in \(folder?.lastPathComponent ?? "the folder"); the others are deleted."],
-            recovery: library.repo.map { "Restore the old version from \($0)'s history." },
             irreversible: "Its current instructions and files are gone. To use them again, you have to write them again."
         ) {
             do {

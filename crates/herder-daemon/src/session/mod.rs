@@ -1243,11 +1243,9 @@ impl SessionManager {
                     "this daemon cannot back up to a hub",
                 ));
             }
-            command @ (CommandBody::SetSkillsRepo { .. }
-            | CommandBody::PutSkill { .. }
+            command @ (CommandBody::PutSkill { .. }
             | CommandBody::DeleteSkill { .. }
             | CommandBody::ImportSkill { .. }
-            | CommandBody::PullSkills
             | CommandBody::SetSkillEnabled { .. }) => {
                 let skills = self.inner.skills.get().ok_or_else(|| {
                     error(ErrorCode::Unsupported, "this daemon has no skill library")
@@ -1963,12 +1961,12 @@ impl SessionManager {
         Ok(())
     }
 
-    /// Pulls the skill library in the background, as when a client opens; the change arrives
-    /// as a `skills_status`.
+    /// Publishes the skill library afresh in the background, as when a client opens; it
+    /// arrives as a `skills_status`.
     pub fn refresh_skills(&self) {
         if let Some(skills) = self.inner.skills.get() {
             let skills = Arc::clone(skills);
-            tokio::spawn(async move { skills.pull().await });
+            tokio::spawn(async move { skills.refresh().await });
         }
     }
 

@@ -19,6 +19,8 @@ mod personal_agent;
 mod placement;
 #[path = "protocol/schedules.rs"]
 mod schedules;
+#[path = "protocol/skills.rs"]
+mod skills;
 #[path = "protocol/trackers.rs"]
 mod trackers;
 
@@ -892,9 +894,6 @@ fn client_fixtures() -> Vec<ClientMessage> {
         command(CommandBody::UpdateDaemon {
             when: UpdateWhen::Now,
         }),
-        command(CommandBody::SetSkillsRepo {
-            url: "git@github.com:you/herder-skills.git".into(),
-        }),
         command(CommandBody::PutSkill {
             name: "release-notes".into(),
             files: vec![
@@ -921,7 +920,6 @@ fn client_fixtures() -> Vec<ClientMessage> {
             git_url: "https://github.com/you/one-skill".into(),
             path: None,
         }),
-        command(CommandBody::PullSkills),
         command(CommandBody::SetSkillEnabled {
             name: "release-notes".into(),
             enabled: false,
@@ -2505,6 +2503,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
         ErrorCode::AssertionRequired,
         ErrorCode::NeedsDeveloperTools,
         ErrorCode::NeedsGithub,
+        ErrorCode::Unavailable,
     ] {
         let error = ErrorInfo {
             code,
@@ -2634,24 +2633,17 @@ fn fleet_fixtures() -> Vec<ServerMessage> {
     ]
 }
 
-/// Skill library states, from none set to one with a failed pull, and session skills of
-/// every source.
+/// Skill library states, a machine's own and the hub's, and session skills of every source.
 fn skill_fixtures() -> Vec<ServerMessage> {
     vec![
         ServerMessage::SkillsStatus(SkillsStatus {
-            repo: None,
-            head: None,
-            last_pull: None,
-            pull_error: None,
+            hub: false,
             skills: Vec::new(),
             reload: Vec::new(),
             accounts: Vec::new(),
         }),
         ServerMessage::SkillsStatus(SkillsStatus {
-            repo: Some("https://github.com/you/herder-skills".into()),
-            head: Some("4f2c1e9a".into()),
-            last_pull: Some(at()),
-            pull_error: Some("could not resolve host: github.com".into()),
+            hub: true,
             skills: vec![
                 LibrarySkill {
                     name: "release-notes".into(),
@@ -3572,10 +3564,6 @@ fn skills_wire_shape() {
     );
     let file: SkillFile = serde_json::from_value(json!({"path": "a.md", "data": ""})).unwrap();
     assert!(!file.executable);
-    assert_eq!(
-        serde_json::to_value(command(CommandBody::PullSkills)).unwrap()["body"],
-        json!({"type": "pull_skills"})
-    );
 
     let status: ServerMessage = serde_json::from_value(json!({
         "type": "skills_status", "skills": [], "reload": [],
@@ -3584,10 +3572,7 @@ fn skills_wire_shape() {
     let ServerMessage::SkillsStatus(status) = status else {
         panic!("expected a skills status");
     };
-    assert_eq!(
-        (status.repo, status.head, status.last_pull),
-        (None, None, None)
-    );
+    assert!(!status.hub);
     assert!(status.accounts.is_empty());
     let skills: ServerMessage = serde_json::from_value(json!({
         "type": "session_skills", "session_id": "s", "skills": [
@@ -4606,6 +4591,7 @@ fn host_fixtures() -> Vec<HostMessage> {
     messages.extend(bot_agents::host());
     messages.extend(personal_agent::host());
     messages.extend(placement::host());
+    messages.extend(skills::host());
     messages
 }
 
@@ -4811,6 +4797,7 @@ fn hub_fixtures() -> Vec<HubMessage> {
     }));
     messages.extend(personal_agent::hub());
     messages.extend(placement::hub());
+    messages.extend(skills::hub());
     messages
 }
 
