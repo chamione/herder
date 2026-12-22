@@ -204,6 +204,46 @@ The owner has not reviewed these yet. Change them here before they are built:
 - A failed poll's error is kept in memory and shown as the integration's `error`. A
   connection's `error` is kept in the store.
 
+### Decided in P42.2
+
+- **Where the secrets live.** Everything the hub signs in to trackers with is a hub secret in
+  the `trackers` secret set. No host can be granted that set (`grant_secret_set` refuses it,
+  and a host's fetch never resolves a secret in it), so no value in it leaves the hub.
+- **The owner's OAuth apps.** The owner puts each app's client id and secret in the `trackers`
+  set as `BASECAMP_CLIENT_ID` and `BASECAMP_CLIENT_SECRET` (a 37signals Launchpad app), and
+  `JIRA_CLIENT_ID` and `JIRA_CLIENT_SECRET` (an Atlassian OAuth 2.0 (3LO) app with the Jira
+  API's `read:jira-work`, `write:jira-work` and `read:jira-user` scopes). Both apps register
+  one callback: the hub's public address followed by `/trackers/callback`, such as
+  `https://hub.example.com/trackers/callback`. Without the app, `connect_tracker` with OAuth
+  is refused with `unsupported`, naming these secrets.
+- **The public address** is the web artifacts' public URL, and the hub serves the callback on
+  that listener. OAuth is refused with `unsupported` while web artifacts are off.
+- **Authorize.** The hub makes a random `state` for each `connect_tracker`, bound to the
+  tracker, the scope and the person who asked. It is kept in memory, is good for 10 minutes
+  and is used once; a hub restart forgets it. The callback needs no signed-in browser: the
+  state says whose connection it is. The browser shows a page that says it is connected, or
+  why not.
+- **What a connection records.** For Basecamp: the first Basecamp 4 (`bc3`) account of the
+  login, its name as the site, and the person `my/profile.json` names. For Jira: the first
+  site `accessible-resources` lists, its host as the site, and the account `myself` names.
+- **Tokens.** The hub writes each connection's tokens as one secret it names itself:
+  `<TRACKER>_PROJECT_TOKENS` for the project connection, and `<TRACKER>_TOKENS_<hash>` for a
+  person's own, the hash being the first 8 bytes of the SHA-256 of their person id. The secret
+  also holds the Basecamp account id or the Jira cloud id. A project connection replaced by
+  another owner's deletes the old tokens.
+- **A Jira API token** is checked with Jira's `myself` before the connection is recorded, and
+  refused with `bad_request` if Jira does not accept it. The token then **moves** into the
+  connection's secret in the `trackers` set, and the secret the owner named is deleted, so the
+  token is in no set a host could be granted.
+- **Refresh.** `Trackers::credential(tracker, scope, person)` in
+  `herder-daemon/src/trackers/auth.rs` is how the hub gets a working credential. It refreshes
+  an access token that expires within 5 minutes; one refresh runs at a time, since Atlassian
+  rotates refresh tokens. Only a refusal from the tracker (a 4xx answer) marks the
+  connection's `error`. A tracker that cannot be reached, or answers 5xx, fails that call and
+  is tried again next time. A connection with an `error` is not tried again until it is
+  connected anew.
+- **Disconnect** deletes the connection and its tokens' secret, API tokens included.
+
 ## Work items
 
 | Item | Scope |

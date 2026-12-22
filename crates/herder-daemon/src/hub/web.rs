@@ -38,6 +38,8 @@ pub(crate) struct WebState {
     checks: Mutex<HashSet<String>>,
     /// Who has each artifact open in the viewer.
     presence: Presence,
+    /// The hub's sign-ins to Basecamp and Jira, whose OAuth callback this serves.
+    pub(super) trackers: OnceLock<Arc<crate::trackers::auth::Trackers>>,
 }
 
 impl WebState {
@@ -195,6 +197,17 @@ async fn route(
             }
             StatusCode::INTERNAL_SERVER_ERROR
         }
+        (crate::trackers::auth::CALLBACK_PATH, &Method::GET)
+            if let Some(trackers) = state.trackers.get() =>
+        {
+            let trackers = Arc::clone(trackers);
+            let query = request.uri().query().unwrap_or("").to_owned();
+            match tokio::task::spawn_blocking(move || trackers.callback(&query)).await {
+                Ok(outcome) => return Ok(tracker_page(outcome)),
+                Err(err) => warn!("a tracker's OAuth callback stopped: {err}"),
+            }
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
         ("/icon.png", &Method::GET | &Method::HEAD) => {
             use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
             let headers = response.headers_mut();
@@ -249,6 +262,31 @@ async fn route(
         _ => StatusCode::NOT_FOUND,
     };
     Ok(response)
+}
+
+/// The page a browser comes back to from a tracker's sign-in: connected, or why not.
+fn tracker_page(
+    outcome: std::result::Result<herder_protocol::Tracker, String>,
+) -> Response<Full<Bytes>> {
+    match outcome {
+        Ok(tracker) => {
+            let name = crate::trackers::auth::name(tracker);
+            super::sign_in::page(
+                StatusCode::OK,
+                &format!("{name} is connected"),
+                &format!(
+                    "<p>herder now works with your {name} account. You can close this tab.</p>"
+                ),
+                false,
+            )
+        }
+        Err(why) => super::sign_in::page(
+            StatusCode::BAD_REQUEST,
+            "Not connected",
+            &format!("<p>{}</p>", escape(&why)),
+            false,
+        ),
+    }
 }
 
 /// Answers a viewer's check-in on artifact `id`: `POST /a/{id}/presence` with its token as the
@@ -1224,6 +1262,30 @@ mod tests {
                 .await
                 .starts_with("HTTP/1.1 404")
         );
+        shutdown.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_trackers_callback_with_an_unknown_state_connects_nothing() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let shutdown = CancellationToken::new();
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::super::HubStore::open(dir.path().join("hub.db")).unwrap();
+        let state = Arc::new(WebState::default());
+        let _ = state
+            .trackers
+            .set(Arc::new(crate::trackers::auth::Trackers::new(
+                Arc::new(Mutex::new(store)),
+                None,
+            )));
+        let task = tokio::spawn(serve(listener, state, shutdown.clone()));
+        let page = request(addr, "GET", "/trackers/callback?state=%3Cforged%3E&code=c").await;
+        assert!(page.starts_with("HTTP/1.1 400"));
+        assert!(page.contains("Not connected"));
+        assert!(page.contains("unknown, used or expired"));
+        assert!(!page.contains("<forged>"));
         shutdown.cancel();
         task.await.unwrap();
     }

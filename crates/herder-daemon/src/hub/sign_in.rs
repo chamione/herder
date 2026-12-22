@@ -269,7 +269,12 @@ fn start_button(label: &str) -> String {
 }
 
 /// A sign-in page titled `title` around `body`, reloading itself while it `waits`.
-fn page(status: StatusCode, title: &str, body: &str, waits: bool) -> Response<Full<Bytes>> {
+pub(super) fn page(
+    status: StatusCode,
+    title: &str,
+    body: &str,
+    waits: bool,
+) -> Response<Full<Bytes>> {
     let refresh = if waits {
         format!("<meta http-equiv='refresh' content='{POLL_SECS}'>")
     } else {
