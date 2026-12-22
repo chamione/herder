@@ -450,6 +450,23 @@ Back the key up with the volume: the values stored under it cannot be read witho
 hub started with another key hands none of them out. It is not a `daemon.toml` key, so no
 client can read or change it.
 
+### Basecamp and Jira sign-ins
+
+The `trackers` set holds what the hub signs in to Basecamp and Jira with. No host can be
+granted it. To connect with OAuth, register your own app with each tracker, with the hub's web
+artifacts public URL followed by `/trackers/callback` as its callback (for example
+`https://hub.example.com/trackers/callback`), and put its client id and secret in the set:
+
+- Basecamp: a 37signals Launchpad app (launchpad.37signals.com/integrations), as
+  `BASECAMP_CLIENT_ID` and `BASECAMP_CLIENT_SECRET`.
+- Jira: an Atlassian OAuth 2.0 (3LO) app (developer.atlassian.com/console/myapps) with the
+  Jira API's `read:jira-work`, `write:jira-work` and `read:jira-user` scopes, as
+  `JIRA_CLIENT_ID` and `JIRA_CLIENT_SECRET`.
+
+The hub keeps each connection's tokens in the same set, refreshes them, and deletes them when
+the connection is removed. A Jira API token for the project connection needs no app: put it
+as a secret in any set and name it when connecting. The hub moves it into `trackers`.
+
 ## Push notifications
 
 The hub tells the herder app on iPhone (and, through it, the Apple Watch) when a session needs

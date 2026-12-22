@@ -113,7 +113,7 @@ pub use replicator::{Replicator, WakeOnEvent};
 pub use retention::{Admin, Forgot, PRUNE_EVERY};
 pub use schedules::{Clock, LEASE, RENEW_EVERY};
 pub use secrets::{KEY_ENV as SECRETS_KEY_ENV, SecretsKey};
-pub use store::{HostRecord, HubStore, Kept, Outcome};
+pub use store::{HostRecord, HubStore, Kept, Outcome, Result as StoreResult, TrackerLink};
 
 use crate::auth::{self, Auth};
 use crate::config::Retention;
@@ -258,6 +258,8 @@ impl Server {
         if let Err(err) = carried {
             warn!("{err:#}");
         }
+        let web = Arc::new(web::WebState::default());
+        let _ = web.trackers.set(Arc::clone(fleet.trackers()));
         Self {
             shared: Arc::new(Shared {
                 tls,
@@ -276,7 +278,7 @@ impl Server {
                 host_id,
                 cloudflare_relay,
                 pusher,
-                web: Arc::default(),
+                web,
                 schedules,
                 children,
                 session_messages: hub_sessions::SessionMessages::default(),

@@ -244,6 +244,14 @@ pub(super) async fn command(
             host_use,
             ..
         } => {
+            if set == crate::trackers::auth::SECRET_SET {
+                return Err(error(
+                    ErrorCode::BadRequest,
+                    format!(
+                        "the set {set} holds the hub's own tracker sign-ins, which no host gets"
+                    ),
+                ));
+            }
             let granted = {
                 let (set, host_id) = (set.clone(), host_id.clone());
                 run(store, move |store| {
@@ -522,6 +530,30 @@ mod tests {
             .unwrap();
         assert_ne!(again.nonce, sealed.nonce);
         assert_ne!(again.ciphertext, sealed.ciphertext);
+    }
+
+    #[tokio::test]
+    async fn the_hubs_tracker_sign_ins_are_granted_to_no_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Mutex::new(
+            HubStore::open(dir.path().join("hub.db")).unwrap(),
+        ));
+        let key = Arc::new(key(7));
+        for host_use in [false, true] {
+            let refused = command(
+                &store,
+                Some(&key),
+                CommandBody::GrantSecretSet {
+                    set: crate::trackers::auth::SECRET_SET.into(),
+                    host_id: HostId::new("devbox"),
+                    host_use,
+                    assertion: None,
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(refused.code, ErrorCode::BadRequest);
+        }
     }
 
     #[test]

@@ -156,7 +156,7 @@ impl Jira {
     }
 
     /// The API with OAuth calls sent through `oauth_api` (`OAUTH_API` but in tests).
-    fn at(oauth_api: &str, auth: Auth) -> Self {
+    pub fn at(oauth_api: &str, auth: Auth) -> Self {
         let base = match &auth {
             Auth::OAuth { cloud_id, .. } => {
                 format!("{}/ex/jira/{cloud_id}", oauth_api.trim_end_matches('/'))
@@ -169,6 +169,12 @@ impl Jira {
             .build()
             .into();
         Self { base, auth, agent }
+    }
+
+    /// The account the connection signs in as.
+    pub fn myself(&self) -> Result<User, Error> {
+        let answer = self.call("GET", "/rest/api/3/myself", None)?;
+        user_of(&answer).ok_or_else(|| Error::Malformed("the account has no accountId".into()))
     }
 
     /// The open issues assigned to the connection's account, across every project it sees,

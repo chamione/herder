@@ -297,10 +297,17 @@ impl HubStore {
                      JOIN secret_grants g
                          ON g.set_name = s.set_name AND g.host_id = ?1 AND g.host_use = ?4
                      WHERE s.name = ?2 AND (?3 IS NULL OR s.set_name = ?3)
+                         AND s.set_name != ?5
                      ORDER BY s.set_name",
                 )?
                 .query_map(
-                    params![host.as_str(), secret.name, secret.set, host_use],
+                    params![
+                        host.as_str(),
+                        secret.name,
+                        secret.set,
+                        host_use,
+                        crate::trackers::auth::SECRET_SET
+                    ],
                     |row| {
                         Ok((
                             row.get(0)?,

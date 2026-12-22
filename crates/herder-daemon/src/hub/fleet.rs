@@ -66,6 +66,8 @@ pub(crate) struct Fleet {
     placements: Arc<super::placements::Placements>,
     /// Each person's personal agent.
     agents: Arc<super::personal_agents::PersonalAgents>,
+    /// The hub's sign-ins to Basecamp and Jira.
+    trackers: Arc<crate::trackers::auth::Trackers>,
 }
 
 /// How often at most clients get the hub's status.
@@ -86,6 +88,10 @@ impl Fleet {
             Arc::clone(&auth),
             Arc::clone(&store),
         ));
+        let trackers = Arc::new(crate::trackers::auth::Trackers::new(
+            Arc::clone(&store),
+            secrets_key.clone(),
+        ));
         Self {
             store,
             fanout,
@@ -102,7 +108,13 @@ impl Fleet {
             schedules,
             placements,
             agents,
+            trackers,
         }
+    }
+
+    /// The hub's sign-ins to Basecamp and Jira.
+    pub(crate) fn trackers(&self) -> &Arc<crate::trackers::auth::Trackers> {
+        &self.trackers
     }
 
     /// Each person's personal agent.
@@ -674,12 +686,21 @@ impl Backend for Fleet {
             | CommandBody::CancelPlacement { .. } => {
                 return self.schedule_command(by, command).await;
             }
-            // Basecamp and Jira tasks are not run yet (P42.2 to P42.6).
             CommandBody::GetTrackerIntegration { .. }
             | CommandBody::SetTrackerIntegration { .. }
             | CommandBody::ConnectTracker { .. }
-            | CommandBody::DisconnectTracker { .. }
-            | CommandBody::ListTrackerProjects { .. }
+            | CommandBody::DisconnectTracker { .. } => {
+                let Some(person) = self.auth.person_of(by) else {
+                    return Err(error(
+                        ErrorCode::Forbidden,
+                        "tracker connections are a person's; this device signs in as nobody".into(),
+                    ));
+                };
+                let public_url = self.web.get().and_then(|web| web.public_url());
+                return self.trackers.command(person, command, public_url).await;
+            }
+            // Basecamp and Jira tasks are not run yet (P42.5 and P42.6).
+            CommandBody::ListTrackerProjects { .. }
             | CommandBody::GetTaskSettings { .. }
             | CommandBody::SetTaskSettings { .. }
             | CommandBody::ListTasks

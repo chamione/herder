@@ -248,6 +248,13 @@ impl WebAdmin {
         Ok(())
     }
 
+    /// The hub's public address, while web artifacts are on.
+    pub(crate) fn public_url(&self) -> Option<url::Url> {
+        self.state
+            .artifacts()
+            .map(|artifacts| artifacts.origin().clone())
+    }
+
     fn published(&self) -> Result<Arc<Artifacts>, ErrorInfo> {
         self.state.artifacts().ok_or_else(|| {
             error(

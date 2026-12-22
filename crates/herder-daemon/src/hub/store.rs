@@ -49,6 +49,7 @@ mod trackers;
 mod usage;
 
 pub use secrets::{Grant, Sealed, SecretUse, SetDeleted};
+pub use trackers::TrackerLink;
 
 /// Migration `i` takes the schema from version `i` to `i + 1`. Append only.
 const MIGRATIONS: &[&str] = &[
@@ -2193,6 +2194,33 @@ mod tests {
         // Reopening migrates nothing twice.
         drop(store);
         HubStore::open(&path).unwrap();
+    }
+
+    #[test]
+    fn no_host_resolves_the_hubs_tracker_sign_ins_even_if_granted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HubStore::open(dir.path().join("hub.db")).unwrap();
+        // A grant from before the set was the hub's own.
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO hosts (host_id, device_id, host_name, seen_at)
+                     VALUES ('devbox', 'device', 'devbox', '2027-01-15T08:00:00Z');
+                 INSERT INTO secret_sets VALUES ('trackers', '2027-01-15T08:00:00Z');
+                 INSERT INTO secrets VALUES ('trackers', 'JIRA_PROJECT_TOKENS', '', x'00',
+                     x'01', '2027-01-15T08:00:00Z');
+                 INSERT INTO secret_grants VALUES ('trackers', 'devbox', 0),
+                     ('trackers', 'devbox', 1);",
+            )
+            .unwrap();
+        for host_use in [false, true] {
+            for name in ["JIRA_PROJECT_TOKENS", "trackers/JIRA_PROJECT_TOKENS"] {
+                let resolved = store
+                    .resolve_secrets(&HostId::new("devbox"), host_use, &[name.parse().unwrap()])
+                    .unwrap();
+                assert!(resolved.is_err(), "{name} resolved");
+            }
+        }
     }
 
     #[test]
