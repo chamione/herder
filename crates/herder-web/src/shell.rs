@@ -1,14 +1,18 @@
 //! The window once signed in: the sidebar beside the content, as the Mac's. A narrow window,
 //! a phone's, folds the panes: the content alone, with Back to the sidebar.
 
-use herder_protocol::{AccountId, HostId};
+use herder_protocol::{AccountId, HostId, ScheduleId};
 use leptos::prelude::*;
 
 use crate::app::Ctx;
 use crate::board::{Board, TaskRow};
 use crate::fleet::{self, Kind, Place, Reach, Target};
+use crate::hub;
+use crate::hub_page_view::HubPage;
+use crate::hub_view::{Hub, HubLinks};
 use crate::integrations::shows_integrations;
 use crate::integrations_view::IntegrationsPage;
+use crate::jobs_view::{JobPage, JobsCtx, JobsPage, ScheduledJobsHubs};
 use crate::machine_view::MachinePage;
 use crate::new_session::{DraftSession, NewSession};
 use crate::providers_view::{AccountPage, Providers};
@@ -45,6 +49,14 @@ enum Page {
     Skills,
     /// The keyboard shortcuts.
     Shortcuts,
+    /// The hubs, their machines, and what needs you.
+    Hub,
+    /// A hub's page.
+    HubOf(HostId),
+    /// Scheduled jobs: every hub's, or one hub's.
+    Jobs(Option<HostId>),
+    /// A job of a hub.
+    Job(HostId, ScheduleId),
 }
 
 /// The window: sidebar and content.
@@ -56,6 +68,7 @@ pub fn Shell(ctx: Ctx) -> impl IntoView {
     let content = RwSignal::new(true);
     let machines = ctx.machines;
     let ctx_full = ctx.clone();
+    let ctx_sidebar = ctx.clone();
     let places = Memo::new(move |_| machines.with(|machines| fleet::places(machines)));
     let open = Callback::new(move |to: Page| {
         page.set(to);
@@ -87,7 +100,10 @@ pub fn Shell(ctx: Ctx) -> impl IntoView {
         Page::Integrations => "Integrations".to_owned(),
         Page::Skills => "Skills".to_owned(),
         Page::Shortcuts => "Keyboard shortcuts".to_owned(),
-        Page::Machine(host) => places.with(|places| {
+        Page::Hub => "Hub".to_owned(),
+        Page::Jobs(_) => "Scheduled jobs".to_owned(),
+        Page::Job(..) => "Job".to_owned(),
+        Page::HubOf(host) | Page::Machine(host) => places.with(|places| {
             places
                 .iter()
                 .find(|place| place.host_id == host)
@@ -125,6 +141,44 @@ pub fn Shell(ctx: Ctx) -> impl IntoView {
             />
         }
         .into_any(),
+        Page::Hub => view! {
+            <Hub
+                ctx=ctx.clone()
+                links=HubLinks {
+                    hub: Callback::new(move |host| open.run(Page::HubOf(host))),
+                    machine: Callback::new(move |host| open.run(Page::Machine(host))),
+                    providers: Callback::new(move |()| open.run(Page::Providers)),
+                }
+            />
+        }
+        .into_any(),
+        Page::HubOf(host) => view! {
+            <HubPage ctx=ctx.clone() host_id=host open_jobs=Callback::new(move |hub| open.run(Page::Jobs(Some(hub)))) />
+        }
+        .into_any(),
+        Page::Jobs(None) => view! {
+            <ScheduledJobsHubs ctx=ctx.clone() open=Callback::new(move |hub| open.run(Page::Jobs(Some(hub)))) />
+        }
+        .into_any(),
+        Page::Jobs(Some(hub)) => {
+            let jobs = JobsCtx::new(&ctx, hub.clone());
+            view! {
+                <JobsPage jobs=jobs open=Callback::new(move |id| open.run(Page::Job(hub.clone(), id))) />
+            }
+            .into_any()
+        }
+        Page::Job(hub, id) => {
+            let jobs = JobsCtx::new(&ctx, hub.clone());
+            view! {
+                <JobPage
+                    jobs=jobs
+                    id=id
+                    back=Callback::new(move |()| open.run(Page::Jobs(Some(hub.clone()))))
+                    open_session=open_session
+                />
+            }
+            .into_any()
+        }
         Page::New => view! {
             <NewSession ctx=ctx.clone() pick=Callback::new(move |target| page.set(Page::Draft(target))) />
         }
@@ -171,7 +225,7 @@ pub fn Shell(ctx: Ctx) -> impl IntoView {
     view! {
         {cheat}
         <div class="shell" class:content-open=move || content.get()>
-            <Sidebar places=places page=page open=open owner=owner cheat_sheet=cheat_sheet />
+            <Sidebar ctx=ctx_sidebar.clone() places=places page=page open=open owner=owner cheat_sheet=cheat_sheet />
             <main class="content">
                 <Show when=headed>
                     <header class="pane-header">
@@ -195,12 +249,23 @@ pub fn Shell(ctx: Ctx) -> impl IntoView {
 // screen: sidebar
 #[component]
 fn Sidebar(
+    ctx: Ctx,
     places: Memo<Vec<Place>>,
     page: RwSignal<Page>,
     open: Callback<Page>,
     owner: Signal<bool>,
     cheat_sheet: RwSignal<bool>,
 ) -> impl IntoView {
+    let machines = ctx.machines;
+    // Scheduled jobs live on hubs: one hub's opens at once, several are listed first.
+    let hubs = Memo::new(move |_| {
+        machines.with(|m| {
+            m.iter()
+                .filter(|m| hub::is_hub(m))
+                .map(|m| m.host_id.clone())
+                .collect::<Vec<_>>()
+        })
+    });
     let rows = move || {
         places
             .get()
@@ -306,6 +371,33 @@ fn Sidebar(
                         <span class="row-name">"Skills"</span>
                     </button>
                 </li>
+                <li>
+                    <button
+                        class="row"
+                        class:selected=move || matches!(page.get(), Page::Hub | Page::HubOf(_))
+                        data-action="hub"
+                        on:click=move |_| open.run(Page::Hub)
+                    >
+                        <span class="row-icon" aria-hidden="true">"◎"</span>
+                        <span class="row-name">"Hub"</span>
+                    </button>
+                </li>
+                <Show when=move || hubs.with(|h| !h.is_empty())>
+                    <li>
+                        <button
+                            class="row"
+                            class:selected=move || matches!(page.get(), Page::Jobs(_) | Page::Job(..))
+                            data-action="jobs"
+                            on:click=move |_| open.run(Page::Jobs(match &hubs.get()[..] {
+                                [one] => Some(one.clone()),
+                                _ => None,
+                            }))
+                        >
+                            <span class="row-icon" aria-hidden="true">"◷"</span>
+                            <span class="row-name">"Scheduled jobs"</span>
+                        </button>
+                    </li>
+                </Show>
             </ul>
             <h2 class="section-heading">"Machines"</h2>
             <ul class="rows machines">{rows}</ul>

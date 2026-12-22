@@ -8,7 +8,8 @@
 //! the web app starts. Beside it runs a hub, which alice owns by the same passkey; the daemon is
 //! linked to it and fetches its secrets there, so the web app can keep a bot's tokens on the
 //! hub and put the bot on the daemon. The daemon runs no bot: nothing connects to a chat. Its
-//! skill library is a folder of its own, which the web app writes skills to. It then writes
+//! skill library is a folder of its own, which the web app writes skills to. The hub's
+//! CLIProxyAPI is a stand-in whose sign-in takes a redirect address with the code `good`. It then writes
 //! what the browser needs as `NAME=value` lines to the file its one argument names, and serves
 //! until killed. The file appears whole, so whoever waits for it reads every line:
 //!
@@ -31,8 +32,9 @@ use herder_daemon::auth::authenticator::{self, Authenticator};
 use herder_daemon::auth::{Auth, PAIRING_TTL};
 use herder_daemon::bots::Bots;
 use herder_daemon::config::{HubConfig, Retention};
+use herder_daemon::hub::cliproxyapi::Management;
 use herder_daemon::hub::{
-    self, HubStore, LIVENESS_TIMEOUT, Link, LinkSetup, SecretsKey, WakeOnEvent,
+    self, ClientKeys, HubStore, LIVENESS_TIMEOUT, Link, LinkSetup, SecretsKey, WakeOnEvent,
 };
 use herder_daemon::login::{LoginProgram, LoginStatus, Logins};
 use herder_daemon::session::{AccountConfig, Accounts, Adapters, SessionManager, Setup};
@@ -44,7 +46,7 @@ use herder_daemon::ws::{Host, Server, Tls};
 use herder_daemon::{Fanout, session};
 use herder_protocol::{
     AccountId, CommandBody, CommandResult, FailoverSettings, HostId, PermissionMode, Provider,
-    Role, TurnId,
+    Role, SecretValue, TurnId,
 };
 use herder_store::Store;
 use tokio::net::TcpListener;
@@ -154,6 +156,12 @@ async fn start_hub(dir: &Path) -> anyhow::Result<Hub> {
         Retention::default(),
         Some(SecretsKey::new(&[7; 32])),
     );
+    let secret = SecretValue::new("management-secret")
+        .ok_or_else(|| anyhow::anyhow!("an empty management secret"))?;
+    server.use_cliproxyapi(ClientKeys::new(
+        Management::new(&fake_cliproxyapi()?, secret),
+        None,
+    )?)?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let tunnel = TcpListener::bind("127.0.0.1:0").await?;
@@ -165,6 +173,141 @@ async fn start_hub(dir: &Path) -> anyhow::Result<Hub> {
         fingerprint,
         auth,
     })
+}
+
+/// A stand-in for a CLIProxyAPI's management API on localhost: its URL. It keeps the client
+/// keys the hub puts there and the logins it holds; a sign-in waits for the address the
+/// provider sent the browser to, and one with the code `good` signs in `ada@example.com`.
+fn fake_cliproxyapi() -> anyhow::Result<String> {
+    use std::io::{BufRead, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}", listener.local_addr()?);
+    std::thread::spawn(move || {
+        let mut keys = serde_json::json!([]);
+        let mut credentials: Vec<serde_json::Value> = Vec::new();
+        let mut waiting: HashMap<String, serde_json::Value> = HashMap::new();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let Ok(clone) = stream.try_clone() else {
+                continue;
+            };
+            let mut reader = std::io::BufReader::new(clone);
+            let (mut head, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            if reader.read_exact(&mut body).is_err() {
+                continue;
+            }
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let mut words = head.split_whitespace();
+            let method = words.next().unwrap_or_default().to_owned();
+            let target = url::Url::parse(&format!("http://proxy{}", words.next().unwrap_or("/")));
+            let Ok(target) = target else { continue };
+            let param = |key: &str| {
+                target
+                    .query_pairs()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default()
+            };
+            let route = target
+                .path()
+                .strip_prefix("/v8/management")
+                .unwrap_or_default();
+            let answer = match (method.as_str(), route) {
+                ("GET", "/config/access/api-keys") => keys.clone(),
+                ("PUT", "/config/access/api-keys") => {
+                    keys = body;
+                    serde_json::json!({ "status": "ok" })
+                }
+                ("GET", "/credentials") => serde_json::json!({ "files": credentials }),
+                ("DELETE", "/credentials") => {
+                    let name = param("name");
+                    credentials.retain(|c| c["name"] != name.as_str());
+                    serde_json::json!({ "status": "ok" })
+                }
+                ("PATCH", "/credentials/fields") => {
+                    if let Some(entry) = credentials.iter_mut().find(|c| c["name"] == body["name"])
+                        && let Some(fields) = body.as_object()
+                    {
+                        for (field, value) in fields {
+                            entry[field] = value.clone();
+                        }
+                    }
+                    serde_json::json!({ "status": "ok" })
+                }
+                ("GET", "/oauth/auth-url") => {
+                    let provider = param("provider");
+                    let state = format!("state{}", waiting.len() + 1);
+                    waiting.insert(
+                        state.clone(),
+                        serde_json::json!({ "status": "wait", "provider": provider }),
+                    );
+                    serde_json::json!({
+                        "status": "ok",
+                        "state": state,
+                        "url": format!("https://{provider}.example/oauth?state={state}"),
+                    })
+                }
+                ("POST", "/oauth/callback") => {
+                    let state = body["state"].as_str().unwrap_or_default().to_owned();
+                    let good = body["redirect_url"]
+                        .as_str()
+                        .and_then(|address| url::Url::parse(address).ok())
+                        .is_some_and(|address| {
+                            address.query_pairs().any(|(k, v)| k == "code" && v == "good")
+                        });
+                    if let Some(login) = waiting.get_mut(&state) {
+                        let provider = login["provider"].clone();
+                        *login = if good {
+                            // The proxy keeps a login in a file named for it: signed in again,
+                            // the same account replaces its file.
+                            let name = format!(
+                                "{}-ada@example.com.json",
+                                provider.as_str().unwrap_or_default()
+                            );
+                            credentials.retain(|c| c["name"] != name.as_str());
+                            credentials.push(serde_json::json!({
+                                "name": name,
+                                "provider": provider,
+                                "email": "ada@example.com",
+                                "status": "active",
+                            }));
+                            serde_json::json!({ "status": "ok" })
+                        } else {
+                            serde_json::json!({ "status": "error", "error": "Bad request" })
+                        };
+                    }
+                    serde_json::json!({ "status": "ok" })
+                }
+                ("GET", "/oauth/status") => waiting.get(&param("state")).cloned().unwrap_or_else(
+                    || serde_json::json!({ "status": "error", "error": "unknown or expired state" }),
+                ),
+                ("DELETE", "/oauth/session") => {
+                    waiting.remove(&param("state"));
+                    serde_json::json!({ "status": "ok" })
+                }
+                _ => serde_json::json!({ "error": "not_found" }),
+            };
+            let answer = answer.to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    Ok(url)
 }
 
 /// Starts a daemon in `dir` with two accounts of fake providers, linked to `hub`: its address,
