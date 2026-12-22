@@ -344,6 +344,7 @@ pub(crate) mod tests {
                     binary: Some(provider.as_str().into()),
                     can_install: true,
                     can_update: true,
+                    models: Vec::new(),
                 })
                 .collect(),
             needs: Vec::new(),

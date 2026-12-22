@@ -441,6 +441,7 @@ fn status(
         binary: shown,
         can_install,
         can_update,
+        models: Vec::new(),
     }
 }
 

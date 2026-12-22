@@ -5694,6 +5694,31 @@
         }
       ]
     },
+    "ProviderModel": {
+      "description": "A model a provider's CLI takes, as pickers offer it.",
+      "type": "object",
+      "properties": {
+        "detail": {
+          "description": "A few words on when to pick it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The id the CLI takes, such as `opus` or `claude-sonnet-5-5`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name pickers show, such as `Claude Sonnet 5.5`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ]
+    },
     "ProviderReload": {
       "description": "When one provider's CLI picks up a change to the skills.",
       "type": "object",
@@ -5741,6 +5766,13 @@
             "string",
             "null"
           ]
+        },
+        "models": {
+          "description": "The models its pickers offer, newest of each line first, from the live catalog this\nhost fetched; empty while it has none, and clients then use their bundled list.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderModel"
+          }
         },
         "provider": {
           "description": "The provider.",

@@ -122,7 +122,8 @@ pub use secrets::{
 pub use server::{
     Account, ApprovalRequest, BrowserSession, CommandResult, DirectoryEntry, ErrorCode, ErrorInfo,
     FailoverSettings, FleetHost, HostNeed, HostReplication, HostUsage, HubStatus, HubVolume,
-    LinkedHub, ProviderStatus, QueuedPrompt, Role, ServerHello, ServerMessage, SessionHead,
+    LinkedHub, ProviderModel, ProviderStatus, QueuedPrompt, Role, ServerHello, ServerMessage,
+    SessionHead,
     Terminal, TerminalPurpose, UsageWindow, UserDevice, UserInfo,
 };
 pub use settings::{

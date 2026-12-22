@@ -1551,6 +1551,7 @@ mod tests {
             binary: Some("claude".into()),
             can_install: true,
             can_update: false,
+            models: Vec::new(),
         }];
         app.update(Msg::Machines(vec![host]));
         press(&mut app, KeyCode::Char('m'));

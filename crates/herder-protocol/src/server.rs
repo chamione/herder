@@ -551,6 +551,22 @@ pub struct ProviderStatus {
     /// Whether herder can update it the way it was installed: Homebrew, npm or bun, else the
     /// CLI's own updater.
     pub can_update: bool,
+    /// The models its pickers offer, newest of each line first, from the live catalog this
+    /// host fetched; empty while it has none, and clients then use their bundled list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ProviderModel>,
+}
+
+/// A model a provider's CLI takes, as pickers offer it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProviderModel {
+    /// The id the CLI takes, such as `opus` or `claude-sonnet-5-5`.
+    pub id: String,
+    /// The name pickers show, such as `Claude Sonnet 5.5`.
+    pub name: String,
+    /// A few words on when to pick it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Something a host lacks to get a project's code, which its owner sets up there.
