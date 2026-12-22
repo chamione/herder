@@ -384,8 +384,9 @@ impl<'a> Lists<'a> {
             }
         }
         for (machine, head) in self.heads() {
-            // A bot's conversations count under Bots, not their project.
-            if self.origin(machine, head).is_some() {
+            // A bot's conversations count under Bots, not their project, and a job's runs in
+            // the job.
+            if self.origin(machine, head).is_some() || self.hidden_run(machine, head) {
                 continue;
             }
             let Some(project) = self.project_of(machine, head) else {
@@ -752,8 +753,12 @@ impl<'a> Lists<'a> {
     }
 
     /// Whether a session is listed in `section`. A bot's conversations are kept out of the
-    /// projects and the chats; one waiting for the user still reaches the Board.
+    /// projects and the chats; one waiting for the user still reaches the Board. A scheduled
+    /// job's runs are listed nowhere while none of their tree waits for the user.
     fn in_section(&self, machine: &Machine, head: &SessionHead, section: &Section) -> bool {
+        if self.hidden_run(machine, head) {
+            return false;
+        }
         let origin = self.origin(machine, head);
         match section {
             Section::Board if origin.is_some() => {
@@ -795,6 +800,13 @@ impl<'a> Lists<'a> {
         let (machine, top) = self.top(machine, head);
         let origin = top.origin.clone()?;
         Some((runs_on(machine, top).clone(), origin))
+    }
+
+    /// Whether a session belongs to a scheduled job's run that waits for no one: the job's
+    /// run history opens it instead. A child follows its tree's top.
+    fn hidden_run(&self, machine: &Machine, head: &SessionHead) -> bool {
+        let (machine, top) = self.top(machine, head);
+        top.schedule_run.is_some() && !self.tree_waits(machine, top)
     }
 
     /// Whether a session of the task tree under `head` waits for the user.
@@ -1118,6 +1130,67 @@ pub mod tests {
             .iter()
             .flat_map(|(_, tasks)| tasks.iter().map(|task| task.title.clone()))
             .collect()
+    }
+
+    #[test]
+    fn a_scheduled_run_is_listed_only_while_its_tree_waits_for_the_user() {
+        let run = SessionHead {
+            title: Some("Nightly herder improvements".to_owned()),
+            status: SessionStatus::Running,
+            schedule_run: Some(herder_protocol::RunRef {
+                schedule_id: herder_protocol::ScheduleId::new("nightly"),
+                run_id: herder_protocol::RunId::new("run-1"),
+            }),
+            ..head("r1", Some("p-api"))
+        };
+        let child = SessionHead {
+            parent: Some(SessionId::new("r1")),
+            task: Some("check the docs".to_owned()),
+            title: None,
+            status: SessionStatus::Running,
+            ..head("r2", Some("p-api"))
+        };
+        let mut boxed = machine("h1", "box", vec![head("s1", Some("p-api")), run, child]);
+        boxed.projects = vec![project("p-api", "api")];
+        let mut machines = vec![boxed];
+        let mut sessions = HashMap::new();
+        let mut waiting = Session::default();
+        waiting.apply(&update("r2", vec![approval("a1", "Push the branch")]));
+        let listed = |machines: &[Machine], sessions: &HashMap<SessionKey, Session>| {
+            let lists = Lists { machines, sessions };
+            let sections = [Section::Board, Section::Project(ProjectId::new("p-api"))];
+            let titles = sections.map(|section| {
+                titles(&lists.view(&section, "", Sort::Recent, |_| "Today".to_owned()))
+            });
+            let running = lists.projects()[0].running;
+            (titles, running)
+        };
+
+        // Running, it is reached from its job, not the lists, and its child with it.
+        let (titles, running) = listed(&machines, &sessions);
+        assert_eq!(titles, [["Title of s1"], ["Title of s1"]]);
+        assert_eq!(running, 0, "nor does it count in its project");
+
+        // Its child asks the user something: the run is listed, the child under it.
+        sessions.insert(key("h1", "r2"), waiting);
+        let (titles, _) = listed(&machines, &sessions);
+        assert_eq!(titles[0], ["Title of s1", "Nightly herder improvements"]);
+        let lists = Lists {
+            machines: &machines,
+            sessions: &sessions,
+        };
+        let view = lists.view(&Section::Board, "", Sort::Name, |_| "Today".to_owned());
+        assert_eq!(view.days[0].1[0].children[0].title, "check the docs");
+        assert_eq!(view.requests.len(), 1, "and its request reaches the user");
+
+        // Answered, and the run itself needing the user, it stays listed until it is not.
+        sessions.clear();
+        machines[0].sessions[1].status = SessionStatus::NeedsYou;
+        let (titles, _) = listed(&machines, &sessions);
+        assert_eq!(titles[1].len(), 2);
+        machines[0].sessions[1].status = SessionStatus::Idle;
+        let (titles, _) = listed(&machines, &sessions);
+        assert_eq!(titles[1], ["Title of s1"]);
     }
 
     #[test]

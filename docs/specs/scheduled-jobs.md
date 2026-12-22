@@ -308,6 +308,17 @@ showed as its own row titled after the job, which cluttered it.
   column of its own; the hub keeps it in the summary it stores. A child of a run's session
   carries none, and neither does a fork of one: a fork is its user's own session.
 
+### Decided in P36.15
+
+- A run is listed while any session of its task tree needs the user (`needs_you`,
+  `needs_login`, or an approval or question put to the user), not only the run's own session,
+  so a question from one of its children is seen. Listed, it shows under its project with its
+  children under it, as any task does, and its requests reach Needs you.
+- A run left out of the lists counts nowhere: not in its project's waiting and running
+  counts, nor in Bots.
+- The TUI has no job pages, so there a run is seen only while it needs you; the apps' run
+  history opens it at any time.
+
 ## Contract changes
 
 | Contract | Change |

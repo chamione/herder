@@ -951,9 +951,11 @@ impl App {
     /// the archived ones that lead no live session. An archived parent with a live child stays
     /// as its root, so archiving a parent never takes its tree apart.
     /// The person's personal agent and its helpers are left out too: the agent is pinned at
-    /// the top ([`App::pinned`]), and its helpers show in its transcript.
+    /// the top ([`App::pinned`]), and its helpers show in its transcript. So are a scheduled
+    /// job's runs that wait on no one ([`App::quiet_runs`]).
     pub(crate) fn hidden(&self) -> HashSet<SessionKey> {
         let mut hidden = self.agent_sessions();
+        hidden.extend(self.quiet_runs());
         if self.show_archived {
             return hidden;
         }
@@ -982,6 +984,45 @@ impl App {
             None if self.agent_waiting().is_some() => vec![Row::Agent],
             None => Vec::new(),
         }
+    }
+
+    /// The sessions of a scheduled job's runs none of whose task tree waits on the user: the
+    /// job's run history in the apps opens them, so the list leaves them out. A child follows
+    /// its tree's top.
+    fn quiet_runs(&self) -> HashSet<SessionKey> {
+        let top = |key: &SessionKey| {
+            let mut top = key.clone();
+            let mut seen = HashSet::from([top.clone()]);
+            while let Some((parent, _)) = self.primary(&top)
+                && seen.insert(parent.clone())
+            {
+                top = parent;
+            }
+            top
+        };
+        let runs: Vec<(&SessionKey, SessionKey)> = self
+            .sessions
+            .keys()
+            .map(|key| (key, top(key)))
+            .filter(|(_, top)| {
+                self.head(top)
+                    .is_some_and(|head| head.schedule_run.is_some())
+            })
+            .collect();
+        let waiting: HashSet<&SessionKey> = runs
+            .iter()
+            .filter(|(key, _)| {
+                self.sessions[*key].needs_user()
+                    || self
+                        .head(key)
+                        .is_some_and(|head| head.status == SessionStatus::NeedsYou)
+            })
+            .map(|(_, top)| top)
+            .collect();
+        runs.iter()
+            .filter(|(_, top)| !waiting.contains(top))
+            .map(|(key, _)| (*key).clone())
+            .collect()
     }
 
     /// How `key`'s machine lists its session.
@@ -1274,6 +1315,53 @@ mod tests {
                 session("v", "s2", 0),
             ]
         );
+    }
+
+    #[test]
+    fn a_scheduled_run_is_listed_only_while_its_tree_waits_on_the_user() {
+        let mut app = fake::tree();
+        let mut machines = app.machines.clone();
+        machines[0].sessions[1].schedule_run = Some(herder_protocol::RunRef {
+            schedule_id: herder_protocol::ScheduleId::new("nightly"),
+            run_id: herder_protocol::RunId::new("run-1"),
+        });
+        app.update(Msg::Machines(machines));
+        // s2, the run, needs the user: it stays, with its children under it.
+        let all = [
+            Row::Machine(HostId::new("h1")),
+            session("h1", "s2", 0),
+            session("h1", "s3", 1),
+            session("h1", "s4", 1),
+            session("h1", "s1", 0),
+        ];
+        assert_eq!(app.rows(), all);
+
+        // Answered, it leaves the list, and its children with it.
+        fake::feed(
+            &mut app,
+            "h1",
+            "s2",
+            fake::update("s2", 2, vec![fake::status(SessionStatus::Idle)], vec![]),
+        );
+        let quiet = [Row::Machine(HostId::new("h1")), session("h1", "s1", 0)];
+        assert_eq!(app.rows(), quiet);
+        app.grouping = crate::projects::Grouping::Projects;
+        assert!(
+            !app.rows()
+                .iter()
+                .any(|row| row.session() == Some(&key("h1", "s2"))),
+            "nor is it listed by project"
+        );
+        app.grouping = crate::projects::Grouping::Machines;
+
+        // A child of it needing the user brings the run back.
+        fake::feed(
+            &mut app,
+            "h1",
+            "s3",
+            fake::update("s3", 2, vec![fake::status(SessionStatus::NeedsYou)], vec![]),
+        );
+        assert_eq!(app.rows(), all);
     }
 
     #[test]

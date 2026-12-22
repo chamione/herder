@@ -81,8 +81,8 @@ use herder_daemon::ws::{Host, Server, Tls};
 use herder_daemon::{Config, Fanout};
 use herder_protocol::{
     AccountId, BotId, BotKind, BotPlace, Bytes, CommandBody, CommandResult, EventBody, HostId,
-    Item, ItemBody, ItemId, PermissionMode, Provider, Role, SessionId, SessionOrigin,
-    SessionStatus, Timestamp, TurnId, UserId,
+    Item, ItemBody, ItemId, PermissionMode, Provider, Role, RunId, RunRef, ScheduleId, SessionId,
+    SessionOrigin, SessionStatus, Timestamp, TurnId, UserId,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -193,6 +193,10 @@ const SCRIPTS: &[(&str, &str, &str)] = &[
 ];
 
 /// The finished sessions that fill out the lists: machine, account, project, title, prompt.
+/// The scheduled job whose run the demo has, and the run's prompt.
+const NIGHTLY: &str = "Nightly herder improvements";
+const NIGHTLY_PROMPT: &str = "Find one small improvement to make and make it.";
+
 const FINISHED: &[(&str, &str, &str, &str, &str)] = &[
     (
         "devbox",
@@ -755,6 +759,8 @@ impl Scenario<'_> {
             let session = self.session(name, account, repo, &branch, title).await?;
             self.prompt(name, &session, prompt).await?;
         }
+        // A scheduled job's run, done: its job's run history opens it, the lists leave it out.
+        let nightly = self.scheduled_run(NIGHTLY, NIGHTLY_PROMPT).await?;
         let mut bot_sessions = Vec::new();
         for bot_session in BOT_SESSIONS {
             bot_sessions.push(self.bot_session(bot_session).await?);
@@ -882,6 +888,7 @@ impl Scenario<'_> {
                     .any(|body| matches!(body, EventBody::ChildReported { .. }))
             })
             .await?;
+        devbox.until(&nightly, finished(1)).await?;
         let rollback = bot_sessions.pop().context("no bot sessions")?;
         for session in &bot_sessions {
             devbox.until(session, finished(1)).await?;
@@ -1052,6 +1059,56 @@ impl Scenario<'_> {
             daemon
                 .sessions
                 .handle(user.clone(), command)
+                .await
+                .map_err(fail)?;
+        }
+        Ok(session_id)
+    }
+
+    /// Starts a run of a scheduled job on `devbox`, as the machine does for its hub, titled
+    /// after the job, and sends it its prompt.
+    async fn scheduled_run(&self, title: &str, prompt: &str) -> Result<SessionId> {
+        let daemon = self.daemon("devbox")?;
+        let owner = daemon.auth.owner().context("devbox has no owner")?;
+        let command = CommandBody::CreateSession {
+            repo: Some(daemon.repos["api"].clone()),
+            project_id: None,
+            branch: None,
+            account_id: Some(AccountId::new("claude-personal")),
+            provider: None,
+            model: None,
+            permission_mode: Some(PermissionMode::AutoEdit),
+            failover_pin: None,
+            chat: false,
+        };
+        let run = RunRef {
+            schedule_id: ScheduleId::new("01JNIGHTLY0000000000000000"),
+            run_id: RunId::new("01JNIGHTLYRUN0000000000000"),
+        };
+        let fail = |err: herder_protocol::ErrorInfo| anyhow::anyhow!("devbox: {}", err.message);
+        let created = daemon
+            .sessions
+            .handle_from(owner.clone(), command, None, Some(run))
+            .await
+            .map_err(fail)?;
+        let CommandResult::SessionCreated { session_id } = created else {
+            bail!("devbox did not create a session: {created:?}");
+        };
+        for command in [
+            CommandBody::RenameSession {
+                session_id: session_id.clone(),
+                title: title.into(),
+            },
+            CommandBody::SendPrompt {
+                session_id: session_id.clone(),
+                text: prompt.into(),
+                images: Vec::new(),
+                files: Vec::new(),
+            },
+        ] {
+            daemon
+                .sessions
+                .handle(owner.clone(), command)
                 .await
                 .map_err(fail)?;
         }
