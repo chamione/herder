@@ -1,0 +1,218 @@
+//! The window once signed in: the sidebar beside the content, as the Mac's. A narrow window,
+//! a phone's, folds the panes: the content alone, with Back to the sidebar.
+
+use herder_protocol::HostId;
+use leptos::prelude::*;
+
+use crate::app::Ctx;
+use crate::fleet::{self, Kind, Place, Reach};
+use crate::welcome::AddMachine;
+
+/// What the content pane shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Page {
+    /// Every machine with its sessions.
+    Fleet,
+    /// One machine with its sessions.
+    Machine(HostId),
+    /// Adding a machine or hub.
+    Add,
+}
+
+/// The window: sidebar and content.
+// screen: shell
+#[component]
+pub fn Shell(ctx: Ctx) -> impl IntoView {
+    let page = RwSignal::new(Page::Fleet);
+    // In a narrow window, whether the content shows rather than the sidebar.
+    let content = RwSignal::new(true);
+    let machines = ctx.machines;
+    let places = Memo::new(move |_| machines.with(|machines| fleet::places(machines)));
+    let open = Callback::new(move |to: Page| {
+        page.set(to);
+        content.set(true);
+    });
+    let title = move || match page.get() {
+        Page::Fleet => "Machines".to_owned(),
+        Page::Add => "Add a machine".to_owned(),
+        Page::Machine(host) => places.with(|places| {
+            places
+                .iter()
+                .find(|place| place.host_id == host)
+                .map_or_else(|| "Machine".to_owned(), |place| place.name.clone())
+        }),
+    };
+    let body = move || match page.get() {
+        Page::Add => view! {
+            <div class="column">
+                <AddMachine ctx=ctx.clone() done=Callback::new(move |()| page.set(Page::Fleet)) />
+            </div>
+        }
+        .into_any(),
+        Page::Fleet => view! { <FleetPage places=places only=None /> }.into_any(),
+        Page::Machine(host) => view! { <FleetPage places=places only=Some(host) /> }.into_any(),
+    };
+    view! {
+        <div class="shell" class:content-open=move || content.get()>
+            <Sidebar places=places page=page open=open />
+            <main class="content">
+                <header class="pane-header">
+                    <button class="back" on:click=move |_| content.set(false)>
+                        <span aria-hidden="true">"‹ "</span>
+                        "Back"
+                    </button>
+                    <h1>{title}</h1>
+                </header>
+                <div class="pane-body">{body}</div>
+            </main>
+        </div>
+    }
+}
+
+/// The sidebar: the fleet, each machine with what waits for the person and what runs, and
+/// Add machine at the foot.
+// screen: sidebar
+#[component]
+fn Sidebar(places: Memo<Vec<Place>>, page: RwSignal<Page>, open: Callback<Page>) -> impl IntoView {
+    let rows = move || {
+        places
+            .get()
+            .into_iter()
+            .map(|place| {
+                let host = place.host_id.clone();
+                let selected = {
+                    let host = host.clone();
+                    move || page.get() == Page::Machine(host.clone())
+                };
+                let (waiting, running) = (place.waiting(), place.running());
+                view! {
+                    <li>
+                        <button
+                            class="row"
+                            class:selected=selected
+                            data-host=host.to_string()
+                            on:click=move |_| open.run(Page::Machine(host.clone()))
+                        >
+                            <ReachMark reach=place.reach.clone() />
+                            <span class="row-name">{place.name.clone()}</span>
+                            {(waiting > 0)
+                                .then(|| view! { <span class="badge needs-you">{waiting}</span> })}
+                            {(running > 0)
+                                .then(|| view! { <span class="badge running">{running}</span> })}
+                        </button>
+                    </li>
+                }
+            })
+            .collect_view()
+    };
+    view! {
+        <nav class="sidebar" aria-label="Fleet">
+            <div class="sidebar-top">
+                <span class="brand-mark" aria-hidden="true"></span>
+                <span class="brand">"herder"</span>
+            </div>
+            <ul class="rows">
+                <li>
+                    <button
+                        class="row"
+                        class:selected=move || page.get() == Page::Fleet
+                        on:click=move |_| open.run(Page::Fleet)
+                    >
+                        <span class="row-icon" aria-hidden="true">"▦"</span>
+                        <span class="row-name">"All machines"</span>
+                    </button>
+                </li>
+            </ul>
+            <h2 class="section-heading">"Machines"</h2>
+            <ul class="rows machines">{rows}</ul>
+            <div class="sidebar-foot">
+                <button
+                    class="row add"
+                    class:selected=move || page.get() == Page::Add
+                    data-action="add-machine"
+                    on:click=move |_| open.run(Page::Add)
+                >
+                    <span class="row-icon" aria-hidden="true">"+"</span>
+                    <span class="row-name">"Add machine"</span>
+                </button>
+            </div>
+        </nav>
+    }
+}
+
+/// The machines, or the one `only` names, each with its sessions, read-only.
+#[component]
+fn FleetPage(places: Memo<Vec<Place>>, only: Option<HostId>) -> impl IntoView {
+    move || {
+        let shown: Vec<Place> = places
+            .get()
+            .into_iter()
+            .filter(|place| only.as_ref().is_none_or(|host| &place.host_id == host))
+            .collect();
+        if shown.is_empty() {
+            return view! { <p class="empty">"No machines yet."</p> }.into_any();
+        }
+        shown
+            .into_iter()
+            .map(|place| view! { <MachineCard place=place /> })
+            .collect_view()
+            .into_any()
+    }
+}
+
+/// One machine: its name, what it is, whether it is reached, and its sessions.
+#[component]
+fn MachineCard(place: Place) -> impl IntoView {
+    let kind = match &place.kind {
+        Kind::Machine => "Machine".to_owned(),
+        Kind::Hub => "Hub".to_owned(),
+        Kind::BehindHub(hub) => format!("Through {hub}"),
+    };
+    let reach = match &place.reach {
+        Reach::Online => "Online".to_owned(),
+        Reach::Connecting => "Connecting…".to_owned(),
+        Reach::Offline(Some(why)) => format!("Offline · {why}"),
+        Reach::Offline(None) => "Offline".to_owned(),
+    };
+    let count = match place.sessions.len() {
+        0 => "No sessions".to_owned(),
+        1 => "1 session".to_owned(),
+        n => format!("{n} sessions"),
+    };
+    let sessions = place
+        .sessions
+        .iter()
+        .map(|row| {
+            view! {
+                <li class="session" data-session=row.id.clone()>
+                    <span class=format!("glyph {}", fleet::status_class(row.status)) aria-hidden="true"></span>
+                    <span class="session-title">{row.title.clone()}</span>
+                    <span class="session-status">{fleet::status_text(row.status)}</span>
+                </li>
+            }
+        })
+        .collect_view();
+    view! {
+        <section class="card machine" data-host=place.host_id.to_string()>
+            <header class="card-header">
+                <ReachMark reach=place.reach.clone() />
+                <div>
+                    <h2>{place.name.clone()}</h2>
+                    <p class="secondary-text">{format!("{kind} · {reach} · {count}")}</p>
+                </div>
+            </header>
+            <ul class="sessions">{sessions}</ul>
+        </section>
+    }
+}
+
+/// A dot for whether a machine is reached: a colour and a shape, never colour alone.
+#[component]
+fn ReachMark(reach: Reach) -> impl IntoView {
+    let (class, label) = match reach {
+        Reach::Online => ("online", "Online"),
+        Reach::Connecting => ("connecting", "Connecting"),
+        Reach::Offline(_) => ("offline", "Offline"),
+    };
+    view! { <span class=format!("reach {class}") title=label aria-label=label></span> }
+}

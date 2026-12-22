@@ -1,0 +1,9 @@
+# `trunk build` (or `trunk serve`, at http://127.0.0.1:8080) builds the web app from
+# index.html into dist/.
+[build]
+target = "index.html"
+dist = "dist"
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8080
