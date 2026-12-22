@@ -15,8 +15,8 @@ Each herder project can take its work from Basecamp, from Jira, or from both.
 - Basecamp (API version 4) and Jira **Cloud** land together. Jira Server and Data Center are
   not supported.
 - Both trackers are **hub integrations**, as Scheduled jobs is (P36.11): a **Basecamp** row
-  and a **Jira** row in Integrations, off by default. Turning one on picks the hub and ticks
-  the machines, owned by the hub's owners, that run its tasks. Every machine starts unticked.
+  and a **Jira** row in Integrations, off by default. Turning one on picks the hub. Its tasks
+  run on the hub's owners' machines marked 24/7 (P39.13; decided in P42.1, below).
 - There are two kinds of connection, both kept on the hub as hub secrets:
   - **Your connection.** Each herder person connects their own Basecamp or Jira account. It
     lists the tasks assigned to them and posts back on tasks they start in projects that have
@@ -123,7 +123,7 @@ Each herder project can take its work from Basecamp, from Jira, or from both.
 - A project shows a small count of its open agent tasks, which opens Tasks filtered to that
   project.
 - The **Basecamp** and **Jira** integration pages hold your connection, the project
-  connection, the machine checkboxes and turning the integration off. A project's settings hold
+  connection and turning the integration off. A project's settings hold
   its sources, its template, **At once**, provider, model, account and permission mode.
 - These screens come to the Mac, iPhone and Linux apps. On the web they are `todo` until P40
   picks them up. The TUI does not get them in P42.
@@ -141,6 +141,68 @@ The owner has not reviewed these yet. Change them here before they are built:
   connect their own accounts, see their own tasks and start them.
 - Members see **For the agent** for the projects they can see.
 - The task record is kept as long as the source exists.
+
+### Decided in P42.1
+
+- **Machines.** No integration ticks machines any more. P39.13 decided that the machines
+  that run the hub's work carry a 24/7 mark of their own (`scheduled-jobs.md`, Decided in
+  P39.13). Task runs are hub work runs, so they go to the hub's owners' connected machines
+  marked 24/7, placed as scheduled runs are. This replaced the machines ticked in each
+  integration, which Trackers and connections and Where people see it first had. Turning an
+  integration on only turns it on, and its page has no machine checkboxes.
+- The types are in `herder-protocol` (`trackers.rs`): `Tracker` (`basecamp`, `jira`),
+  `TrackerIntegration`, `TrackerConnection` (method, account name, site, who connected it,
+  when, and an `error` once it needs connecting again; never a token), `ConnectionScope`
+  (`yours`, `project`), `TrackerAuth`, `TrackerProject` and `TrackerList`, `TaskSource`,
+  `ProjectTaskSettings`, `TrackerTask` with `TaskSection` and `TaskState`, `TaskRef` and
+  `RunFor`. The default template, `DEFAULT_TASK_TEMPLATE`, and the default JQL,
+  `DEFAULT_JIRA_JQL`, are constants there, so the apps show the same text the hub uses.
+- The commands, answered with the result in brackets:
+  - `get_tracker_integration` and `set_tracker_integration { enabled }`
+    (`tracker_integration`). Each tracker is its own integration, with its own switch, apart
+    from Scheduled jobs.
+  - `connect_tracker { tracker, scope, auth }`. OAuth is answered with `tracker_authorize { url }`,
+    and the hub makes the connection when it receives the callback. An API token is answered
+    with `tracker_integration`.
+  - `disconnect_tracker { tracker, scope }` (`tracker_integration`).
+  - `list_tracker_projects` (`tracker_projects`). It lists projects through the project
+    connection, with each Basecamp project's to-do lists. The source picker uses it.
+  - `get_task_settings` and `set_task_settings` (`task_settings`). A project never set
+    answers with its defaults.
+  - `list_tasks` (`tasks`) and `start_task { tracker, task_id, project_id? }` (`task`).
+- A Jira API token never travels in a tracker command. The owner first puts it on the hub as
+  a hub secret, and `connect_tracker` names that secret (`api_token { site, email, secret }`).
+- Owners only: `set_tracker_integration`, `list_tracker_projects`, `set_task_settings`, and
+  `connect_tracker`/`disconnect_tracker` with `scope: project`. Members may do the rest, their
+  own connection included.
+- There is no pushed `tasks` message. Clients ask with `list_tasks` again.
+- A run's job or task is `RunFor`, flattened into `ScheduleRun` and `RunOffer`. A job's run
+  keeps its `schedule_id` on the wire unchanged, and a task's run carries
+  `task { tracker, task_id, url }` instead. Task ids are a Basecamp to-do's id or a Jira
+  issue's key.
+- `RunOffer` gains `account_id` (the project's account) and `person` (who the run acts for).
+  The host already uses `account_id`. Using `person` is P42.5's job: until then the host
+  runs every run as its first owner.
+- A task run's session carries no `schedule_run` (`RunRef` stays a job's), so it is listed in
+  Sessions like any other session. Job runs stay hidden as P36.14 decided.
+- `RunUpdate` is unchanged. The hub reads a task run's PR and final message from the session
+  it replicates.
+- Hub store (`db/hub.db`):
+  - `schedule_runs` is rebuilt so `schedule_id` is optional. It gains `tracker`, `task_id`
+    and `task_url`, and exactly one of the job and the task is set.
+  - `tracker_integrations` holds each integration that is on.
+  - `tracker_connections` holds connections. A person's own is keyed by the person, and each
+    tracker has at most one project connection, whose `person_id` is the owner who made it
+    and whom agent tasks act for. Its `secret` names the hub secret holding the tokens.
+  - `task_settings` and `task_sources` hold each project's settings and sources. A tracker
+    project is a source's key, so it feeds one herder project; setting a source another
+    project has is refused with `conflict`.
+  - `picked_tasks` is the no-double-pickup record. Dropping a source deletes its records.
+  - `task_runs` holds each task run's project, title, filled-in prompt, provider, model,
+    account, permission, person, whether it was started by hand, the run it retries, and its
+    PR.
+- A failed poll's error is kept in memory and shown as the integration's `error`. A
+  connection's `error` is kept in the store.
 
 ## Work items
 

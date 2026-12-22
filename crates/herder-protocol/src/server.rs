@@ -974,6 +974,40 @@ pub enum CommandResult {
         /// The integration, as in effect.
         integration: crate::ScheduledJobs,
     },
+    /// A hub's tracker integration, answering `get_tracker_integration`,
+    /// `set_tracker_integration`, `disconnect_tracker`, and `connect_tracker` with an API
+    /// token.
+    TrackerIntegration {
+        /// The integration, as in effect for the asking person.
+        integration: crate::TrackerIntegration,
+    },
+    /// Where to sign in to connect a tracker with OAuth, answering `connect_tracker`.
+    TrackerAuthorize {
+        /// The tracker's authorize address, to open in a browser.
+        url: String,
+    },
+    /// The projects on a tracker, answering `list_tracker_projects`.
+    TrackerProjects {
+        /// The projects, ordered by name.
+        projects: Vec<crate::TrackerProject>,
+    },
+    /// A herder project's task settings, answering `get_task_settings` and
+    /// `set_task_settings`.
+    TaskSettings {
+        /// The settings, as in effect.
+        settings: crate::ProjectTaskSettings,
+    },
+    /// The tasks the asking person sees, answering `list_tasks`.
+    Tasks {
+        /// The tasks, by section, then herder project, those of no herder project last, then
+        /// tracker and title.
+        tasks: Vec<crate::TrackerTask>,
+    },
+    /// A task and where it stands, answering `start_task`.
+    Task {
+        /// The task.
+        task: crate::TrackerTask,
+    },
     /// A hub's jobs, answering `list_schedules`.
     Schedules {
         /// Every job, ordered by name, then id.

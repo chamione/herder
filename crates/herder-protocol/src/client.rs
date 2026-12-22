@@ -1195,6 +1195,95 @@ pub enum CommandBody {
         /// Whether it is on.
         enabled: bool,
     },
+    /// On a hub, read a tracker integration: whether it is on, and its project connection and
+    /// the asking person's own, as status only; owners and members. Answered
+    /// with `tracker_integration`. It changes nothing, so a resend is answered afresh. Refused
+    /// with `unsupported` on a daemon that is not a hub.
+    GetTrackerIntegration {
+        /// The tracker.
+        tracker: crate::Tracker,
+    },
+    /// On a hub, turn a tracker integration on or off; owners only. Its tasks run on the
+    /// hub's owners' machines marked 24/7, as scheduled runs do. Turning it off runs no new
+    /// task; runs already taken carry on. Answered with `tracker_integration`. Refused with
+    /// `unsupported` on a daemon that is not a hub.
+    SetTrackerIntegration {
+        /// The tracker.
+        tracker: crate::Tracker,
+        /// Whether it is on.
+        enabled: bool,
+    },
+    /// On a hub, connect the asking person's own account to a tracker, or with `project`,
+    /// the hub's project connection, owners only; replaces the connection there was. OAuth is
+    /// answered with `tracker_authorize`, the address to sign in at, and the connection is
+    /// made once the hub receives the callback; an API token with `tracker_integration`.
+    /// Refused with `bad_request` for an API token for Basecamp or for the person's own
+    /// connection, `not_found` for a secret the hub does not hold, and `unsupported` for OAuth
+    /// on a hub whose owner has not set up the tracker's OAuth app, or on a daemon that is not
+    /// a hub.
+    ConnectTracker {
+        /// The tracker.
+        tracker: crate::Tracker,
+        /// Which connection.
+        scope: crate::ConnectionScope,
+        /// How it signs in.
+        auth: crate::TrackerAuth,
+    },
+    /// On a hub, remove the asking person's own connection to a tracker, or with `project`
+    /// the project connection, owners only, and delete its tokens. Answered with
+    /// `tracker_integration`; one already gone is answered the same. Refused with
+    /// `unsupported` on a daemon that is not a hub.
+    DisconnectTracker {
+        /// The tracker.
+        tracker: crate::Tracker,
+        /// Which connection.
+        scope: crate::ConnectionScope,
+    },
+    /// On a hub, list the projects on a tracker the project connection sees, with their
+    /// Basecamp to-do lists: what an owner picks sources from; owners only. Answered with
+    /// `tracker_projects`. It changes nothing, so a resend is answered afresh. Refused with
+    /// `unsupported` while the integration is off or has no project connection, or on a
+    /// daemon that is not a hub.
+    ListTrackerProjects {
+        /// The tracker.
+        tracker: crate::Tracker,
+    },
+    /// On a hub, read where a herder project takes its tasks from and how they run; owners
+    /// and members. A project never set is answered with its defaults. Answered with
+    /// `task_settings`. Refused with `unsupported` on a daemon that is not a hub.
+    GetTaskSettings {
+        /// The herder project.
+        project_id: crate::ProjectId,
+    },
+    /// On a hub, replace where a herder project takes its tasks from and how they run;
+    /// owners only. Answered with `task_settings`. Refused with `conflict` for a tracker
+    /// project another herder project takes its tasks from, `bad_request` for `at_once` of 0,
+    /// and `unsupported` on a daemon that is not a hub.
+    SetTaskSettings {
+        /// Every field of them.
+        settings: crate::ProjectTaskSettings,
+    },
+    /// On a hub, list the tasks the asking person sees: those assigned to them through their
+    /// own connections, and the agent's on the projects they see, each with where it stands;
+    /// owners and members. Answered with `tasks`. It changes nothing, so a resend is answered
+    /// afresh. Refused with `unsupported` on a daemon that is not a hub.
+    ListTasks,
+    /// On a hub, run a task now, acting for the asking person, even one herder ran before;
+    /// owners and members. It does not count toward its project's `at_once`. Answered with
+    /// `task`, the task with its new run. Refused with `bad_request` for a task whose tracker
+    /// project feeds no herder project and no `project_id` given, `conflict` while the task's
+    /// run is going, `not_found` for a task the person cannot see, and `unsupported` while
+    /// the tracker's integration is off, or on a daemon that is not a hub.
+    StartTask {
+        /// The tracker.
+        tracker: crate::Tracker,
+        /// The task's id on the tracker.
+        task_id: String,
+        /// The herder project to run it in; absent runs it in the one its tracker project
+        /// feeds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_id: Option<crate::ProjectId>,
+    },
     /// On a hub, create a session on the best machine: the hub picks the host, by the
     /// placement rules of scheduled runs, and that host creates the session as the person
     /// asking and sends it `spec`'s prompt. Answered at once with `placement`: `starting` on

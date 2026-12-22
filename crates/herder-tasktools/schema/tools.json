@@ -1897,6 +1897,15 @@
                   "delete_schedule",
                   "get_scheduled_jobs",
                   "set_scheduled_jobs",
+                  "get_tracker_integration",
+                  "set_tracker_integration",
+                  "connect_tracker",
+                  "disconnect_tracker",
+                  "list_tracker_projects",
+                  "get_task_settings",
+                  "set_task_settings",
+                  "list_tasks",
+                  "start_task",
                   "place_session",
                   "list_placements",
                   "cancel_placement",
@@ -2323,102 +2332,160 @@
                     },
                     "last_run": {
                       "description": "Its latest run; absent before its first.",
-                      "type": [
-                        "object",
-                        "null"
-                      ],
-                      "properties": {
-                        "ended_at": {
-                          "description": "When it ended; absent while pending or running.",
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "fired_at": {
-                          "description": "When it fired: the cron time it stands for, or when `run_schedule` asked for it.",
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "host_id": {
-                          "description": "The host running it, or that ran it last; absent until one takes it.",
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "lease_until": {
-                          "description": "When the host's lease on it runs out unless renewed; absent while no host holds it.",
-                          "type": [
-                            "string",
-                            "null"
-                          ],
-                          "format": "date-time"
-                        },
-                        "message": {
-                          "description": "Why it failed, for its owner; absent otherwise.",
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "run_id": {
-                          "description": "The run.",
-                          "type": "string"
-                        },
-                        "schedule_id": {
-                          "description": "Its job.",
-                          "type": "string"
-                        },
-                        "session_id": {
-                          "description": "Its session on that host; absent until the host starts it.",
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "state": {
-                          "description": "Where it stands.",
+                      "anyOf": [
+                        {
+                          "description": "One hub work run: of a job, or of a tracker task.",
+                          "type": "object",
+                          "properties": {
+                            "ended_at": {
+                              "description": "When it ended; absent while pending or running.",
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "fired_at": {
+                              "description": "When it fired: the cron time it stands for, when `run_schedule` asked for it, or when\nits task was picked up or started.",
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "host_id": {
+                              "description": "The host running it, or that ran it last; absent until one takes it.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "lease_until": {
+                              "description": "When the host's lease on it runs out unless renewed; absent while no host holds it.",
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "message": {
+                              "description": "Why it failed, for its owner; absent otherwise.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "run_id": {
+                              "description": "The run.",
+                              "type": "string"
+                            },
+                            "session_id": {
+                              "description": "Its session on that host; absent until the host starts it.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "state": {
+                              "description": "Where it stands.",
+                              "oneOf": [
+                                {
+                                  "description": "Fired, and waiting for a host to take it.",
+                                  "type": "string",
+                                  "const": "pending"
+                                },
+                                {
+                                  "description": "A host took it and runs its session.",
+                                  "type": "string",
+                                  "const": "running"
+                                },
+                                {
+                                  "description": "Its session finished.",
+                                  "type": "string",
+                                  "const": "done"
+                                },
+                                {
+                                  "description": "Its session failed.",
+                                  "type": "string",
+                                  "const": "failed"
+                                },
+                                {
+                                  "description": "Fired while the job's previous run was still active, so it did not run.",
+                                  "type": "string",
+                                  "const": "skipped"
+                                },
+                                {
+                                  "description": "No host took it before the job's deadline.",
+                                  "type": "string",
+                                  "const": "missed"
+                                }
+                              ]
+                            }
+                          },
                           "oneOf": [
                             {
-                              "description": "Fired, and waiting for a host to take it.",
-                              "type": "string",
-                              "const": "pending"
+                              "description": "A run of this job, listed in its run history.",
+                              "type": "object",
+                              "properties": {
+                                "schedule_id": {
+                                  "description": "Identifies a scheduled job on its hub; a ULID string, opaque to receivers.",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "schedule_id"
+                              ]
                             },
                             {
-                              "description": "A host took it and runs its session.",
-                              "type": "string",
-                              "const": "running"
-                            },
-                            {
-                              "description": "Its session finished.",
-                              "type": "string",
-                              "const": "done"
-                            },
-                            {
-                              "description": "Its session failed.",
-                              "type": "string",
-                              "const": "failed"
-                            },
-                            {
-                              "description": "Fired while the job's previous run was still active, so it did not run.",
-                              "type": "string",
-                              "const": "skipped"
-                            },
-                            {
-                              "description": "No host took it before the job's deadline.",
-                              "type": "string",
-                              "const": "missed"
+                              "description": "A run of this task, shown on the task and in no job's history.",
+                              "type": "object",
+                              "properties": {
+                                "task": {
+                                  "description": "A task on a tracker: what a run for it carries.",
+                                  "type": "object",
+                                  "properties": {
+                                    "task_id": {
+                                      "description": "Its id on the tracker: a Basecamp to-do's id, or a Jira issue's key.",
+                                      "type": "string"
+                                    },
+                                    "tracker": {
+                                      "description": "The tracker.",
+                                      "oneOf": [
+                                        {
+                                          "description": "Basecamp, through its API version 4. A task is a to-do.",
+                                          "type": "string",
+                                          "const": "basecamp"
+                                        },
+                                        {
+                                          "description": "Jira Cloud. A task is an issue.",
+                                          "type": "string",
+                                          "const": "jira"
+                                        }
+                                      ]
+                                    },
+                                    "url": {
+                                      "description": "Its web page.",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "tracker",
+                                    "task_id",
+                                    "url"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "task"
+                              ]
                             }
+                          ],
+                          "required": [
+                            "run_id",
+                            "fired_at",
+                            "state"
                           ]
+                        },
+                        {
+                          "type": "null"
                         }
-                      },
-                      "required": [
-                        "run_id",
-                        "schedule_id",
-                        "fired_at",
-                        "state"
                       ]
                     },
                     "model": {
@@ -2562,7 +2629,7 @@
                 "description": "Its runs, newest first.",
                 "type": "array",
                 "items": {
-                  "description": "One run of a job.",
+                  "description": "One hub work run: of a job, or of a tracker task.",
                   "type": "object",
                   "properties": {
                     "ended_at": {
@@ -2574,7 +2641,7 @@
                       "format": "date-time"
                     },
                     "fired_at": {
-                      "description": "When it fired: the cron time it stands for, or when `run_schedule` asked for it.",
+                      "description": "When it fired: the cron time it stands for, when `run_schedule` asked for it, or when\nits task was picked up or started.",
                       "type": "string",
                       "format": "date-time"
                     },
@@ -2602,10 +2669,6 @@
                     },
                     "run_id": {
                       "description": "The run.",
-                      "type": "string"
-                    },
-                    "schedule_id": {
-                      "description": "Its job.",
                       "type": "string"
                     },
                     "session_id": {
@@ -2651,9 +2714,66 @@
                       ]
                     }
                   },
+                  "oneOf": [
+                    {
+                      "description": "A run of this job, listed in its run history.",
+                      "type": "object",
+                      "properties": {
+                        "schedule_id": {
+                          "description": "Identifies a scheduled job on its hub; a ULID string, opaque to receivers.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "schedule_id"
+                      ]
+                    },
+                    {
+                      "description": "A run of this task, shown on the task and in no job's history.",
+                      "type": "object",
+                      "properties": {
+                        "task": {
+                          "description": "A task on a tracker: what a run for it carries.",
+                          "type": "object",
+                          "properties": {
+                            "task_id": {
+                              "description": "Its id on the tracker: a Basecamp to-do's id, or a Jira issue's key.",
+                              "type": "string"
+                            },
+                            "tracker": {
+                              "description": "The tracker.",
+                              "oneOf": [
+                                {
+                                  "description": "Basecamp, through its API version 4. A task is a to-do.",
+                                  "type": "string",
+                                  "const": "basecamp"
+                                },
+                                {
+                                  "description": "Jira Cloud. A task is an issue.",
+                                  "type": "string",
+                                  "const": "jira"
+                                }
+                              ]
+                            },
+                            "url": {
+                              "description": "Its web page.",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "tracker",
+                            "task_id",
+                            "url"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "task"
+                      ]
+                    }
+                  ],
                   "required": [
                     "run_id",
-                    "schedule_id",
                     "fired_at",
                     "state"
                   ]
@@ -2681,102 +2801,160 @@
                   },
                   "last_run": {
                     "description": "Its latest run; absent before its first.",
-                    "type": [
-                      "object",
-                      "null"
-                    ],
-                    "properties": {
-                      "ended_at": {
-                        "description": "When it ended; absent while pending or running.",
-                        "type": [
-                          "string",
-                          "null"
-                        ],
-                        "format": "date-time"
-                      },
-                      "fired_at": {
-                        "description": "When it fired: the cron time it stands for, or when `run_schedule` asked for it.",
-                        "type": "string",
-                        "format": "date-time"
-                      },
-                      "host_id": {
-                        "description": "The host running it, or that ran it last; absent until one takes it.",
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      },
-                      "lease_until": {
-                        "description": "When the host's lease on it runs out unless renewed; absent while no host holds it.",
-                        "type": [
-                          "string",
-                          "null"
-                        ],
-                        "format": "date-time"
-                      },
-                      "message": {
-                        "description": "Why it failed, for its owner; absent otherwise.",
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      },
-                      "run_id": {
-                        "description": "The run.",
-                        "type": "string"
-                      },
-                      "schedule_id": {
-                        "description": "Its job.",
-                        "type": "string"
-                      },
-                      "session_id": {
-                        "description": "Its session on that host; absent until the host starts it.",
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      },
-                      "state": {
-                        "description": "Where it stands.",
+                    "anyOf": [
+                      {
+                        "description": "One hub work run: of a job, or of a tracker task.",
+                        "type": "object",
+                        "properties": {
+                          "ended_at": {
+                            "description": "When it ended; absent while pending or running.",
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "fired_at": {
+                            "description": "When it fired: the cron time it stands for, when `run_schedule` asked for it, or when\nits task was picked up or started.",
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "host_id": {
+                            "description": "The host running it, or that ran it last; absent until one takes it.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "lease_until": {
+                            "description": "When the host's lease on it runs out unless renewed; absent while no host holds it.",
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "message": {
+                            "description": "Why it failed, for its owner; absent otherwise.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "run_id": {
+                            "description": "The run.",
+                            "type": "string"
+                          },
+                          "session_id": {
+                            "description": "Its session on that host; absent until the host starts it.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "state": {
+                            "description": "Where it stands.",
+                            "oneOf": [
+                              {
+                                "description": "Fired, and waiting for a host to take it.",
+                                "type": "string",
+                                "const": "pending"
+                              },
+                              {
+                                "description": "A host took it and runs its session.",
+                                "type": "string",
+                                "const": "running"
+                              },
+                              {
+                                "description": "Its session finished.",
+                                "type": "string",
+                                "const": "done"
+                              },
+                              {
+                                "description": "Its session failed.",
+                                "type": "string",
+                                "const": "failed"
+                              },
+                              {
+                                "description": "Fired while the job's previous run was still active, so it did not run.",
+                                "type": "string",
+                                "const": "skipped"
+                              },
+                              {
+                                "description": "No host took it before the job's deadline.",
+                                "type": "string",
+                                "const": "missed"
+                              }
+                            ]
+                          }
+                        },
                         "oneOf": [
                           {
-                            "description": "Fired, and waiting for a host to take it.",
-                            "type": "string",
-                            "const": "pending"
+                            "description": "A run of this job, listed in its run history.",
+                            "type": "object",
+                            "properties": {
+                              "schedule_id": {
+                                "description": "Identifies a scheduled job on its hub; a ULID string, opaque to receivers.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "schedule_id"
+                            ]
                           },
                           {
-                            "description": "A host took it and runs its session.",
-                            "type": "string",
-                            "const": "running"
-                          },
-                          {
-                            "description": "Its session finished.",
-                            "type": "string",
-                            "const": "done"
-                          },
-                          {
-                            "description": "Its session failed.",
-                            "type": "string",
-                            "const": "failed"
-                          },
-                          {
-                            "description": "Fired while the job's previous run was still active, so it did not run.",
-                            "type": "string",
-                            "const": "skipped"
-                          },
-                          {
-                            "description": "No host took it before the job's deadline.",
-                            "type": "string",
-                            "const": "missed"
+                            "description": "A run of this task, shown on the task and in no job's history.",
+                            "type": "object",
+                            "properties": {
+                              "task": {
+                                "description": "A task on a tracker: what a run for it carries.",
+                                "type": "object",
+                                "properties": {
+                                  "task_id": {
+                                    "description": "Its id on the tracker: a Basecamp to-do's id, or a Jira issue's key.",
+                                    "type": "string"
+                                  },
+                                  "tracker": {
+                                    "description": "The tracker.",
+                                    "oneOf": [
+                                      {
+                                        "description": "Basecamp, through its API version 4. A task is a to-do.",
+                                        "type": "string",
+                                        "const": "basecamp"
+                                      },
+                                      {
+                                        "description": "Jira Cloud. A task is an issue.",
+                                        "type": "string",
+                                        "const": "jira"
+                                      }
+                                    ]
+                                  },
+                                  "url": {
+                                    "description": "Its web page.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "tracker",
+                                  "task_id",
+                                  "url"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "task"
+                            ]
                           }
+                        ],
+                        "required": [
+                          "run_id",
+                          "fired_at",
+                          "state"
                         ]
+                      },
+                      {
+                        "type": "null"
                       }
-                    },
-                    "required": [
-                      "run_id",
-                      "schedule_id",
-                      "fired_at",
-                      "state"
                     ]
                   },
                   "model": {
@@ -2929,7 +3107,7 @@
                     "format": "date-time"
                   },
                   "fired_at": {
-                    "description": "When it fired: the cron time it stands for, or when `run_schedule` asked for it.",
+                    "description": "When it fired: the cron time it stands for, when `run_schedule` asked for it, or when\nits task was picked up or started.",
                     "type": "string",
                     "format": "date-time"
                   },
@@ -2957,10 +3135,6 @@
                   },
                   "run_id": {
                     "description": "The run.",
-                    "type": "string"
-                  },
-                  "schedule_id": {
-                    "description": "Its job.",
                     "type": "string"
                   },
                   "session_id": {
@@ -3006,9 +3180,66 @@
                     ]
                   }
                 },
+                "oneOf": [
+                  {
+                    "description": "A run of this job, listed in its run history.",
+                    "type": "object",
+                    "properties": {
+                      "schedule_id": {
+                        "description": "Identifies a scheduled job on its hub; a ULID string, opaque to receivers.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "schedule_id"
+                    ]
+                  },
+                  {
+                    "description": "A run of this task, shown on the task and in no job's history.",
+                    "type": "object",
+                    "properties": {
+                      "task": {
+                        "description": "A task on a tracker: what a run for it carries.",
+                        "type": "object",
+                        "properties": {
+                          "task_id": {
+                            "description": "Its id on the tracker: a Basecamp to-do's id, or a Jira issue's key.",
+                            "type": "string"
+                          },
+                          "tracker": {
+                            "description": "The tracker.",
+                            "oneOf": [
+                              {
+                                "description": "Basecamp, through its API version 4. A task is a to-do.",
+                                "type": "string",
+                                "const": "basecamp"
+                              },
+                              {
+                                "description": "Jira Cloud. A task is an issue.",
+                                "type": "string",
+                                "const": "jira"
+                              }
+                            ]
+                          },
+                          "url": {
+                            "description": "Its web page.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "tracker",
+                          "task_id",
+                          "url"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "task"
+                    ]
+                  }
+                ],
                 "required": [
                   "run_id",
-                  "schedule_id",
                   "fired_at",
                   "state"
                 ]

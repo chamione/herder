@@ -2784,7 +2784,7 @@
       "type": "string"
     },
     "RunRef": {
-      "description": "The scheduled run whose session a session is: on `session_created`, its head and the\nhub's summary of it. The apps list such a session only in its job's run history, unless it\nneeds its user.",
+      "description": "The scheduled run whose session a session is: on `session_created`, its head and the\nhub's summary of it. The apps list such a session only in its job's run history, unless it\nneeds its user. A tracker task's run is no job's: its session carries none and is listed\nas any other.",
       "type": "object",
       "properties": {
         "run_id": {

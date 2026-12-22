@@ -1072,7 +1072,7 @@ fn schedule_outputs_match_their_schema() {
     let at = |time: &str| time.parse::<herder_protocol::Timestamp>().unwrap();
     let run = ScheduleRun {
         run_id: RunId::new("01J9RUN"),
-        schedule_id: ScheduleId::new("01J9JOB"),
+        run_for: herder_protocol::RunFor::Job(ScheduleId::new("01J9JOB")),
         fired_at: at("2027-01-15T01:00:00Z"),
         state: RunState::Skipped,
         host_id: None,

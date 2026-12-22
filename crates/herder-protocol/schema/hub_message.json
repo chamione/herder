@@ -634,6 +634,10 @@
     }
   ],
   "$defs": {
+    "AccountId": {
+      "description": "Identifies a provider account on a host; the name its owner gave it, opaque to receivers.",
+      "type": "string"
+    },
     "AgentMessage": {
       "description": "Durable provenance for a message sent by another session on this host.",
       "type": "object",
@@ -3066,6 +3070,17 @@
       "description": "A run the hub offers a host with [`crate::HubMessage::OfferRun`].",
       "type": "object",
       "properties": {
+        "account_id": {
+          "description": "The account to use; absent picks the provider's account failover would.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "checkpoint": {
           "description": "The branch on `origin` holding the run's last pushed checkpoint, for a run another\nhost started: the new session continues from it. Absent for a fresh run, which starts\nfrom the project's default branch.",
           "type": [
@@ -3081,12 +3096,23 @@
           ]
         },
         "name": {
-          "description": "The job's name, for the session's title.",
+          "description": "The job's name or the task's title, for the session's title.",
           "type": "string"
         },
         "permission": {
           "description": "The permission mode to run in, capped by the host's `max_permission`.",
           "$ref": "#/$defs/PermissionMode"
+        },
+        "person": {
+          "description": "The person the session is for: who started a task, or the owner who made its\ntracker's project connection. Absent runs it as the host's first owner, as for a job.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "project_id": {
           "description": "The project to work on.",
@@ -3110,15 +3136,36 @@
         "run_id": {
           "description": "The run.",
           "$ref": "#/$defs/RunId"
-        },
-        "schedule_id": {
-          "description": "Its job.",
-          "$ref": "#/$defs/ScheduleId"
         }
       },
+      "oneOf": [
+        {
+          "description": "A run of this job, listed in its run history.",
+          "type": "object",
+          "properties": {
+            "schedule_id": {
+              "$ref": "#/$defs/ScheduleId"
+            }
+          },
+          "required": [
+            "schedule_id"
+          ]
+        },
+        {
+          "description": "A run of this task, shown on the task and in no job's history.",
+          "type": "object",
+          "properties": {
+            "task": {
+              "$ref": "#/$defs/TaskRef"
+            }
+          },
+          "required": [
+            "task"
+          ]
+        }
+      ],
       "required": [
         "run_id",
-        "schedule_id",
         "name",
         "prompt",
         "project_id",
@@ -3126,7 +3173,7 @@
       ]
     },
     "RunRef": {
-      "description": "The scheduled run whose session a session is: on `session_created`, its head and the\nhub's summary of it. The apps list such a session only in its job's run history, unless it\nneeds its user.",
+      "description": "The scheduled run whose session a session is: on `session_created`, its head and the\nhub's summary of it. The apps list such a session only in its job's run history, unless it\nneeds its user. A tracker task's run is no job's: its session carries none and is listed\nas any other.",
       "type": "object",
       "properties": {
         "run_id": {
@@ -3343,7 +3390,7 @@
       "type": "string"
     },
     "ScheduleRun": {
-      "description": "One run of a job.",
+      "description": "One hub work run: of a job, or of a tracker task.",
       "type": "object",
       "properties": {
         "ended_at": {
@@ -3355,7 +3402,7 @@
           "format": "date-time"
         },
         "fired_at": {
-          "description": "When it fired: the cron time it stands for, or when `run_schedule` asked for it.",
+          "description": "When it fired: the cron time it stands for, when `run_schedule` asked for it, or when\nits task was picked up or started.",
           "type": "string",
           "format": "date-time"
         },
@@ -3389,10 +3436,6 @@
           "description": "The run.",
           "$ref": "#/$defs/RunId"
         },
-        "schedule_id": {
-          "description": "Its job.",
-          "$ref": "#/$defs/ScheduleId"
-        },
         "session_id": {
           "description": "Its session on that host; absent until the host starts it.",
           "anyOf": [
@@ -3409,9 +3452,34 @@
           "$ref": "#/$defs/RunState"
         }
       },
+      "oneOf": [
+        {
+          "description": "A run of this job, listed in its run history.",
+          "type": "object",
+          "properties": {
+            "schedule_id": {
+              "$ref": "#/$defs/ScheduleId"
+            }
+          },
+          "required": [
+            "schedule_id"
+          ]
+        },
+        {
+          "description": "A run of this task, shown on the task and in no job's history.",
+          "type": "object",
+          "properties": {
+            "task": {
+              "$ref": "#/$defs/TaskRef"
+            }
+          },
+          "required": [
+            "task"
+          ]
+        }
+      ],
       "required": [
         "run_id",
-        "schedule_id",
         "fired_at",
         "state"
       ]
@@ -4166,6 +4234,29 @@
         "updated_at"
       ]
     },
+    "TaskRef": {
+      "description": "A task on a tracker: what a run for it carries.",
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "description": "Its id on the tracker: a Basecamp to-do's id, or a Jira issue's key.",
+          "type": "string"
+        },
+        "tracker": {
+          "description": "The tracker.",
+          "$ref": "#/$defs/Tracker"
+        },
+        "url": {
+          "description": "Its web page.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tracker",
+        "task_id",
+        "url"
+      ]
+    },
     "ThreadLink": {
       "description": "A chat thread linked to a session: the thread's messages reach the session, and the bot\nposts the session's answers there.",
       "type": "object",
@@ -4199,6 +4290,21 @@
         "bot_id",
         "channel_id",
         "thread_id"
+      ]
+    },
+    "Tracker": {
+      "description": "A tracker herder takes tasks from.",
+      "oneOf": [
+        {
+          "description": "Basecamp, through its API version 4. A task is a to-do.",
+          "type": "string",
+          "const": "basecamp"
+        },
+        {
+          "description": "Jira Cloud. A task is an issue.",
+          "type": "string",
+          "const": "jira"
+        }
       ]
     },
     "TurnId": {

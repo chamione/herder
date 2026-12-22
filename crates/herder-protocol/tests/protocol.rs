@@ -19,6 +19,8 @@ mod personal_agent;
 mod placement;
 #[path = "protocol/schedules.rs"]
 mod schedules;
+#[path = "protocol/trackers.rs"]
+mod trackers;
 
 fn remote_access_settings() -> RemoteAccessSettings {
     RemoteAccessSettings {
@@ -1039,6 +1041,7 @@ fn client_fixtures() -> Vec<ClientMessage> {
     messages.extend(schedules::commands().into_iter().map(command));
     messages.extend(personal_agent::commands().into_iter().map(command));
     messages.extend(placement::commands().into_iter().map(command));
+    messages.extend(trackers::commands().into_iter().map(command));
     messages
 }
 
@@ -2556,6 +2559,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
             .chain(schedules::integration_results())
             .chain(personal_agent::results())
             .chain(placement::results())
+            .chain(trackers::results())
             .map(|result| ServerMessage::CommandAccepted {
                 command_id: CommandId::new("01J9COMMAND"),
                 result,

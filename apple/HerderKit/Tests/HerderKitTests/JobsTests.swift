@@ -8,7 +8,7 @@ import Testing
 enum JobFixtures {
     static func run(_ id: String, _ job: String, fired: String, _ state: RunState, host: HostId? = nil,
                     ended: String? = nil, message: String? = nil) -> ScheduleRun {
-        ScheduleRun(runId: id, scheduleId: job, firedAt: fired, state: state, hostId: host,
+        ScheduleRun(runId: id, runFor: .job(job), firedAt: fired, state: state, hostId: host,
                     sessionId: host.map { _ in "s-\(id)" }, leaseUntil: nil, endedAt: ended, message: message)
     }
 

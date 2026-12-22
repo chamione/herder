@@ -28,7 +28,7 @@ fn run(state: RunState) -> ScheduleRun {
     let ended = state.is_final();
     ScheduleRun {
         run_id: RunId::new("01J9RUN"),
-        schedule_id: schedule_id(),
+        run_for: RunFor::Job(schedule_id()),
         fired_at: at("2027-01-15T01:00:00Z"),
         state,
         host_id: Some(HostId::new("01J9HOST")),
@@ -261,29 +261,34 @@ pub fn hub() -> Vec<HubMessage> {
     let offers = modes.into_iter().map(|permission| {
         HubMessage::OfferRun(RunOffer {
             run_id: RunId::new("01J9RUN"),
-            schedule_id: schedule_id(),
+            run_for: RunFor::Job(schedule_id()),
             name: "Nightly fixes".into(),
             prompt: "Find improvements and fixes.".into(),
             project_id: ProjectId::new("github.com/herder-sh/herder"),
             provider: None,
             model: None,
+            account_id: None,
             permission,
+            person: None,
             checkpoint: None,
         })
     });
     let mut messages: Vec<HubMessage> = offers.collect();
+    messages.extend([HubMessage::OfferRun(RunOffer {
+        run_id: RunId::new("01J9RUN"),
+        run_for: RunFor::Job(schedule_id()),
+        name: "Nightly fixes".into(),
+        prompt: "Find improvements and fixes, and open a PR for each.".into(),
+        project_id: ProjectId::new("github.com/herder-sh/herder"),
+        provider: Some(Provider::Claude),
+        model: Some("opus".into()),
+        account_id: None,
+        permission: PermissionMode::FullAccess,
+        person: None,
+        checkpoint: Some("herder/checkpoint-01J9RUN".into()),
+    })]);
+    messages.extend(super::trackers::offers());
     messages.extend([
-        HubMessage::OfferRun(RunOffer {
-            run_id: RunId::new("01J9RUN"),
-            schedule_id: schedule_id(),
-            name: "Nightly fixes".into(),
-            prompt: "Find improvements and fixes, and open a PR for each.".into(),
-            project_id: ProjectId::new("github.com/herder-sh/herder"),
-            provider: Some(Provider::Claude),
-            model: Some("opus".into()),
-            permission: PermissionMode::FullAccess,
-            checkpoint: Some("herder/checkpoint-01J9RUN".into()),
-        }),
         HubMessage::RunLease {
             run_id: RunId::new("01J9RUN"),
             until: at("2027-01-15T01:05:00Z"),

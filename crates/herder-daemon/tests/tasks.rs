@@ -3187,7 +3187,7 @@ impl FakeHub {
                 CommandResult::ScheduleRun {
                     run: ScheduleRun {
                         run_id: RunId::new("run-1"),
-                        schedule_id,
+                        run_for: herder_protocol::RunFor::Job(schedule_id),
                         fired_at: Timestamp::now(),
                         state: RunState::Pending,
                         host_id: None,

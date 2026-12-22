@@ -674,6 +674,21 @@ impl Backend for Fleet {
             | CommandBody::CancelPlacement { .. } => {
                 return self.schedule_command(by, command).await;
             }
+            // Basecamp and Jira tasks are not run yet (P42.2 to P42.6).
+            CommandBody::GetTrackerIntegration { .. }
+            | CommandBody::SetTrackerIntegration { .. }
+            | CommandBody::ConnectTracker { .. }
+            | CommandBody::DisconnectTracker { .. }
+            | CommandBody::ListTrackerProjects { .. }
+            | CommandBody::GetTaskSettings { .. }
+            | CommandBody::SetTaskSettings { .. }
+            | CommandBody::ListTasks
+            | CommandBody::StartTask { .. } => {
+                return Err(error(
+                    ErrorCode::Unsupported,
+                    "Basecamp and Jira tasks are not available on this hub yet".into(),
+                ));
+            }
             CommandBody::GetPersonalAgent
             | CommandBody::SetPersonalAgentName { .. }
             | CommandBody::SetPersonalAgentDefaults { .. }
@@ -810,6 +825,15 @@ fn target(command: &CommandBody) -> Option<&SessionId> {
         | CommandBody::DeleteSchedule { .. }
         | CommandBody::GetScheduledJobs
         | CommandBody::SetScheduledJobs { .. }
+        | CommandBody::GetTrackerIntegration { .. }
+        | CommandBody::SetTrackerIntegration { .. }
+        | CommandBody::ConnectTracker { .. }
+        | CommandBody::DisconnectTracker { .. }
+        | CommandBody::ListTrackerProjects { .. }
+        | CommandBody::GetTaskSettings { .. }
+        | CommandBody::SetTaskSettings { .. }
+        | CommandBody::ListTasks
+        | CommandBody::StartTask { .. }
         | CommandBody::GetPersonalAgent
         | CommandBody::SetPersonalAgentName { .. }
         | CommandBody::SetPersonalAgentDefaults { .. }

@@ -3217,6 +3217,199 @@
           ]
         },
         {
+          "description": "On a hub, read a tracker integration: whether it is on, and its project connection and\nthe asking person's own, as status only; owners and members. Answered\nwith `tracker_integration`. It changes nothing, so a resend is answered afresh. Refused\nwith `unsupported` on a daemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "tracker": {
+              "description": "The tracker.",
+              "$ref": "#/$defs/Tracker"
+            },
+            "type": {
+              "type": "string",
+              "const": "get_tracker_integration"
+            }
+          },
+          "required": [
+            "type",
+            "tracker"
+          ]
+        },
+        {
+          "description": "On a hub, turn a tracker integration on or off; owners only. Its tasks run on the\nhub's owners' machines marked 24/7, as scheduled runs do. Turning it off runs no new\ntask; runs already taken carry on. Answered with `tracker_integration`. Refused with\n`unsupported` on a daemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Whether it is on.",
+              "type": "boolean"
+            },
+            "tracker": {
+              "description": "The tracker.",
+              "$ref": "#/$defs/Tracker"
+            },
+            "type": {
+              "type": "string",
+              "const": "set_tracker_integration"
+            }
+          },
+          "required": [
+            "type",
+            "tracker",
+            "enabled"
+          ]
+        },
+        {
+          "description": "On a hub, connect the asking person's own account to a tracker, or with `project`,\nthe hub's project connection, owners only; replaces the connection there was. OAuth is\nanswered with `tracker_authorize`, the address to sign in at, and the connection is\nmade once the hub receives the callback; an API token with `tracker_integration`.\nRefused with `bad_request` for an API token for Basecamp or for the person's own\nconnection, `not_found` for a secret the hub does not hold, and `unsupported` for OAuth\non a hub whose owner has not set up the tracker's OAuth app, or on a daemon that is not\na hub.",
+          "type": "object",
+          "properties": {
+            "auth": {
+              "description": "How it signs in.",
+              "$ref": "#/$defs/TrackerAuth"
+            },
+            "scope": {
+              "description": "Which connection.",
+              "$ref": "#/$defs/ConnectionScope"
+            },
+            "tracker": {
+              "description": "The tracker.",
+              "$ref": "#/$defs/Tracker"
+            },
+            "type": {
+              "type": "string",
+              "const": "connect_tracker"
+            }
+          },
+          "required": [
+            "type",
+            "tracker",
+            "scope",
+            "auth"
+          ]
+        },
+        {
+          "description": "On a hub, remove the asking person's own connection to a tracker, or with `project`\nthe project connection, owners only, and delete its tokens. Answered with\n`tracker_integration`; one already gone is answered the same. Refused with\n`unsupported` on a daemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "scope": {
+              "description": "Which connection.",
+              "$ref": "#/$defs/ConnectionScope"
+            },
+            "tracker": {
+              "description": "The tracker.",
+              "$ref": "#/$defs/Tracker"
+            },
+            "type": {
+              "type": "string",
+              "const": "disconnect_tracker"
+            }
+          },
+          "required": [
+            "type",
+            "tracker",
+            "scope"
+          ]
+        },
+        {
+          "description": "On a hub, list the projects on a tracker the project connection sees, with their\nBasecamp to-do lists: what an owner picks sources from; owners only. Answered with\n`tracker_projects`. It changes nothing, so a resend is answered afresh. Refused with\n`unsupported` while the integration is off or has no project connection, or on a\ndaemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "tracker": {
+              "description": "The tracker.",
+              "$ref": "#/$defs/Tracker"
+            },
+            "type": {
+              "type": "string",
+              "const": "list_tracker_projects"
+            }
+          },
+          "required": [
+            "type",
+            "tracker"
+          ]
+        },
+        {
+          "description": "On a hub, read where a herder project takes its tasks from and how they run; owners\nand members. A project never set is answered with its defaults. Answered with\n`task_settings`. Refused with `unsupported` on a daemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "project_id": {
+              "description": "The herder project.",
+              "$ref": "#/$defs/ProjectId"
+            },
+            "type": {
+              "type": "string",
+              "const": "get_task_settings"
+            }
+          },
+          "required": [
+            "type",
+            "project_id"
+          ]
+        },
+        {
+          "description": "On a hub, replace where a herder project takes its tasks from and how they run;\nowners only. Answered with `task_settings`. Refused with `conflict` for a tracker\nproject another herder project takes its tasks from, `bad_request` for `at_once` of 0,\nand `unsupported` on a daemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "settings": {
+              "description": "Every field of them.",
+              "$ref": "#/$defs/ProjectTaskSettings"
+            },
+            "type": {
+              "type": "string",
+              "const": "set_task_settings"
+            }
+          },
+          "required": [
+            "type",
+            "settings"
+          ]
+        },
+        {
+          "description": "On a hub, list the tasks the asking person sees: those assigned to them through their\nown connections, and the agent's on the projects they see, each with where it stands;\nowners and members. Answered with `tasks`. It changes nothing, so a resend is answered\nafresh. Refused with `unsupported` on a daemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "list_tasks"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "On a hub, run a task now, acting for the asking person, even one herder ran before;\nowners and members. It does not count toward its project's `at_once`. Answered with\n`task`, the task with its new run. Refused with `bad_request` for a task whose tracker\nproject feeds no herder project and no `project_id` given, `conflict` while the task's\nrun is going, `not_found` for a task the person cannot see, and `unsupported` while\nthe tracker's integration is off, or on a daemon that is not a hub.",
+          "type": "object",
+          "properties": {
+            "project_id": {
+              "description": "The herder project to run it in; absent runs it in the one its tracker project\nfeeds.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "task_id": {
+              "description": "The task's id on the tracker.",
+              "type": "string"
+            },
+            "tracker": {
+              "description": "The tracker.",
+              "$ref": "#/$defs/Tracker"
+            },
+            "type": {
+              "type": "string",
+              "const": "start_task"
+            }
+          },
+          "required": [
+            "type",
+            "tracker",
+            "task_id"
+          ]
+        },
+        {
           "description": "On a hub, create a session on the best machine: the hub picks the host, by the\nplacement rules of scheduled runs, and that host creates the session as the person\nasking and sends it `spec`'s prompt. Answered at once with `placement`: `starting` on\nthe host picked, or `waiting` with why no machine takes it; the hub's `placements`\nthen follows it to `placed`, with the session. It goes to a connected machine\nmarked 24/7 that the person is an owner or member of, or, while none of those is\nmarked, to any connected machine they are on; whatever the hub's integrations. A resend places a second session. Refused with `unsupported` on a\ndaemon that is not a hub.",
           "type": "object",
           "properties": {
@@ -4192,6 +4385,21 @@
     "CommandId": {
       "description": "Client-chosen idempotency key of a command; a ULID string, opaque to the daemon.",
       "type": "string"
+    },
+    "ConnectionScope": {
+      "description": "Which of the hub's connections to a tracker a command is about.",
+      "oneOf": [
+        {
+          "description": "The asking person's own account: it lists the tasks assigned to them and posts on the\ntasks they start in tracker projects with no project connection.",
+          "type": "string",
+          "const": "yours"
+        },
+        {
+          "description": "The hub's dedicated \"herder\" account; owners only. It finds and runs the agent's tasks\nand posts every comment on linked projects.",
+          "type": "string",
+          "const": "project"
+        }
+      ]
     },
     "Cursor": {
       "description": "A position in a session's journal.",
@@ -6312,6 +6520,74 @@
       "description": "Identifies a project across hosts.\n\nFrom a remote, it is the host and repository path, as in `github.com/org/repo`. For a\nrepository without one, it is the host id and absolute path, as in\n`01J9HOST:/home/dev/scratch`.",
       "type": "string"
     },
+    "ProjectTaskSettings": {
+      "description": "Where a herder project takes its tasks from and how they run, answering\n`get_task_settings` and `set_task_settings`.",
+      "type": "object",
+      "properties": {
+        "account_id": {
+          "description": "The account; absent lets the machine pick one of the provider's, as failover would.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at_once": {
+          "description": "How many of its agent tasks may run at the same time; further ones wait as queued.\nTasks started by hand do not count.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 2,
+          "minimum": 0
+        },
+        "model": {
+          "description": "The model; absent uses the provider's default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permission": {
+          "description": "The permission mode its tasks run in, no more than each machine's highest permission\nmode for hub work.",
+          "$ref": "#/$defs/PermissionMode",
+          "default": "full_access"
+        },
+        "project_id": {
+          "description": "The herder project.",
+          "$ref": "#/$defs/ProjectId"
+        },
+        "provider": {
+          "description": "The provider its tasks run on; absent uses the project's default.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Provider"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sources": {
+          "description": "Its sources; none takes no task into it automatically.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskSource"
+          }
+        },
+        "template": {
+          "description": "Its own first prompt for a task's session; [`DEFAULT_TASK_TEMPLATE`] when absent.\n`{title}`, `{url}`, `{description}`, `{comments}`, `{attachments}` (each one's name and\nURL) and `{tracker}` are replaced as plain text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project_id"
+      ]
+    },
     "PromptFile": {
       "description": "A file of any type a client sends with a prompt, for the agent to read from the session's\nhost.",
       "type": "object",
@@ -6678,7 +6954,7 @@
       "type": "string"
     },
     "RunRef": {
-      "description": "The scheduled run whose session a session is: on `session_created`, its head and the\nhub's summary of it. The apps list such a session only in its job's run history, unless it\nneeds its user.",
+      "description": "The scheduled run whose session a session is: on `session_created`, its head and the\nhub's summary of it. The apps list such a session only in its job's run history, unless it\nneeds its user. A tracker task's run is no job's: its session carries none and is listed\nas any other.",
       "type": "object",
       "properties": {
         "run_id": {
@@ -7088,6 +7364,43 @@
         "data"
       ]
     },
+    "TaskSource": {
+      "description": "A tracker project a herder project takes its work from. A tracker project feeds one\nherder project only.",
+      "type": "object",
+      "properties": {
+        "filter": {
+          "description": "What narrows it: for Basecamp, one to-do list's id, the whole project when absent; for\nJira, a JQL query, [`DEFAULT_JIRA_JQL`] when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filter_name": {
+          "description": "The to-do list's name, for showing a Basecamp filter; absent otherwise.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The tracker project's name, for showing.",
+          "type": "string"
+        },
+        "tracker": {
+          "description": "The tracker.",
+          "$ref": "#/$defs/Tracker"
+        },
+        "tracker_project": {
+          "description": "The tracker project's id, as [`TrackerProject::id`].",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tracker",
+        "tracker_project",
+        "name"
+      ]
+    },
     "TelemetrySettings": {
       "description": "The `[telemetry]` table: whether the daemon shares diagnostics, traces and errors with\nSentry and anonymous measurements with PostHog, as herder's privacy page lists them. Off\nunless turned on; turning it off stops all of it at once.",
       "type": "object",
@@ -7206,6 +7519,67 @@
           "description": "Typed by a user in `rename_session`; the automatic titler leaves it alone.",
           "type": "string",
           "const": "user"
+        }
+      ]
+    },
+    "Tracker": {
+      "description": "A tracker herder takes tasks from.",
+      "oneOf": [
+        {
+          "description": "Basecamp, through its API version 4. A task is a to-do.",
+          "type": "string",
+          "const": "basecamp"
+        },
+        {
+          "description": "Jira Cloud. A task is an issue.",
+          "type": "string",
+          "const": "jira"
+        }
+      ]
+    },
+    "TrackerAuth": {
+      "description": "How `connect_tracker` signs in.",
+      "oneOf": [
+        {
+          "description": "OAuth 2, through the owner's own OAuth app, whose client id and secret are hub secrets.\nAnswered with `tracker_authorize`, the address the person signs in at; the hub\nreceives the callback and keeps the connection.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "oauth"
+            }
+          },
+          "required": [
+            "method"
+          ]
+        },
+        {
+          "description": "A Jira API token, for the project connection only. The owner first puts the token on\nthe hub as a hub secret; this names it, so the token never travels in this command.",
+          "type": "object",
+          "properties": {
+            "email": {
+              "description": "The email of the account the token belongs to.",
+              "type": "string"
+            },
+            "method": {
+              "type": "string",
+              "const": "api_token"
+            },
+            "secret": {
+              "description": "The hub secret holding the token.",
+              "$ref": "#/$defs/SecretRef"
+            },
+            "site": {
+              "description": "The Jira site, such as `example.atlassian.net`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "site",
+            "email",
+            "secret"
+          ]
         }
       ]
     },
