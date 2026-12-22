@@ -13,49 +13,26 @@ enum ModelCatalog {
     /// The providers herder knows, in the order the menu lists them.
     static let knownProviders: [Provider] = ["claude", "codex", "gemini", "cursor", "grok", "opencode"]
 
+    /// The catalog bundled with herder, shared with the TUI and Linux through the client core.
+    private static let bundled = providerCatalog()
+
+    /// A provider's bundled models, for a machine whose daemon serves none.
     static func models(_ provider: Provider) -> [Model] {
-        switch provider {
-        case "claude":
-            [
-                Model(id: "claude-opus-5-6", name: "Claude Opus 5.6", detail: "Most capable"),
-                Model(id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", detail: "Fast, for everyday work"),
-                Model(id: "claude-fable-5-2", name: "Claude Fable 5.2"),
-                Model(id: "claude-haiku-5-5", name: "Claude Haiku 5.5", detail: "Fastest"),
-            ]
-        case "codex":
-            [
-                Model(id: "gpt-6.1-sol", name: "GPT-6.1 Sol", detail: "Most capable"),
-                Model(id: "gpt-6-luna", name: "GPT-6 Luna"),
-            ]
-        case "grok":
-            [
-                Model(id: "grok-4.6", name: "Grok 4.6", detail: "Most capable"),
-                Model(id: "grok-4.5", name: "Grok 4.5"),
-            ]
-        case "cursor":
-            [
-                Model(id: "auto", name: "Auto", detail: "Picks for the task"),
-                Model(id: "composer-2.5", name: "Composer 2.5", detail: "Cursor's agent"),
-                Model(id: "composer-2.5-fast", name: "Composer 2.5 Fast"),
-            ]
-        case "opencode":
-            [
-                Model(id: "opencode/grok-code", name: "Grok Code"),
-                Model(id: "opencode/claude", name: "Claude"),
-                Model(id: "opencode/gpt", name: "GPT"),
-            ]
-        default:
-            []
-        }
+        bundled.first { $0.provider == provider }?.models.map {
+            Model(id: $0.id, name: $0.name, detail: $0.detail)
+        } ?? []
+    }
+
+    /// The models a machine's daemon serves for a provider from its live catalog, else the
+    /// bundled ones.
+    static func models(_ provider: Provider, served: [ProviderModel]) -> [Model] {
+        served.isEmpty ? models(provider) : served.map { Model(id: $0.id, name: $0.name, detail: $0.detail) }
     }
 
     /// The model new sessions of a provider start on; `""` is the provider's own default.
+    /// Claude's is `opus`, its CLI's alias for the newest Opus.
     static func defaultModel(_ provider: Provider) -> String {
-        switch provider {
-        case "claude": "claude-opus-5-6"
-        case "cursor": "auto"
-        default: ""
-        }
+        bundled.first { $0.provider == provider }?.defaultModel ?? ""
     }
 
     /// A model's name for the menu: the catalog's, else a Claude model's name read from its id
@@ -116,18 +93,20 @@ enum ModelCatalog {
         let model: String
     }
 
-    /// The menu's groups: one per provider, known providers first, each with the catalog's
-    /// models, then the ones used with it, then the one in use. The provider's default comes
-    /// last where asked for, and always for a provider the catalog has no models for.
+    /// The menu's groups: one per provider, known providers first, each with the models the
+    /// machine serves (else the bundled catalog's), then the ones used with it, then the one in
+    /// use. The provider's default comes last where asked for, and always for a provider the
+    /// catalog has no models for.
     static func groups(
-        providers: [Provider], current: Choice?, used: [Provider: [String]], offersDefault: Bool
+        providers: [Provider], current: Choice?, used: [Provider: [String]], offersDefault: Bool,
+        served: [Provider: [ProviderModel]] = [:]
     ) -> [Group] {
         let ordered = Array(Set(providers)).sorted { a, b in
             let (i, j) = (knownProviders.firstIndex(of: a) ?? .max, knownProviders.firstIndex(of: b) ?? .max)
             return i == j ? a < b : i < j
         }
         return ordered.map { provider in
-            var models = models(provider)
+            var models = models(provider, served: served[provider] ?? [])
             var extra = used[provider] ?? []
             if let current, current.provider == provider { extra.append(current.model) }
             for id in extra where !id.isEmpty && !models.contains(where: { $0.id == id }) {

@@ -3727,7 +3727,6 @@ fn a_draft_starts_its_session_with_the_picked_mode_then_sends_the_first_message(
         "What should we build in",
         "box/api",
         "Full access",
-        "claude-opus-5-6",
         "box",
         // The Claude account with the most room left.
         "Claude (personal)",
@@ -3735,6 +3734,8 @@ fn a_draft_starts_its_session_with_the_picked_mode_then_sends_the_first_message(
     ] {
         assert!(has(&texts, wanted), "{wanted} in {texts:?}");
     }
+    // Claude's alias for its newest Opus.
+    assert!(texts.iter().any(|text| text == "opus"), "{texts:?}");
     page.pick("mode", "ask");
     page.pick("account", "codex-work");
     assert!(has(&page.texts(), "Codex default"), "{:?}", page.texts());
@@ -3799,7 +3800,8 @@ fn a_draft_opened_before_its_machines_accounts_come_starts_on_them() {
     fleet[0].accounts = accounts;
     window.show_machines(&fleet);
     let page = window.draft_page();
-    assert!(has(&page.texts(), "claude-opus-5-6"), "{:?}", page.texts());
+    let texts = page.texts();
+    assert!(texts.iter().any(|text| text == "opus"), "{texts:?}");
     page.start_with("hello");
     until("the session", || !sent.borrow().is_empty());
     assert!(matches!(

@@ -61,14 +61,10 @@ pub fn provider_name(provider: &Provider) -> String {
     }
 }
 
-/// The model a new session of `provider` starts on, as the Mac's catalog picks it; empty for
+/// The model a new session of `provider` starts on, as the shared catalog picks it; empty for
 /// the provider's own default.
 pub fn default_model(provider: &Provider) -> &'static str {
-    match provider.as_str() {
-        "claude" => "claude-opus-5-6",
-        "cursor" => "auto",
-        _ => "",
-    }
+    herder_client_core::catalog_entry(provider).map_or("", |entry| entry.default_model)
 }
 
 /// The provider new sessions start on: the project's default account's, else Claude when the
@@ -1397,7 +1393,7 @@ mod tests {
                 .map(|a| a.account_id.as_str()),
             Some("codex")
         );
-        assert_eq!(default_model(&claude), "claude-opus-5-6");
+        assert_eq!(default_model(&claude), "opus");
         assert_eq!(provider_name(&Provider::Opencode), "OpenCode");
         assert_eq!(provider_name(&Provider::Other("amp".to_owned())), "Amp");
     }

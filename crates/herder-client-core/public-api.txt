@@ -513,6 +513,8 @@ pub fn provider_catalog() -> &'static [CatalogEntry] {}
 
 pub fn catalog_entry(provider: &Provider) -> Option<&'static CatalogEntry> {}
 
+pub fn offered_models(machine: &Machine, provider: &Provider) -> Vec<ProviderModel> {}
+
 pub fn next_account_id<'a>(
     provider: &Provider,
     taken: impl IntoIterator<Item = &'a str>,

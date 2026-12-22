@@ -2453,19 +2453,15 @@ impl BotPage {
         });
         group.add(&provider);
 
-        // Model, of the provider's catalog.
+        // Model, of those the machine offers for the provider.
         let models: Vec<(String, String)> = defaults
             .provider
             .as_ref()
-            .and_then(herder_client_core::catalog_entry)
-            .map(|entry| {
-                entry
-                    .models
-                    .iter()
-                    .map(|m| (m.id.to_owned(), m.name.to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default();
+            .map(|provider| herder_client_core::offered_models(machine, provider))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| (m.id, m.name))
+            .collect();
         let mut models = models;
         if let Some(model) = &defaults.model
             && !models.iter().any(|(id, _)| id == model)

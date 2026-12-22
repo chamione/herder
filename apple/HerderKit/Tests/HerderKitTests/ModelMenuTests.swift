@@ -12,13 +12,23 @@ struct ModelCatalogTests {
             offersDefault: false)
         #expect(groups.map(\.provider) == ["claude", "codex", "zed"])
         #expect(groups[0].models.map(\.id) == [
-            "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-haiku-5-5",
+            "opus", "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-haiku-5-5",
             "claude-3-7", "claude-opus-4-1",
         ])
         #expect(groups[1].models.map(\.id) == ["gpt-6.1-sol", "gpt-6-luna"])
         // No catalog for the provider: its default is the one choice.
         #expect(groups[2].models.map(\.id) == [""])
         #expect(groups[2].models[0].name == "Zed default")
+    }
+
+    @Test func aMachinesServedModelsReplaceTheBundledOnes() {
+        let served = [ProviderModel(id: "claude-opus-9", name: "Claude Opus 9", detail: "Most capable")]
+        let groups = ModelCatalog.groups(
+            providers: ["claude", "codex"], current: nil, used: [:], offersDefault: false,
+            served: ["claude": served, "codex": []])
+        #expect(groups[0].models == [ModelCatalog.Model(id: "claude-opus-9", name: "Claude Opus 9", detail: "Most capable")])
+        // A provider served nothing keeps the bundled catalog.
+        #expect(groups[1].models.map(\.id) == ["gpt-6.1-sol", "gpt-6-luna"])
     }
 
     @Test func draftsOfferEachProvidersDefault() {
@@ -35,7 +45,7 @@ struct ModelCatalogTests {
         #expect(ModelCatalog.filter(groups, "").map(\.provider) == ["claude", "codex"])
         let opus = ModelCatalog.filter(groups, "claude OPUS")
         #expect(opus.map(\.provider) == ["claude"])
-        #expect(opus[0].models.map(\.id) == ["claude-opus-5-6"])
+        #expect(opus[0].models.map(\.id) == ["opus", "claude-opus-5-6"])
         #expect(ModelCatalog.filter(groups, "codex").first?.models.count == 3)
         #expect(ModelCatalog.filter(groups, "gpt-6.1").flatMap(\.models).map(\.id) == ["gpt-6.1-sol"])
         #expect(ModelCatalog.filter(groups, "nothing like it").isEmpty)
@@ -53,6 +63,7 @@ struct ModelCatalogTests {
         #expect(ModelCatalog.name("", provider: "opencode") == "OpenCode default")
         // Beside the provider's logo the composer leaves the provider's name out.
         #expect(ModelCatalog.shortName("claude-opus-5-6", provider: "claude") == "Opus 5.6")
+        #expect(ModelCatalog.shortName("opus", provider: "claude") == "Opus (latest)")
         #expect(ModelCatalog.shortName("", provider: "claude") == "Default")
         #expect(ModelCatalog.shortName("gpt-6-luna", provider: "codex") == "GPT-6 Luna")
         #expect(ModelCatalog.shortName("custom-1", provider: "codex") == "custom-1")

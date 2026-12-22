@@ -218,17 +218,17 @@ impl App {
         models
     }
 
-    /// Catalog models for `account`'s provider, then the ones this machine has used.
+    /// The models the machine offers for `account`'s provider, then the ones it has used.
     pub fn catalog_models(&self, key: &SessionKey, account: &Account) -> Vec<String> {
-        let mut models: Vec<String> = herder_client_core::catalog_entry(&account.provider)
-            .map(|entry| {
-                entry
-                    .models
-                    .iter()
-                    .map(|model| model.id.to_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut models: Vec<String> = self
+            .machines
+            .iter()
+            .find(|machine| machine.host_id == key.host_id)
+            .map(|machine| herder_client_core::offered_models(machine, &account.provider))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|model| model.id)
+            .collect();
         for recent in self.recent_models(key, account) {
             if !models.contains(&recent) {
                 models.push(recent);
@@ -504,6 +504,29 @@ mod tests {
             (switch.model.as_str(), switch.editing),
             ("claude-sonnet", true)
         );
+    }
+
+    #[test]
+    fn the_models_a_machines_daemon_serves_are_offered() {
+        let mut app = app();
+        let accounts = app.machines[0].accounts.clone();
+        let provider = accounts[0].provider.clone();
+        app.machines[0].providers = vec![herder_protocol::ProviderStatus {
+            provider: provider.clone(),
+            installed: true,
+            version: None,
+            latest_version: None,
+            binary: None,
+            can_install: false,
+            can_update: false,
+            models: vec![herder_protocol::ProviderModel {
+                id: "served-model".into(),
+                name: "Served".into(),
+                detail: None,
+            }],
+        }];
+        let models = app.catalog_models(&key("h1", "s2"), &accounts[0]);
+        assert_eq!(models.first().map(String::as_str), Some("served-model"));
     }
 
     #[test]

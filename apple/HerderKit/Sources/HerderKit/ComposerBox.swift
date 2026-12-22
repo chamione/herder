@@ -709,14 +709,17 @@ extension Fleet {
             : "\(name) has no \(ModelCatalog.providerName(provider)) account."
     }
 
-    /// The model menu's groups on a machine: the providers' models with the ones used there.
+    /// The model menu's groups on a machine: the models it offers for the providers, with the
+    /// ones used there.
     func modelGroups(
         on hostId: HostId, providers: [Provider], current: ModelCatalog.Choice, offersDefault: Bool
     ) -> [ModelCatalog.Group] {
-        ModelCatalog.groups(
+        let statuses = machines.first { $0.hostId == hostId }?.providers ?? []
+        return ModelCatalog.groups(
             providers: providers, current: current,
             used: Dictionary(uniqueKeysWithValues: Set(providers).map { ($0, lists.usedModels[hostId]?[$0] ?? []) }),
-            offersDefault: offersDefault)
+            offersDefault: offersDefault,
+            served: Dictionary(statuses.map { ($0.provider, $0.models) }, uniquingKeysWith: { first, _ in first }))
     }
 
     /// What a new session on a machine starts on: the default provider there, on its default
