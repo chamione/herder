@@ -39,8 +39,7 @@ struct NativeAgent: Hashable, Identifiable {
 
     /// `working` is whether the session is running: the daemon keeps it so while background
     /// agents work, between turns too.
-    init(item: Item, items: [Item], runningTurn: TurnId?, working: Bool = false, streaming: [Item] = [],
-         times: [String: Date] = [:]) {
+    init(item: Item, in items: AgentItems, runningTurn: TurnId?, working: Bool = false, times: [String: Date] = [:]) {
         id = ID(turnId: item.turnId, callId: item.id)
         var input: [String: Any] = [:]
         if case .toolCall(_, let json) = item.body {
@@ -53,19 +52,17 @@ struct NativeAgent: Hashable, Identifiable {
         prompt = input["prompt"] as? String ?? ""
         startedAt = times["\(item.turnId)/\(item.id)"]
         let requested = input["run_in_background"] as? Bool ?? false
-        if let last = items.last(where: {
-            guard $0.turnId == item.turnId, $0.parentCallId == item.parentCallId,
-                  case .toolResult(let callId, _, _) = $0.body else { return false }
-            return callId == item.id
-        }), case .toolResult(_, let output, let isError) = last.body {
-            let streamingResult = streaming.contains(last)
+        if let at = items.result(of: item), case .toolResult(_, let output, let isError) = items.items[at].body {
+            let last = items.items[at]
+            let streamingResult = items.isStreaming(at)
             launched = !isError && !streamingResult && (requested || Self.isLaunch(output))
             background = requested || launched
-            if launched, let done = Self.completion(of: item, after: last, in: items),
-               case .toolResult(_, let output, let isError) = done.body {
+            if launched, let doneAt = items.completion(of: item, after: at),
+               case .toolResult(_, let output, let isError) = items.items[doneAt].body {
+                let done = items.items[doneAt]
                 result = output
                 endedAt = times["\(done.turnId)/\(done.id)"]
-                outcome = streaming.contains(done) ? .running : isError ? .failed : .ok
+                outcome = items.isStreaming(doneAt) ? .running : isError ? .failed : .ok
             } else {
                 result = launched ? nil : output
                 endedAt = launched ? nil : times["\(last.turnId)/\(last.id)"]
@@ -82,28 +79,11 @@ struct NativeAgent: Hashable, Identifiable {
         }
     }
 
-    /// A background agent's real result: the provider reports it after the launch, usually in
-    /// a turn of its own (Claude starts one for it), as a later result for the same call. The
-    /// search stops where a later call reuses the id, as a restarted CLI's may.
-    static func completion(of call: Item, after launch: Item, in items: [Item]) -> Item? {
-        guard let start = items.firstIndex(of: launch) else { return nil }
-        for later in items[items.index(after: start)...] {
-            if later.id == call.id { return nil }
-            if later.parentCallId == call.parentCallId,
-               case .toolResult(let callId, _, _) = later.body, callId == call.id {
-                return later
-            }
-        }
-        return nil
-    }
-
     static func find(_ id: ID, in model: SessionModel) -> NativeAgent? {
-        let items = model.log.compactMap { entry -> Item? in
-            if case .item(let item) = entry { item } else { nil }
-        } + model.streaming
-        guard let item = items.first(where: { $0.id == id.callId && $0.turnId == id.turnId }) else { return nil }
-        return NativeAgent(item: item, items: items, runningTurn: model.turn, working: model.status == .running,
-                           streaming: model.streaming, times: model.itemTimes)
+        let items = AgentItems(model)
+        guard let item = items.items.first(where: { $0.id == id.callId && $0.turnId == id.turnId }) else { return nil }
+        return NativeAgent(item: item, in: items, runningTurn: model.turn, working: model.status == .running,
+                           times: model.itemTimes)
     }
 
     /// The agents a list shows under their session, so it is plain what runs: while the session
@@ -111,14 +91,20 @@ struct NativeAgent: Hashable, Identifiable {
     /// started; none once it is idle, when every one has finished or stopped.
     static func listed(in model: SessionModel) -> [NativeAgent] {
         guard model.status == .running || model.turn != nil else { return [] }
-        let items = model.log.compactMap { entry -> Item? in
-            if case .item(let item) = entry { item } else { nil }
-        } + model.streaming
+        let items = AgentItems(model)
         let since = model.turnStartedAt ?? .distantFuture
-        return items.compactMap { item -> NativeAgent? in
-            guard item.parentCallId == nil, case .toolCall(let name, _) = item.body, isAgent(name) else { return nil }
-            let agent = NativeAgent(item: item, items: items, runningTurn: model.turn,
-                                    working: model.status == .running, streaming: model.streaming, times: model.itemTimes)
+        return items.items.compactMap { item -> NativeAgent? in
+            guard item.parentCallId == nil, case .toolCall(let name, let input) = item.body, isAgent(name) else { return nil }
+            // One that returned in full before the turn began is not listed: skipped before its
+            // input is read, as a long coordinator has hundreds.
+            if let at = items.result(of: item), !items.isStreaming(at),
+               case .toolResult(_, let output, let isError) = items.items[at].body,
+               isError || !input.contains("run_in_background") && !isLaunch(output),
+               (model.itemTimes["\(items.items[at].turnId)/\(items.items[at].id)"] ?? .distantPast) < since {
+                return nil
+            }
+            let agent = NativeAgent(item: item, in: items, runningTurn: model.turn,
+                                    working: model.status == .running, times: model.itemTimes)
             let finished = agent.outcome != .unknown && (agent.endedAt ?? .distantPast) >= since
             return agent.outcome == .running || finished ? agent : nil
         }
@@ -158,6 +144,59 @@ struct NativeAgent: Hashable, Identifiable {
     func duration(at now: Date) -> TimeInterval? {
         guard let startedAt, let end = endedAt ?? (outcome == .running ? now : nil) else { return nil }
         return max(0, end.timeIntervalSince(startedAt))
+    }
+}
+
+/// A session's items, its journal's then those streaming, with where each tool call's result
+/// lies: each agent call finds its own without searching them all. Searched for each call, a
+/// long coordinator's agents took the lists, rebuilt as any session streams, seconds of the
+/// main thread.
+struct AgentItems {
+    let items: [Item]
+    /// Where the streaming items start.
+    private let streamingFrom: Int
+    private var results: [ResultKey: Int] = [:]
+
+    private struct ResultKey: Hashable {
+        let turnId: TurnId
+        let parentCallId: ItemId?
+        let callId: ItemId
+    }
+
+    init(_ model: SessionModel) {
+        let logged = model.log.compactMap { entry -> Item? in
+            if case .item(let item) = entry { item } else { nil }
+        }
+        items = logged + model.streaming
+        streamingFrom = logged.count
+        for (index, item) in items.enumerated() {
+            if case .toolResult(let callId, _, _) = item.body {
+                results[ResultKey(turnId: item.turnId, parentCallId: item.parentCallId, callId: callId)] = index
+            }
+        }
+    }
+
+    /// Whether the item at `index` is still streaming.
+    func isStreaming(_ index: Int) -> Bool { index >= streamingFrom }
+
+    /// Where the last result of `call` in its turn is.
+    func result(of call: Item) -> Int? {
+        results[ResultKey(turnId: call.turnId, parentCallId: call.parentCallId, callId: call.id)]
+    }
+
+    /// Where a background agent's real result is: the provider reports it after the launch, the
+    /// result at `launch`, usually in a turn of its own (Claude starts one for it), as a later
+    /// result for the same call. The search stops where a later call reuses the id, as a
+    /// restarted CLI's may.
+    func completion(of call: Item, after launch: Int) -> Int? {
+        for index in items.indices.dropFirst(launch + 1) {
+            let later = items[index]
+            if later.id == call.id { return nil }
+            if later.parentCallId == call.parentCallId, case .toolResult(let callId, _, _) = later.body, callId == call.id {
+                return index
+            }
+        }
+        return nil
     }
 }
 

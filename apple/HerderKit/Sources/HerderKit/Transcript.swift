@@ -225,9 +225,8 @@ enum Transcript {
             }
             agents = []
         }
-        let items = model.log.compactMap { entry -> Item? in
-            if case .item(let item) = entry { item } else { nil }
-        } + model.streaming
+        let agentItems = AgentItems(model)
+        let items = agentItems.items
         // Looked up for each tool call: searching the items for each made a long session's
         // transcript quadratic, rebuilt on every token a turn streams.
         var results: [String: Item] = [:]
@@ -251,9 +250,8 @@ enum Transcript {
                 flushChildren()
                 if NativeAgent.isAgent(name) || parents.contains("\(item.turnId)/\(item.id)") {
                     flushCalls()
-                    agents.append(NativeAgent(item: item, items: items, runningTurn: model.turn,
-                                              working: model.status == .running, streaming: model.streaming,
-                                              times: model.itemTimes))
+                    agents.append(NativeAgent(item: item, in: agentItems, runningTurn: model.turn,
+                                              working: model.status == .running, times: model.itemTimes))
                 } else {
                     flushAgents()
                     if callsTurn != item.turnId { flushCalls() }

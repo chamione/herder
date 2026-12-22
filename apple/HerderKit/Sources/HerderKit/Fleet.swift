@@ -144,6 +144,8 @@ public final class Fleet {
     @ObservationIgnored var personalAgentAsked: String?
     /// The rebuild of `lists` waiting to run; see `listsChanged`.
     @ObservationIgnored private var listsRefresh: Task<Void, Never>?
+    /// How long the lists last took to rebuild; see `listsChanged`.
+    @ObservationIgnored private var listsCost: Duration = .zero
     /// The sessions shown on screen now, whose turns ending are seen.
     @ObservationIgnored private var watching: Set<SessionKey> = []
 
@@ -230,13 +232,15 @@ public final class Fleet {
     /// Holds an artifact's rendered page as though fetched, for tests.
     func setPreviewForTesting(_ id: AttachmentId, _ page: Data) { previews[id] = page }
 
-    /// Rebuilds the lists at most ten times a second. Opening the app replays every session's
-    /// events, thousands at once; rebuilding on each kept the main thread busy until the
-    /// system killed the app.
+    /// Rebuilds the lists at most ten times a second, and with four times what the last rebuild
+    /// took between rebuilds: a fifth of the main thread at most. Opening the app replays every
+    /// session's events, thousands at once; rebuilding on each kept the main thread busy until
+    /// the system killed the app. A large fleet's rebuild, every tenth of a second as sessions
+    /// streamed, held it for most of every second, and the open transcript went blank.
     private func listsChanged() {
         guard listsRefresh == nil else { return }
         listsRefresh = Task {
-            try? await Task.sleep(for: .milliseconds(100))
+            try? await Task.sleep(for: max(.milliseconds(100), listsCost * 4))
             await scrollEnded()
             guard !Task.isCancelled else { return }
             refreshLists()
@@ -298,6 +302,8 @@ public final class Fleet {
     private func refreshLists() {
         listsRefresh?.cancel()
         listsRefresh = nil
+        let started = ContinuousClock.now
+        defer { listsCost = ContinuousClock.now - started }
         // A copy listed since a moment ago shows what was kept of the one it stands for, until
         // its own journal has come as far: a row keeps its title, state and place meanwhile.
         var sessions = self.sessions

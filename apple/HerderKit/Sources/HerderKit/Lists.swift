@@ -127,7 +127,8 @@ struct Lists: Equatable {
                 if shadowed.contains(key) { continue }
                 var model = (sessions[key] ?? SessionModel(key: key)).listed(as: head)
                 if archiving.contains(key) { model.status = .archived }
-                entries.append(Entry(machine: machine, head: head, model: model, done: done.contains(key)))
+                entries.append(Entry(machine: machine, head: head, model: model, done: done.contains(key),
+                                     agents: NativeAgent.listed(in: model)))
             }
         }
 
@@ -463,13 +464,27 @@ struct Lists: Equatable {
         }
     }
 
-    /// One listed session with what the lists need about it.
-    struct Entry {
+    /// One listed session with what the lists need about it. A class: the lists are rebuilt as
+    /// sessions stream, and pass each entry through many arrays and maps on the way; as a value,
+    /// each pass copied its machine, head and session, a retain for every field of each, which
+    /// held the main thread for most of every second.
+    final class Entry {
         let machine: Machine
         let head: SessionHead
         let model: SessionModel
         /// Whether it finished a turn since this device last opened it.
-        var done = false
+        let done: Bool
+        /// The provider's own agents listed under it, found once: its summary is made for more
+        /// than one list.
+        let agents: [NativeAgent]
+
+        init(machine: Machine, head: SessionHead, model: SessionModel, done: Bool = false, agents: [NativeAgent] = []) {
+            self.machine = machine
+            self.head = head
+            self.model = model
+            self.done = done
+            self.agents = agents
+        }
 
         var key: SessionKey { model.key }
 
@@ -517,7 +532,7 @@ struct Lists: Equatable {
                 state: state, activity: model.activity,
                 age: Timestamp.age(model.updatedAt, now: now), updatedAt: model.updatedAt, prs: model.prs,
                 children: kids.count, childrenNeedYou: kids.filter(\.model.needsUser).count,
-                agents: NativeAgent.listed(in: model), threads: head.threads, origin: head.origin,
+                agents: agents, threads: head.threads, origin: head.origin,
                 catchingUp: model.catchingUp(to: head.headSeq), summary: head.summary)
         }
     }
