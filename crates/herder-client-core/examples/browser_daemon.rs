@@ -2,14 +2,16 @@
 //! headless browser and so cannot start one itself.
 //!
 //! It puts the person `alice` on the daemon with the recorded test passkey, as their owner,
-//! and a session, both through a native client. A `codex` account logs in with a stand-in
-//! for a vendor's device login, which prints a URL and asks for the code `ABCD`. Its second account, `account-2`, runs
+//! the person `bob` as a member, and a session, all through native clients. A `codex` account
+//! logs in with a stand-in for a vendor's device login, which prints a URL and asks for the
+//! code `ABCD`. Its second account, `account-2`, runs
 //! `fixtures/web_turn.jsonl` for the session the web app starts. It then prints what the browser needs as
 //! `NAME=value` lines and serves until killed:
 //!
 //! - `HERDER_BROWSER_TUNNEL`: the `ws://` address of the daemon's tunnel listener;
 //! - `HERDER_BROWSER_FINGERPRINT`: the daemon's certificate fingerprint;
 //! - `HERDER_BROWSER_PASSKEY`: alice's passkey, as the test authenticator exports it;
+//! - `HERDER_BROWSER_MEMBER_PASSKEY`: bob's;
 //! - `HERDER_BROWSER_SESSION`: the session's id.
 
 use std::collections::HashMap;
@@ -74,13 +76,25 @@ async fn main() -> anyhow::Result<()> {
         anyhow::bail!("expected a session, got {created:?}");
     };
     drop(client);
-    let passkey = Authenticator::of(&auth, "alice")
-        .ok_or_else(|| anyhow::anyhow!("alice is not on the daemon"))?
-        .export();
+    // A member: the daemon has an owner, so a new person joins as one.
+    let member = Client::open(
+        tmp.path().join("member").display().to_string(),
+        "herder-browser-fixture/0".into(),
+    )?;
+    authenticator::sign_in(&auth, &member, vec![addr.to_string()], &fingerprint, "bob").await?;
+    drop(member);
+    let exported = |name: &str| {
+        Authenticator::of(&auth, name)
+            .map(|passkey| passkey.export())
+            .ok_or_else(|| anyhow::anyhow!("{name} is not on the daemon"))
+    };
+    let passkey = exported("alice")?;
+    let member_passkey = exported("bob")?;
 
     println!("HERDER_BROWSER_TUNNEL=ws://{tunnel}");
     println!("HERDER_BROWSER_FINGERPRINT={fingerprint}");
     println!("HERDER_BROWSER_PASSKEY={passkey}");
+    println!("HERDER_BROWSER_MEMBER_PASSKEY={member_passkey}");
     println!("HERDER_BROWSER_SESSION={session_id}");
     std::future::pending::<()>().await;
     Ok(())

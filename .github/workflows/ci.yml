@@ -90,7 +90,7 @@ jobs:
           target/debug/examples/browser_daemon > "$RUNNER_TEMP/daemon.env" &
           trap 'kill $!' EXIT
           for _ in $(seq 120); do
-            [ "$(wc -l < "$RUNNER_TEMP/daemon.env")" -ge 4 ] && break
+            [ "$(wc -l < "$RUNNER_TEMP/daemon.env")" -ge 5 ] && break
             sleep 1
           done
           set -a; . "$RUNNER_TEMP/daemon.env"; set +a

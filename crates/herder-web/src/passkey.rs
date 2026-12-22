@@ -8,8 +8,11 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use herder_protocol::{PasskeyAssertion, PasskeyChallenge, PasskeyCreation, PasskeyRegistration};
+use herder_protocol::{
+    HostId, PasskeyAssertion, PasskeyChallenge, PasskeyCreation, PasskeyRegistration,
+};
 use js_sys::{Array, Function, Object, Reflect, Uint8Array};
+use send_wrapper::SendWrapper;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
@@ -60,6 +63,22 @@ impl Passkeys {
         name: String,
     ) -> Result<PasskeyRegistration, String> {
         (self.create)(creation, name).await
+    }
+}
+
+/// The client core's [`Authenticator`](herder_client_core::Authenticator) over the person's
+/// passkeys: a command a machine wants a fresh assertion for, such as opening a terminal, asks
+/// for the passkey and is sent again with it.
+impl herder_client_core::Authenticator for Passkeys {
+    fn assert(&self, _: HostId, challenge: PasskeyChallenge) -> herder_client_core::Assertion {
+        let passkeys = self.clone();
+        // The browser's promise is not `Send`; the page has one thread, so it never moves.
+        Box::pin(SendWrapper::new(async move {
+            passkeys
+                .sign(challenge)
+                .await
+                .map_err(|message| herder_client_core::Error::Local { message })
+        }))
     }
 }
 

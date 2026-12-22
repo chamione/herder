@@ -289,7 +289,7 @@ id = "terminal"
 name = "Terminal"
 apple = "TerminalPane"
 linux = { todo = "P26.44" }
-web = { todo = "P40.6" }
+web = "crates/herder-web/src/terminal.rs:TerminalPane"
 
 [[screen]]
 id = "secret-request"

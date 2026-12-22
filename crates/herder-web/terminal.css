@@ -1,0 +1,170 @@
+/* The terminal (src/terminal.rs): a dark screen of monospace rows, as on the Mac, with the
+   16 ANSI colours as classes, since the page's policy allows no inline styles. */
+
+.session-view.terminal-open > .transcript,
+.session-view.terminal-open > .session-foot {
+  display: none;
+}
+
+.terminal-toggle {
+  flex: none;
+  align-self: center;
+}
+
+.terminal {
+  --term-fg: #e5e5e5;
+  --term-bg: #0b0b0c;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--term-bg);
+  color: var(--term-fg);
+}
+
+.terminal-screen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  cursor: text;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  font-size: 13px;
+  line-height: 1.25;
+}
+
+.terminal-rows {
+  position: absolute;
+  inset: 8px;
+  overflow: hidden;
+  white-space: pre;
+}
+
+.terminal-row {
+  height: 1.25em;
+}
+
+/* Measures a cell; never seen. */
+.terminal-probe {
+  position: absolute;
+  visibility: hidden;
+  white-space: pre;
+}
+
+/* Takes the keys and typed text, out of sight under the screen. */
+.terminal-input {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  font-size: 16px; /* so iOS does not zoom in on focus */
+}
+
+.terminal-notice {
+  position: absolute;
+  inset: auto 0 16px;
+  margin: 0 auto;
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-radius: var(--radius);
+  background: rgb(40 40 44 / 0.92);
+  color: #f5f5f5;
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.terminal-notice.error {
+  color: #ff8a80;
+}
+
+.terminal-keys {
+  display: none;
+  gap: 6px;
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+  overflow-x: auto;
+  background: #1c1c1f;
+  border-top: 1px solid #2c2c30;
+}
+
+.terminal-keys button {
+  flex: none;
+  min-width: 40px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid #3a3a3f;
+  background: #2a2a2e;
+  color: #f0f0f0;
+  font: 13px ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.terminal-keys button.held {
+  background: #f0f0f0;
+  color: #111;
+}
+
+@media (max-width: 720px) {
+  .terminal-keys {
+    display: flex;
+  }
+
+  .terminal-screen {
+    font-size: 12px;
+  }
+}
+
+.terminal .bold { font-weight: 700; }
+.terminal .dim { opacity: 0.6; }
+.terminal .italic { font-style: italic; }
+.terminal .underline { text-decoration: underline; }
+.terminal .fg-bg { color: var(--term-bg); }
+.terminal .bg-fg { background: var(--term-fg); }
+.terminal .cursor { background: var(--term-fg); color: var(--term-bg); }
+.terminal-screen:not(:focus-within) .cursor {
+  background: transparent;
+  color: inherit;
+  outline: 1px solid var(--term-fg);
+  outline-offset: -1px;
+}
+
+.terminal .fg-0 { color: #1d1d1f; }
+.terminal .fg-1 { color: #e0525c; }
+.terminal .fg-2 { color: #5fb96b; }
+.terminal .fg-3 { color: #d8a63c; }
+.terminal .fg-4 { color: #4d8fe6; }
+.terminal .fg-5 { color: #b87ad8; }
+.terminal .fg-6 { color: #3fb5bf; }
+.terminal .fg-7 { color: #c8c8cc; }
+.terminal .fg-8 { color: #6e6e73; }
+.terminal .fg-9 { color: #ff7a82; }
+.terminal .fg-10 { color: #84d98f; }
+.terminal .fg-11 { color: #f3cb63; }
+.terminal .fg-12 { color: #7ab0ff; }
+.terminal .fg-13 { color: #d79cf3; }
+.terminal .fg-14 { color: #6fd7df; }
+.terminal .fg-15 { color: #ffffff; }
+.terminal .bg-0 { background: #1d1d1f; }
+.terminal .bg-1 { background: #e0525c; }
+.terminal .bg-2 { background: #5fb96b; }
+.terminal .bg-3 { background: #d8a63c; }
+.terminal .bg-4 { background: #4d8fe6; }
+.terminal .bg-5 { background: #b87ad8; }
+.terminal .bg-6 { background: #3fb5bf; }
+.terminal .bg-7 { background: #c8c8cc; }
+.terminal .bg-8 { background: #6e6e73; }
+.terminal .bg-9 { background: #ff7a82; }
+.terminal .bg-10 { background: #84d98f; }
+.terminal .bg-11 { background: #f3cb63; }
+.terminal .bg-12 { background: #7ab0ff; }
+.terminal .bg-13 { background: #d79cf3; }
+.terminal .bg-14 { background: #6fd7df; }
+.terminal .bg-15 { background: #ffffff; }

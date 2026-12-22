@@ -4,8 +4,9 @@
 //!
 //! [`start`] mounts the app on the page `trunk` builds from `index.html`. The UI exists only
 //! on wasm32; natively the crate is what a person pastes ([`paste`]), the fleet's rows and the
-//! Board ([`fleet`]), a machine's page ([`machine`]), providers and accounts ([`accounts`]), a session's transcript as folded from its events ([`session`]) and the
-//! agent's Markdown ([`markdown`]), which unit tests cover.
+//! Board ([`fleet`]), a machine's page ([`machine`]), providers and accounts ([`accounts`]), a
+//! session's transcript as folded from its events ([`session`]), the agent's Markdown
+//! ([`markdown`]) and the terminal emulator ([`term`]), which unit tests cover.
 
 pub mod accounts;
 pub mod fleet;
@@ -13,6 +14,7 @@ pub mod machine;
 pub mod markdown;
 pub mod paste;
 pub mod session;
+pub mod term;
 
 #[cfg(target_arch = "wasm32")]
 mod app;
@@ -34,6 +36,8 @@ mod session_view;
 mod shell;
 #[cfg(target_arch = "wasm32")]
 mod sign_in;
+#[cfg(target_arch = "wasm32")]
+mod terminal;
 #[cfg(target_arch = "wasm32")]
 mod welcome;
 
