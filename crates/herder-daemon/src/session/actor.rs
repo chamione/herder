@@ -82,12 +82,13 @@ pub(super) enum Request {
         follow_up: FollowUp,
     },
     /// Queues a prompt, keeping its images and files; `queued` learns whether it waits behind
-    /// a running turn.
+    /// a running turn. It is queued under `prompt_id` when given, a new id otherwise.
     SendPrompt {
         text: String,
         images: Vec<Image>,
         files: Vec<PromptFile>,
         queued: Option<oneshot::Sender<bool>>,
+        prompt_id: Option<PromptId>,
     },
     Interrupt,
     /// Drops a prompt from the queue without running it.
@@ -747,12 +748,13 @@ impl Actor {
                 images,
                 files,
                 queued,
+                prompt_id,
             } => {
                 let attachments = self.keep(images, files).await?;
                 self.cancel_retry(false).await;
                 let busy =
                     self.turn.is_some() || !self.queue.is_empty() || self.needs_login().is_some();
-                let prompt_id = new_prompt_id();
+                let prompt_id = prompt_id.unwrap_or_else(new_prompt_id);
                 let queue = &self.queue;
                 self.traces
                     .retain(|queued, _| queue.iter().any(|prompt| prompt.prompt_id == *queued));
@@ -3293,7 +3295,9 @@ impl Actor {
             agent_message: prompt.agent_message.clone(),
             follow_up: prompt.follow_up.clone(),
             parent_call_id: None,
-            id: ItemId::new(ulid::Ulid::generate().to_string()),
+            // A prompt is journaled once, so its id is the item's: what sent it finds its turn
+            // by it.
+            id: ItemId::new(prompt.prompt_id.as_str()),
             turn_id: turn_id.clone(),
             body: ItemBody::UserMessage {
                 text: prompt.text.clone(),

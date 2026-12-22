@@ -847,6 +847,11 @@ async fn receive(
             Ok(HostMessage::ListHubSessions(request)) => {
                 HubMessage::HubSessions(super::hub_sessions::list(shared, host, request).await)
             }
+            Ok(HostMessage::SessionMessageResult(result))
+                if shared.agents.note_result(host, &result) =>
+            {
+                continue;
+            }
             Ok(
                 message @ (HostMessage::SessionMessage(_)
                 | HostMessage::SessionMessageResult(_)

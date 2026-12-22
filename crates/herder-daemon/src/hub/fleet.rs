@@ -170,7 +170,7 @@ impl Fleet {
         };
         let mut result = super::personal_agent::command(&self.store, user_id, command).await;
         if let (Ok(_), Some(session), Some(person)) = (&result, put, self.auth.person_of(user_id)) {
-            self.agents.ledger_put(&person, &session);
+            self.agents.ledger_put(&person, &session).await;
         }
         if let Ok(CommandResult::PersonalAgent { agent }) = &mut result
             && let Some(person) = self.auth.person_of(user_id)

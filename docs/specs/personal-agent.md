@@ -305,10 +305,10 @@ The owner has not reviewed these yet. Change them here before they are built:
     opens the work.
 
   Each note goes to the agent's machine as a hub-originated `session_message`, keyed
-  `herder-note:<session>:<seq>` so a resent batch delivers nothing twice. The hub drops it
-  while that machine is away. The agent answers a watched session's question with `command
-  answer_question` (on another machine through the hub since P39.9), or with `answer` for a
-  helper's routed question.
+  `herder-note:<session>:<seq>` so a resent batch delivers nothing twice. While that machine is
+  away the note waits on the hub (P39.10). The agent answers a watched session's question with
+  `command answer_question` (on another machine through the hub since P39.9), or with `answer`
+  for a helper's routed question.
 - **Scheduled runs.** When a host reports a run done or failed, the agent of the person who
   created the job gets a note, keyed `herder-run:<run>`. Missed runs are not reported.
 
@@ -358,8 +358,8 @@ The owner has not reviewed these yet. Change them here before they are built:
   for a machine or still starting, and an agent's machine that is away are refused by the hub,
   and the bot posts the reason in the thread.
 - **Answers.** The hub follows the agent's journal as it replicates. The turn a forwarded prompt
-  starts, found by its text, answers in that thread (`agent_post`, `reply`): its final message,
-  "Stopped.", or the error it stopped on. The bot shows the thread working until then. In a
+  starts, found by its prompt id (P39.10), answers in that thread (`agent_post`, `reply`): its
+  final message, "Stopped.", or the error it stopped on. The bot shows the thread working until then. In a
   channel each post starts "For ‹name›:", so two people's agents in one channel are told apart;
   in a direct message it does not.
 - **What the agent says on its own.** A turn a note starts posts its final message in the
@@ -367,8 +367,8 @@ The owner has not reviewed these yet. Change them here before they are built:
   put the work's session in its ledger (`start_session` does) or spawned it as a helper.
   Anything else, such as a scheduled run's report, goes to the thread its person wrote in last;
   before they wrote in any, nowhere. The agent answers a note its person need not hear of with
-  only `(quiet)`, which posts nothing; its rules say so. The hub keeps these threads in memory:
-  after a restart, work reports go to the thread its person writes in next.
+  only `(quiet)`, which posts nothing; its rules say so. The hub keeps these threads across its
+  restarts (P39.10).
 - **No session per thread.** With a hub, the bot starts and links no session, posts no
   session's events (old linked threads go quiet), sends no `notify` messages, and has no
   commands: `sessions`, `continue`, `use`, `status` and `help` are sent to the agent like any
@@ -399,6 +399,25 @@ The owner has not reviewed these yet. Change them here before they are built:
   `not_allowed`, and names the parent. It reads both from its index: the sender's
   `personal_agent` and the target's `parent`. This needs no contract change. A child the
   index does not list yet is not found anyway.
+
+### Decided in P39.10
+
+- **Notes wait for the agent.** The hub keeps every note in its database (`agent_notes`, once per
+  person and message id, 200 per person at most: the oldest make room) until the agent's
+  machine answers that it took it, or refuses it as `not_allowed`. A note raised while the
+  agent's machine is away, or while the agent is being placed again, is sent when the hub next
+  sees the agent run on a connected machine: when the hub starts, when the machine comes back,
+  and when the agent starts on another one. Sent again, a note the agent's session took before
+  is taken once, by its key. A note for a person with no agent waits the same way.
+- **Threads survive a hub restart.** The thread each piece of work was started from
+  (`agent_work_threads`; the first one stays) and the thread each person wrote in last
+  (`agent_last_threads`) are kept in the hub's database and read back when it starts. Prompts
+  forwarded and not answered yet, and which thread's turn runs now, are still in memory only: a
+  prompt whose turn starts across a hub restart is answered in the app only.
+- **A prompt's turn is found by id.** The hub forwards a bot's prompt with a `prompt_id` of its
+  own; the agent's machine queues it under that id, and a prompt's `user_message` item carries
+  its queued prompt's id (every prompt's, not only these). The hub finds the turn by that id,
+  so the same text typed in the app is never answered in the thread.
 
 ## Contract changes
 

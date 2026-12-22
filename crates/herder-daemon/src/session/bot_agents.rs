@@ -21,6 +21,7 @@ use herder_protocol::{
 use tokio::sync::{broadcast, oneshot};
 
 use super::SessionManager;
+use super::actor::Request;
 use super::remote_children::Asked;
 
 /// How long a bot waits for the hub and the agent's machine to take a prompt.
@@ -137,16 +138,26 @@ impl SessionManager {
             session.status,
             SessionStatus::Running | SessionStatus::WaitingForCapacity | SessionStatus::NeedsYou
         );
+        // Authorized as the person's own prompt to the session would be.
         let command = CommandBody::SendPrompt {
             session_id: session.session_id.clone(),
-            text: prompt.text,
-            images: prompt.images,
-            files: prompt.files,
+            text: String::new(),
+            images: Vec::new(),
+            files: Vec::new(),
         };
         if let Err(error) = crate::auth::authorize(role, &command) {
             return refuse(&error.message);
         }
-        match self.handle(user_id, command).await {
+        // Queued under the hub's id, which the prompt's item carries: the hub finds its turn
+        // by it.
+        let request = Request::SendPrompt {
+            text: prompt.text,
+            images: prompt.images,
+            files: prompt.files,
+            queued: None,
+            prompt_id: prompt.prompt_id,
+        };
+        match self.send(session.session_id, Some(user_id), request).await {
             Ok(_) => AgentPromptOutcome::Delivered {
                 queued,
                 answered: false,

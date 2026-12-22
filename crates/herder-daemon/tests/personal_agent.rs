@@ -5,7 +5,8 @@
 //! a visible session whose question and finished turn reach the agent as notes; small work
 //! runs in a hidden helper the agent promotes; and when the agent's machine goes away, the
 //! hub starts it on the other, carrying on from its ledger, memory and recent conversation. A
-//! member's agent never gets a terminal.
+//! member's agent never gets a terminal. Bots reach each sender's agent, and what the hub
+//! keeps for them survives its restart (P39.8, P39.10).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -157,7 +158,44 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
+/// A hub on its own runtime, so stopping it drops every task at once, as a killed process
+/// would.
+struct Runtime(Option<tokio::runtime::Runtime>);
+
+impl Runtime {
+    fn new() -> Self {
+        Self(Some(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap(),
+        ))
+    }
+
+    async fn run<T: Send + 'static>(&self, task: impl Future<Output = T> + Send + 'static) -> T {
+        self.0.as_ref().unwrap().spawn(task).await.unwrap()
+    }
+
+    async fn kill(mut self) {
+        let runtime = self.0.take().unwrap();
+        tokio::task::spawn_blocking(move || runtime.shutdown_timeout(TIMEOUT))
+            .await
+            .unwrap();
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 struct Hub {
+    runtime: Runtime,
+    dir: PathBuf,
     addr: std::net::SocketAddr,
     fingerprint: String,
     auth: Arc<Auth>,
@@ -168,36 +206,55 @@ impl Hub {
     /// A hub on `dir`, with alice its owner and `members` its members, that moves an agent
     /// whose machine is gone for two seconds.
     async fn start(dir: &Path, members: &[&str]) -> Self {
-        std::fs::create_dir_all(dir.join("tls")).unwrap();
-        let tls = Tls::load_or_create(&dir.join("tls"), "hub").unwrap();
-        let auth = Arc::new(Auth::open(dir).unwrap());
-        let store = HubStore::open(dir.join("hub.db")).unwrap();
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let addr = listener.local_addr().unwrap();
-        let fingerprint = tls.fingerprint().to_owned();
-        let host = Host {
-            id: HostId::new("hub"),
-            name: "hub".into(),
-        };
-        let server = Server::new(
-            tls,
-            Arc::clone(&auth),
-            store,
-            host,
-            LIVENESS_TIMEOUT,
-            Retention::default(),
-            None,
-        );
-        server.personal_agent_grace(Duration::from_secs(2));
-        tokio::spawn(server.run(vec![listener], CancellationToken::new()));
-        authenticator::enroll_known(&auth, "alice", Role::Owner, "fp-alice-phone");
-        for member in members {
-            authenticator::enroll_known(&auth, member, Role::Member, &format!("fp-{member}"));
+        Self::start_on(dir, 0, members).await
+    }
+
+    /// [`Hub::start`], listening on `port` (0 for any).
+    async fn start_on(dir: &Path, port: u16, members: &[&str]) -> Self {
+        let runtime = Runtime::new();
+        let data = dir.to_owned();
+        let (addr, fingerprint, auth) = runtime
+            .run(async move {
+                std::fs::create_dir_all(data.join("tls")).unwrap();
+                let tls = Tls::load_or_create(&data.join("tls"), "hub").unwrap();
+                let auth = Arc::new(Auth::open(&data).unwrap());
+                let store = HubStore::open(data.join("hub.db")).unwrap();
+                let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                let addr = listener.local_addr().unwrap();
+                let fingerprint = tls.fingerprint().to_owned();
+                let host = Host {
+                    id: HostId::new("hub"),
+                    name: "hub".into(),
+                };
+                let server = Server::new(
+                    tls,
+                    Arc::clone(&auth),
+                    store,
+                    host,
+                    LIVENESS_TIMEOUT,
+                    Retention::default(),
+                    None,
+                );
+                server.personal_agent_grace(Duration::from_secs(2));
+                tokio::spawn(server.run(vec![listener], CancellationToken::new()));
+                (addr, fingerprint, auth)
+            })
+            .await;
+        if auth.owner().is_none() {
+            authenticator::enroll_known(&auth, "alice", Role::Owner, "fp-alice-phone");
+            for member in members {
+                authenticator::enroll_known(&auth, member, Role::Member, &format!("fp-{member}"));
+            }
         }
-        let client =
-            HubClient::open(dir.join("client").display().to_string(), "test".into()).unwrap();
+        let client = HubClient::open(
+            dir.join(format!("client-{}", ulid::Ulid::generate()))
+                .display()
+                .to_string(),
+            "test".into(),
+        )
+        .unwrap();
         authenticator::sign_in(
             &auth,
             &client,
@@ -208,11 +265,22 @@ impl Hub {
         .await
         .unwrap();
         Self {
+            runtime,
+            dir: dir.to_owned(),
             addr,
             fingerprint,
             auth,
             client,
         }
+    }
+
+    /// Stops this hub, as a killed process, and starts it again where it was.
+    async fn restart(self) -> Self {
+        let Self {
+            runtime, dir, addr, ..
+        } = self;
+        runtime.kill().await;
+        Self::start_on(&dir, addr.port(), &[]).await
     }
 
     /// Where a host replicates to, pairing as the host-only device `host`.
@@ -1314,4 +1382,238 @@ async fn bots_talk_to_each_senders_personal_agent_on_another_machine() {
     hub.client.send(HostId::new("hub"), off).await.unwrap();
     slack.say("C1", "4.1", "U1", false, "Anyone there?").await;
     slack.posted("C1", "4.1", "Scheduled jobs is off").await;
+}
+
+/// The question `session` asks after `after` events of its journal.
+async fn question_after(daemon: &Daemon, session: &SessionId, after: usize) -> QuestionId {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        let journal = daemon.journal(session).await;
+        let asked = journal
+            .iter()
+            .skip(after)
+            .find_map(|event| match &event.body {
+                EventBody::QuestionAsked { question_id, .. } => Some(question_id.clone()),
+                _ => None,
+            });
+        if let Some(question) = asked {
+            return question;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no question asked");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// alice answers `question` of `session` on `daemon` with its choice `index`.
+async fn choose(
+    daemon: &Daemon,
+    alice: &PersonId,
+    session: &SessionId,
+    question: QuestionId,
+    index: u32,
+) {
+    let answer = CommandBody::AnswerQuestion {
+        session_id: session.clone(),
+        question_id: question,
+        answer: herder_protocol::Answer::Choice { index },
+        images: Vec::new(),
+        files: Vec::new(),
+    };
+    daemon
+        .sessions
+        .handle(UserId::new(alice.as_str()), answer)
+        .await
+        .unwrap();
+}
+
+/// alice writes `text` to `session` on `daemon`, as in the app.
+async fn write(daemon: &Daemon, alice: &PersonId, session: &SessionId, text: &str) {
+    let prompt = CommandBody::SendPrompt {
+        session_id: session.clone(),
+        text: text.into(),
+        images: Vec::new(),
+        files: Vec::new(),
+    };
+    daemon
+        .sessions
+        .handle(UserId::new(alice.as_str()), prompt)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_and_bot_threads_survive_restarts_and_prompts_match_by_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = Hub::start(&tmp.path().join("hub"), &[]).await;
+    let alice = hub.person("alice");
+    let mac = Daemon::start(&tmp.path().join("mac"), "mac", &[], hub.host_config("mac")).await;
+    let linux = Daemon::start(
+        &tmp.path().join("linux"),
+        "linux",
+        &[],
+        hub.host_config("linux"),
+    )
+    .await;
+    // The agent runs on the mac; the bot on the linux machine.
+    hub.enable(&["mac"]).await;
+    let agent = mac.agent(&alice).await;
+    let slack = ChatBot::start(
+        &linux,
+        "linux",
+        tmp.path(),
+        bot(
+            "slack",
+            BotKind::Slack,
+            vec![sender("U1", "Ada", Some(&alice))],
+        ),
+    );
+
+    // alice types in the app what she also writes in a thread, while the agent is busy: the
+    // thread's prompt is answered there, matched by id, and the app's is not.
+    let before = mac.journal(&agent).await.len();
+    write(&mac, &alice, &agent, "Ask.").await;
+    let busy = question_after(&mac, &agent, before).await;
+    write(&mac, &alice, &agent, "Ask.").await;
+    slack.say("C1", "1.1", "U1", false, "Ask.").await;
+    slack.posted("C1", "1.1", "working…").await;
+    let before = mac.journal(&agent).await.len();
+    choose(&mac, &alice, &agent, busy, 0).await;
+    let from_app = question_after(&mac, &agent, before).await;
+    let before = mac.journal(&agent).await.len();
+    choose(&mac, &alice, &agent, from_app, 0).await;
+    let from_thread = question_after(&mac, &agent, before).await;
+    choose(&mac, &alice, &agent, from_thread, 1).await;
+    slack
+        .posted("C1", "1.1", r#"Answered {"type":"choice","index":1}"#)
+        .await;
+    let answered_app = slack.bridge.sent().iter().any(|sent| {
+        matches!(sent, Sent::Post { post: Post::Text(text), .. } if text.contains(r#""index":0"#))
+    });
+    assert!(
+        !answered_app,
+        "the app's prompt is not answered in the thread"
+    );
+
+    // Work alice starts from a thread is put in the ledger; then she writes in another.
+    let before = mac.journal(&agent).await.len();
+    slack.say("C1", "2.1", "U1", false, "Ask.").await;
+    let question = question_after(&mac, &agent, before).await;
+    // Let the hub read the agent's running turn before the agent starts work in it.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut tools = mac.connect(&agent);
+    let started = tools
+        .ok(
+            "start_session",
+            json!({ "project_id": project(), "goal": "Dark mode", "prompt": "Build it." }),
+        )
+        .await;
+    drop(tools);
+    let big = SessionId::new(started["session_id"].as_str().unwrap());
+    mac.until(&big, |event| {
+        matches!(event.body, EventBody::TurnCompleted { .. }).then_some(())
+    })
+    .await;
+    choose(&mac, &alice, &agent, question, 0).await;
+    slack.posted("C1", "2.1", "For Ada: Answered").await;
+    slack.say("C1", "3.1", "U1", false, "Status?").await;
+    slack.posted("C1", "3.1", "For Ada: Done: Status?").await;
+
+    // The hub restarts; the work's report still goes to the thread it was started from.
+    let hub = hub.restart().await;
+    write(&mac, &alice, &big, "Make it blue too.").await;
+    slack
+        .posted("C1", "2.1", "For Ada: Done: [herder] Your person wrote to")
+        .await;
+    let in_other = slack.bridge.sent().iter().any(|sent| {
+        matches!(sent, Sent::Post { place, post: Post::Text(text), .. }
+            if place.thread_id == "3.1" && text.contains("[herder]"))
+    });
+    assert!(!in_other, "the work's report goes to its own thread");
+
+    // Work on the linux machine, in alice's ledger.
+    let created = linux
+        .sessions
+        .handle(
+            UserId::new(alice.as_str()),
+            CommandBody::CreateSession {
+                repo: None,
+                project_id: Some(project()),
+                chat: false,
+                branch: None,
+                account_id: None,
+                provider: None,
+                model: None,
+                permission_mode: None,
+                failover_pin: None,
+            },
+        )
+        .await
+        .unwrap();
+    let CommandResult::SessionCreated { session_id: work } = created else {
+        panic!("no session: {created:?}");
+    };
+    write(&linux, &alice, &work, "Start.").await;
+    linux
+        .until(&work, |event| {
+            matches!(event.body, EventBody::TurnCompleted { .. }).then_some(())
+        })
+        .await;
+    let entry = CommandBody::PutLedgerEntry {
+        entry_id: None,
+        entry: herder_protocol::LedgerEntrySpec {
+            goal: "Linux work".into(),
+            session: Some(herder_protocol::LedgerSession {
+                session_id: work.clone(),
+                host_id: HostId::new("linux"),
+            }),
+            status: herder_protocol::LedgerStatus::Active,
+            decisions: Vec::new(),
+            prs: Vec::new(),
+            open_questions: Vec::new(),
+        },
+    };
+    hub.client.send(HostId::new("hub"), entry).await.unwrap();
+
+    // The agent's machine goes away and no other may run it: a note raised meanwhile waits,
+    // and reaches the agent once it is placed again.
+    drop(mac);
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    while hub.agent().await.waiting.is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the agent never moved"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    write(&linux, &alice, &work, "Later.").await;
+    linux
+        .until(&work, |event| {
+            prompt(event).filter(|text| text == "Later.").map(|_| ())
+        })
+        .await;
+    // Let the hub read the finished turn while no agent runs.
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        let done = linux
+            .journal(&work)
+            .await
+            .iter()
+            .filter(|event| matches!(event.body, EventBody::TurnCompleted { .. }))
+            .count();
+        if done == 2 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the work never finished"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    hub.enable(&["linux"]).await;
+    let moved = linux.agent(&alice).await;
+    let finished = linux
+        .until(&moved, |event| note(event, &work, "finished a turn"))
+        .await;
+    assert!(finished.contains("Done: Later."), "{finished}");
 }
