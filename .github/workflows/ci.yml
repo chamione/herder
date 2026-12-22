@@ -85,12 +85,12 @@ jobs:
         working-directory: crates/herder-web
       - name: Test herder-client-core and the web app in a headless browser
         run: |
-          # A browser cannot start a daemon: the example does, and prints what the test needs.
+          # A browser cannot start a daemon: the example does, and writes what the test needs.
           cargo build -p herder-client-core --example browser_daemon
-          target/debug/examples/browser_daemon > "$RUNNER_TEMP/daemon.env" &
+          target/debug/examples/browser_daemon "$RUNNER_TEMP/daemon.env" &
           trap 'kill $!' EXIT
           for _ in $(seq 120); do
-            [ "$(wc -l < "$RUNNER_TEMP/daemon.env")" -ge 5 ] && break
+            [ -f "$RUNNER_TEMP/daemon.env" ] && break
             sleep 1
           done
           set -a; . "$RUNNER_TEMP/daemon.env"; set +a

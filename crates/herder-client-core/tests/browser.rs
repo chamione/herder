@@ -4,7 +4,7 @@
 //! finds the machine in IndexedDB and connects without signing in.
 //!
 //! The daemon is `examples/browser_daemon.rs`, which a browser cannot start: run it first and
-//! build this test with the `HERDER_BROWSER_*` lines it prints in the environment, as `ci`
+//! build this test with the `HERDER_BROWSER_*` lines it writes in the environment, as `ci`
 //! does. Built without them, the test passes without connecting anywhere.
 
 #![cfg(target_arch = "wasm32")]
