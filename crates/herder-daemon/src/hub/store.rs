@@ -210,8 +210,8 @@ CREATE INDEX schedule_runs_schedule ON schedule_runs (schedule_id);
 CREATE INDEX schedule_runs_active ON schedule_runs (state)
     WHERE state IN ('pending', 'running');
 ",
-    // The Scheduled jobs integration: on since when, if it is, and the machines that run its
-    // work. No row is off.
+    // The Scheduled jobs integration: on since when, if it is, and the machines that ran its
+    // work until P39.13. No row is off.
     "
 CREATE TABLE scheduled_jobs (
     id         INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
@@ -286,6 +286,16 @@ CREATE TABLE agent_last_threads (
     person_id TEXT NOT NULL PRIMARY KEY,
     host_id   TEXT NOT NULL,
     link      TEXT NOT NULL
+) STRICT;
+",
+    // P39.13: machines run the hub's work by their own 24/7 mark, not ticked in the Scheduled
+    // jobs integration; the personal agent is an integration of its own, on while its row
+    // is there.
+    "
+DROP TABLE scheduled_jobs_hosts;
+
+CREATE TABLE personal_agent_integration (
+    id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1)
 ) STRICT;
 ",
 ];

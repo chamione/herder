@@ -238,9 +238,9 @@ fn unplaced(spawn: &ChildSpawn) -> String {
         format!(" and has {}", needs.join(", "))
     };
     format!(
-        "no machine ticked in the hub's Scheduled jobs integration is connected, has project {} \
-         and a {} account{needs}; an owner can tick, in Integrations, a machine that has what \
-         the child needs, or clone the project on one",
+        "no machine marked 24/7 is connected, has project {} and a {} account{needs}; an owner \
+         can mark a machine that has what the child needs 24/7 on its page in the herder app, \
+         or clone the project on one",
         spawn.project_id,
         spawn.provider.as_str()
     )

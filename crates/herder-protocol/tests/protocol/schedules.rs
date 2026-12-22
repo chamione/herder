@@ -104,14 +104,8 @@ pub fn commands() -> Vec<CommandBody> {
             schedule_id: schedule_id(),
         },
         CommandBody::GetScheduledJobs,
-        CommandBody::SetScheduledJobs {
-            enabled: true,
-            hosts: vec![HostId::new("01J9HOST")],
-        },
-        CommandBody::SetScheduledJobs {
-            enabled: false,
-            hosts: Vec::new(),
-        },
+        CommandBody::SetScheduledJobs { enabled: true },
+        CommandBody::SetScheduledJobs { enabled: false },
     ]
 }
 
@@ -134,29 +128,10 @@ pub fn results() -> Vec<CommandResult> {
 pub fn integration_results() -> Vec<CommandResult> {
     vec![
         CommandResult::ScheduledJobs {
-            integration: ScheduledJobs {
-                enabled: true,
-                machines: vec![
-                    JobsMachine {
-                        host_id: HostId::new("01J9HOST"),
-                        host_name: "studio".into(),
-                        online: true,
-                        allowed: true,
-                    },
-                    JobsMachine {
-                        host_id: HostId::new("01J9LAPTOP"),
-                        host_name: "work laptop".into(),
-                        online: false,
-                        allowed: false,
-                    },
-                ],
-            },
+            integration: ScheduledJobs { enabled: true },
         },
         CommandResult::ScheduledJobs {
-            integration: ScheduledJobs {
-                enabled: false,
-                machines: Vec::new(),
-            },
+            integration: ScheduledJobs { enabled: false },
         },
     ]
 }
@@ -192,6 +167,7 @@ pub fn host() -> Vec<HostMessage> {
                 owners: Vec::new(),
                 members: Vec::new(),
                 max_permission,
+                always_on: false,
             })
         })
         .collect();
@@ -211,6 +187,7 @@ pub fn host() -> Vec<HostMessage> {
             owners: vec![PersonId::new("4f1c2b0e-0000-4000-8000-000000000001")],
             members: vec![PersonId::new("4f1c2b0e-0000-4000-8000-000000000002")],
             max_permission: PermissionMode::FullAccess,
+            always_on: true,
         }),
         HostMessage::AcceptRun { run_id: run_id() },
         HostMessage::DeclineRun { run_id: run_id() },

@@ -4,9 +4,9 @@
 //!
 //! A client asks its hub with `place_session` and a [`PlacementSpec`]; an agent asks through
 //! its host, with the `place_session` schedule command ([`crate::ScheduleCommandBody`]). The
-//! hub places it as it places a scheduled run or a child with `needs`: on a connected machine
-//! ticked in its Scheduled jobs integration and owned by one of its owners, where the person
-//! is an owner or a member, that meets the `needs`, has the project cloned and has a usable
+//! hub places it by the rules it places a scheduled run or a child with `needs` by, among other
+//! machines: on a connected machine where the person is an owner or a member, one marked 24/7
+//! while any of those is, that meets the `needs`, has the project cloned and has a usable
 //! account of the provider; among those, the one with the most account headroom, then the
 //! fewest running sessions.
 //!
@@ -97,10 +97,8 @@ pub enum PlacementState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitReason {
-    /// The hub's Scheduled jobs integration is off, so it places nothing.
-    Off,
-    /// No machine ticked in the integration, owned by one of the hub's owners and with the
-    /// person as an owner or member, is online.
+    /// No machine with the person as an owner or member is online (for work that runs only on
+    /// machines marked 24/7, no such machine marked so).
     NoMachine,
     /// None of those meets the `needs`.
     Needs,

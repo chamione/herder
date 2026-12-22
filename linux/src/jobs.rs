@@ -1,8 +1,8 @@
 //! A hub's Scheduled jobs integration, as the Mac app's `JobsPage`, `JobPage` and `JobSheet`
-//! (`docs/specs/scheduled-jobs.md`), opened from Integrations. While it is off, owners tick the
-//! machines that run its jobs and turn it on; members are told it is off. While it is on: the
-//! Jobs list, with each job's schedule in words, its next run and how its last run went, then
-//! the machines that run them, each with its checkbox, and Turn off; a job's page with its
+//! (`docs/specs/scheduled-jobs.md`), opened from Integrations. While it is off, owners turn it
+//! on; members are told it is off. Its runs go to the hub's owners' machines marked 24/7, on
+//! each machine's page. While it is on: the Jobs list, with each job's schedule in words, its
+//! next run and how its last run went, and Turn off; a job's page with its
 //! schedule, next run and run history, each run opening its session; and the sheet that
 //! creates or edits one. Owners create, edit, pause, resume, run now and delete; members
 //! see the same pages without the actions.
@@ -11,16 +11,14 @@
 //! again after every change, every 15 seconds while shown, and from their Reload button.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
 use herder_protocol::{
-    CommandBody, CommandResult, HostId, JobsMachine, Need, ProjectId, Provider, Role, RunState,
-    ScheduleId, ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, ScheduledJobs, SessionId,
-    Timestamp,
+    CommandBody, CommandResult, HostId, Need, ProjectId, Provider, Role, RunState, ScheduleId,
+    ScheduleRun, ScheduleSpec, ScheduleSummary, ScheduleTime, ScheduledJobs, SessionId, Timestamp,
 };
 
 use crate::design::{self, DestructiveAction, Kind, Scope, Tone};
@@ -462,8 +460,8 @@ fn poll(widget: &gtk::Box, reload: impl Fn() + 'static) {
     });
 }
 
-/// A hub's Scheduled jobs: how to turn it on while it is off, else its Jobs list and the
-/// machines that run them. Cheap to clone.
+/// A hub's Scheduled jobs: how to turn it on while it is off, else its Jobs list. Cheap to
+/// clone.
 // screen: jobs
 #[derive(Clone)]
 pub struct JobsPage {
@@ -471,8 +469,6 @@ pub struct JobsPage {
     context: Rc<Context>,
     integration: Rc<RefCell<Load<ScheduledJobs>>>,
     jobs: Rc<RefCell<Load<Vec<ScheduleSummary>>>>,
-    /// The machines ticked while it is off, to turn it on with.
-    ticked: Rc<RefCell<HashSet<HostId>>>,
     /// Why the last change to the integration failed.
     error: Rc<RefCell<Option<String>>>,
 }
@@ -485,7 +481,6 @@ impl JobsPage {
             context: Rc::new(context),
             integration: Rc::new(RefCell::new(Load::Asking)),
             jobs: Rc::new(RefCell::new(Load::Asking)),
-            ticked: Rc::default(),
             error: Rc::default(),
         };
         let reload = design::icon_button("view-refresh-symbolic", "Reload");
@@ -554,12 +549,12 @@ impl JobsPage {
         });
     }
 
-    /// Turns the integration on or off with `hosts` ticked; a refusal shows on the page.
-    fn set(&self, enabled: bool, hosts: Vec<HostId>) {
+    /// Turns the integration on or off; a refusal shows on the page.
+    fn set(&self, enabled: bool) {
         let page = self.clone();
         let ask = (self.context.sender)(
             self.context.hub.clone(),
-            CommandBody::SetScheduledJobs { enabled, hosts },
+            CommandBody::SetScheduledJobs { enabled },
         );
         glib::spawn_future_local(async move {
             match ask.await {
@@ -606,21 +601,20 @@ impl JobsPage {
                     &[],
                 ));
             }
-            Load::Loaded(integration) if !integration.enabled => self.setup(&integration),
-            Load::Loaded(integration) => {
+            Load::Loaded(integration) if !integration.enabled => self.setup(),
+            Load::Loaded(_) => {
                 self.list();
-                self.root.append(&self.machines(&integration));
                 if self.context.owned {
-                    self.turn_off(&integration);
+                    self.turn_off();
                 }
             }
         }
     }
 
-    /// Scheduled jobs while it is off: for owners, the machines to tick, every one unticked at
-    /// first, and Turn on; for members, that it is off.
+    /// Scheduled jobs while it is off: for owners, what it does and Turn on; for members,
+    /// that it is off.
     // screen: scheduled-jobs-setup
-    fn setup(&self, integration: &ScheduledJobs) {
+    fn setup(&self) {
         self.root.append(&heading(
             "Scheduled jobs",
             &format!("Off on {}", self.context.hub_name),
@@ -636,38 +630,10 @@ impl JobsPage {
         }
         self.root.append(&caption(&format!(
             "Run prompts on a schedule on your machines. {} keeps the jobs and their clock, and \
-             sends each run to one of the machines you tick here. A machine you don't tick \
-             never runs one.",
+             sends each run to one of your machines marked 24/7. Mark a machine 24/7 on its \
+             page.",
             self.context.hub_name
         )));
-        let group = design::group("Machines", None);
-        group.set_description(Some(
-            "Machines of the hub's owners. One linked later starts unticked.",
-        ));
-        if integration.machines.is_empty() {
-            group.add(
-                &adw::ActionRow::builder()
-                    .title(format!(
-                        "No machine of yours is connected to {}",
-                        self.context.hub_name
-                    ))
-                    .build(),
-            );
-        }
-        for machine in &integration.machines {
-            let ticked = self.ticked.borrow().contains(&machine.host_id);
-            let page = self.clone();
-            let host = machine.host_id.clone();
-            group.add(&tick_row(machine, ticked, true, move |on| {
-                let mut ticked = page.ticked.borrow_mut();
-                if on {
-                    ticked.insert(host.clone());
-                } else {
-                    ticked.remove(&host);
-                }
-            }));
-        }
-        self.root.append(&group);
         if let Some(error) = self.error.borrow().as_ref() {
             self.root.append(&design::callout(
                 Tone::Danger,
@@ -680,70 +646,13 @@ impl JobsPage {
         row.set_halign(gtk::Align::End);
         let on = design::button("Turn on", Kind::Primary);
         let page = self.clone();
-        let machines: Vec<HostId> = integration
-            .machines
-            .iter()
-            .map(|m| m.host_id.clone())
-            .collect();
-        on.connect_clicked(move |_| {
-            let ticked = page.ticked.borrow().clone();
-            let hosts = machines
-                .iter()
-                .filter(|host| ticked.contains(*host))
-                .cloned()
-                .collect();
-            page.set(true, hosts);
-        });
+        on.connect_clicked(move |_| page.set(true));
         row.append(&on);
         self.root.append(&row);
     }
 
-    /// The machines that run the jobs, each with its checkbox; owners tick and untick them,
-    /// each change going to the hub at once.
-    // screen: jobs-machines
-    fn machines(&self, integration: &ScheduledJobs) -> adw::PreferencesGroup {
-        let group = design::group("Machines", None);
-        group.set_description(Some(if self.context.owned {
-            "Ticked machines run the jobs. One linked later starts unticked."
-        } else {
-            "The machines the hub's owners ticked run the jobs."
-        }));
-        if integration.machines.is_empty() {
-            group.add(
-                &adw::ActionRow::builder()
-                    .title("No machine of the hub's owners is connected")
-                    .build(),
-            );
-        }
-        let ticked: Vec<HostId> = integration
-            .machines
-            .iter()
-            .filter(|m| m.allowed)
-            .map(|m| m.host_id.clone())
-            .collect();
-        for machine in &integration.machines {
-            let page = self.clone();
-            let host = machine.host_id.clone();
-            let ticked = ticked.clone();
-            group.add(&tick_row(
-                machine,
-                machine.allowed,
-                self.context.owned,
-                move |on| {
-                    let mut hosts: Vec<HostId> =
-                        ticked.iter().filter(|h| **h != host).cloned().collect();
-                    if on {
-                        hosts.push(host.clone());
-                    }
-                    page.set(true, hosts);
-                },
-            ));
-        }
-        group
-    }
-
     /// Turn off, for owners: the jobs and their runs stay.
-    fn turn_off(&self, integration: &ScheduledJobs) {
+    fn turn_off(&self) {
         if let Some(error) = self.error.borrow().as_ref() {
             self.root.append(&design::callout(
                 Tone::Danger,
@@ -760,13 +669,7 @@ impl JobsPage {
         let off = design::button("Turn off", Kind::Danger);
         off.set_valign(gtk::Align::Center);
         let page = self.clone();
-        let ticked: Vec<HostId> = integration
-            .machines
-            .iter()
-            .filter(|m| m.allowed)
-            .map(|m| m.host_id.clone())
-            .collect();
-        off.connect_clicked(move |_| page.set(false, ticked.clone()));
+        off.connect_clicked(move |_| page.set(false));
         row.append(&off);
         self.root.append(&row);
     }
@@ -825,8 +728,8 @@ impl JobsPage {
             }
             Load::Loaded(jobs) if jobs.is_empty() => {
                 group.set_description(Some(if self.context.owned {
-                    "No jobs yet. A job runs a prompt on a project on a schedule, on one of the \
-                     machines ticked below. Add one with New job."
+                    "No jobs yet. A job runs a prompt on a project on a schedule, on one of your \
+                     machines marked 24/7. Add one with New job."
                 } else {
                     "No jobs yet. The hub's owners schedule them."
                 }));
@@ -882,28 +785,6 @@ impl JobsPage {
         });
         row
     }
-}
-
-/// A machine with its checkbox, whether it runs the hub's jobs; `toggled` takes each change.
-fn tick_row(
-    machine: &JobsMachine,
-    ticked: bool,
-    sensitive: bool,
-    toggled: impl Fn(bool) + 'static,
-) -> adw::ActionRow {
-    let row = adw::ActionRow::builder()
-        .title(glib::markup_escape_text(&machine.host_name))
-        .subtitle(if machine.online { "Online" } else { "Offline" })
-        .build();
-    let check = gtk::CheckButton::builder()
-        .active(ticked)
-        .sensitive(sensitive)
-        .valign(gtk::Align::Center)
-        .build();
-    check.connect_toggled(move |check| toggled(check.is_active()));
-    row.add_prefix(&check);
-    row.set_activatable_widget(Some(&check));
-    row
 }
 
 /// A job's page: its schedule, next run and run history, and for owners its actions.
@@ -1317,7 +1198,7 @@ pub fn editor(
     let runs = adw::PreferencesGroup::builder()
         .title("Runs on")
         .description(
-            "Any machine ticked in Scheduled jobs that has the project, the provider and \
+            "Any of the owners' machines marked 24/7 that has the project, the provider and \
              what it needs.",
         )
         .build();
@@ -1453,7 +1334,7 @@ pub fn editor(
 /// and a history of each outcome, a paused weekly one, and a one-shot that ran.
 #[cfg(test)]
 pub mod fixtures {
-    use herder_protocol::{CommandBody, CommandResult, HostId, ScheduleRun, ScheduleSummary};
+    use herder_protocol::{CommandBody, CommandResult, ScheduleRun, ScheduleSummary};
     use serde_json::json;
 
     pub const PROJECT: &str = "github.com/herder-sh/herder";
@@ -1580,18 +1461,9 @@ pub mod fixtures {
         vec![weekly, nightly, once]
     }
 
-    /// Scheduled jobs on or off, with `ticked` among devbox and work-mbp.
-    pub fn integration(enabled: bool, ticked: &[HostId]) -> herder_protocol::ScheduledJobs {
-        let machine = |id: &str, online| herder_protocol::JobsMachine {
-            host_id: HostId::new(id),
-            host_name: id.to_owned(),
-            online,
-            allowed: ticked.contains(&HostId::new(id)),
-        };
-        herder_protocol::ScheduledJobs {
-            enabled,
-            machines: vec![machine("devbox", true), machine("work-mbp", false)],
-        }
+    /// Scheduled jobs on or off.
+    pub fn integration(enabled: bool) -> herder_protocol::ScheduledJobs {
+        herder_protocol::ScheduledJobs { enabled }
     }
 
     /// What the hub answers about its jobs; `None` for anything else.
@@ -1629,10 +1501,10 @@ pub mod fixtures {
             }
             CommandBody::DeleteSchedule { .. } => CommandResult::Applied,
             CommandBody::GetScheduledJobs => CommandResult::ScheduledJobs {
-                integration: integration(true, &[HostId::new("devbox")]),
+                integration: integration(true),
             },
-            CommandBody::SetScheduledJobs { enabled, hosts } => CommandResult::ScheduledJobs {
-                integration: integration(*enabled, hosts),
+            CommandBody::SetScheduledJobs { enabled } => CommandResult::ScheduledJobs {
+                integration: integration(*enabled),
             },
             _ => return None,
         })

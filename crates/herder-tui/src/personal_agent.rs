@@ -410,6 +410,7 @@ mod tests {
             origin: Origin::Agent(Sent::Set),
             result: Ok(CommandResult::PersonalAgent {
                 agent: PersonalAgent {
+                    enabled: true,
                     name: "Collie".into(),
                     named: false,
                     default_name: "Collie".into(),
@@ -438,16 +439,20 @@ mod tests {
             origin: Origin::Agent(Sent::Get),
             result: Ok(CommandResult::PersonalAgent {
                 agent: PersonalAgent {
+                    enabled: true,
                     name: "Juniper".into(),
                     named: true,
                     default_name: "Collie".into(),
                     prompt: String::new(),
                     session: None,
-                    waiting: Some("no online machine runs hub work".into()),
+                    waiting: Some("no machine marked 24/7 is online".into()),
                 },
             }),
         });
         assert_eq!(app.rows().first(), Some(&Row::Agent));
-        assert_eq!(app.agent_waiting(), Some("no online machine runs hub work"));
+        assert_eq!(
+            app.agent_waiting(),
+            Some("no machine marked 24/7 is online")
+        );
     }
 }

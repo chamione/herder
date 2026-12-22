@@ -32,8 +32,7 @@ fn person() -> PersonId {
     PersonId::new("4f1c2b0e-0000-4000-8000-000000000001")
 }
 
-const REASONS: [WaitReason; 7] = [
-    WaitReason::Off,
+const REASONS: [WaitReason; 6] = [
     WaitReason::NoMachine,
     WaitReason::Needs,
     WaitReason::NotCloned,
@@ -183,7 +182,7 @@ fn a_carried_placement_command_is_the_client_command_of_its_name() {
 
 #[test]
 fn a_waiting_placement_is_flat_on_the_wire() {
-    let value = serde_json::to_value(&placements()[3]).unwrap();
+    let value = serde_json::to_value(&placements()[2]).unwrap();
     assert_eq!(
         value["state"],
         serde_json::json!({

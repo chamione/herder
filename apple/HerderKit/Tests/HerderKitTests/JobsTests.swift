@@ -43,21 +43,14 @@ enum JobFixtures {
             last: run("o1", "j-release", fired: "2026-12-16T08:00:00Z", .done, host: "trash-can-01", ended: "2026-12-16T08:31:00Z")),
     ]
 
-    static func machine(_ id: HostId, online: Bool = true, allowed: Bool) -> JobsMachine {
-        JobsMachine(hostId: id, hostName: id, online: online, allowed: allowed)
-    }
-
     /// A hub that answers from the fixtures and records what it was sent. Scheduled jobs is
-    /// on, with trash-can-01 ticked, unless `enabled` says otherwise.
+    /// on unless `enabled` says otherwise.
     @MainActor final class Hub {
         var sent: [CommandBody] = []
         var integration: ScheduledJobs
 
         init(enabled: Bool = true) {
-            integration = ScheduledJobs(enabled: enabled, machines: [
-                JobFixtures.machine("trash-can-01", allowed: enabled),
-                JobFixtures.machine("work-mbp", online: false, allowed: false),
-            ])
+            integration = ScheduledJobs(enabled: enabled)
         }
 
         func model() -> HubJobs {
@@ -65,10 +58,8 @@ enum JobFixtures {
                 sent.append(command)
                 switch command {
                 case .getScheduledJobs: return .scheduledJobs(integration: integration)
-                case .setScheduledJobs(let enabled, let hosts):
-                    integration = ScheduledJobs(enabled: enabled, machines: integration.machines.map {
-                        JobsMachine(hostId: $0.hostId, hostName: $0.hostName, online: $0.online, allowed: hosts.contains($0.hostId))
-                    })
+                case .setScheduledJobs(let enabled):
+                    integration = ScheduledJobs(enabled: enabled)
                     return .scheduledJobs(integration: integration)
                 case .listSchedules: return .schedules(schedules: JobFixtures.jobs)
                 case .getSchedule(let id):
@@ -138,38 +129,27 @@ struct JobsTests {
         }
     }
 
-    @MainActor @Test func turningScheduledJobsOnTicksOnlyTheMachinesPicked() async throws {
+    @MainActor @Test func turningScheduledJobsOnAndOffGoesToTheHub() async throws {
         let hub = JobFixtures.Hub(enabled: false)
         let jobs = hub.model()
         await jobs.reloadIntegration()
         guard case .loaded(let off) = jobs.integration else { Issue.record("not read"); return }
         #expect(!off.enabled)
-        #expect(off.machines.allSatisfy { !$0.allowed })
-        try await jobs.setIntegration(enabled: true, hosts: ["work-mbp"])
-        #expect(hub.sent.contains(.setScheduledJobs(enabled: true, hosts: ["work-mbp"])))
+        try await jobs.setIntegration(enabled: true)
+        #expect(hub.sent.contains(.setScheduledJobs(enabled: true)))
         guard case .loaded(let on) = jobs.integration else { Issue.record("not read"); return }
         #expect(on.enabled)
-        #expect(on.machines.filter(\.allowed).map(\.hostId) == ["work-mbp"])
         guard case .loaded = jobs.jobs else { Issue.record("the jobs are asked once it is on"); return }
-    }
-
-    @MainActor @Test func tickingAMachineKeepsTheOthers() async throws {
-        let hub = JobFixtures.Hub()
-        let jobs = hub.model()
-        await jobs.reloadIntegration()
-        try await jobs.setAllowed("work-mbp", true)
-        #expect(hub.sent.last == .setScheduledJobs(enabled: true, hosts: ["trash-can-01", "work-mbp"]))
-        try await jobs.setAllowed("trash-can-01", false)
-        #expect(hub.sent.last == .setScheduledJobs(enabled: true, hosts: ["work-mbp"]))
+        try await jobs.setIntegration(enabled: false)
+        #expect(hub.sent.last == .setScheduledJobs(enabled: false))
     }
 
     @Test func integrationsSaysHowScheduledJobsStands() {
         #expect(IntegrationStatus.jobs([]).text == "Needs a hub")
         let off = IntegrationStatus.jobs([.off])
         #expect(off.text == "Off" && off.setUp)
-        #expect(IntegrationStatus.jobs([.off, .on(2)]).text == "On · 2 machines")
-        #expect(IntegrationStatus.jobs([.on(1), .on(0)]).text == "On for 2 hubs")
-        #expect(HubJobsState.on(0).label == "On · no machine ticked")
+        #expect(IntegrationStatus.jobs([.off, .on]).text == "On")
+        #expect(IntegrationStatus.jobs([.on, .on]).text == "On for 2 hubs")
     }
 
     @MainActor @Test func anOwnersActionsGoToTheHub() async throws {

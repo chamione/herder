@@ -853,6 +853,7 @@ fn client_fixtures() -> Vec<ClientMessage> {
         command(CommandBody::SetHubWork {
             settings: HubWorkSettings {
                 max_permission: PermissionMode::AutoEdit,
+                always_on: true,
             },
         }),
         command(CommandBody::GetUsageSummary {
@@ -1350,6 +1351,7 @@ fn server_fixtures() -> Vec<ServerMessage> {
             result: CommandResult::HubWork {
                 settings: HubWorkSettings {
                     max_permission: PermissionMode::FullAccess,
+                    always_on: false,
                 },
             },
         },

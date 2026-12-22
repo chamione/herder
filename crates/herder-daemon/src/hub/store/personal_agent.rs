@@ -44,6 +44,25 @@ impl HubStore {
         Ok(())
     }
 
+    /// Whether the hub's Personal agent integration is on; off until an owner turns it on.
+    pub fn personal_agent_enabled(&self) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT 1 FROM personal_agent_integration")?
+            .exists([])?)
+    }
+
+    /// Turns the hub's Personal agent integration on or off.
+    pub fn set_personal_agent_enabled(&mut self, enabled: bool) -> Result<()> {
+        let sql = if enabled {
+            "INSERT OR IGNORE INTO personal_agent_integration (id) VALUES (1)"
+        } else {
+            "DELETE FROM personal_agent_integration"
+        };
+        self.conn.prepare_cached(sql)?.execute([])?;
+        Ok(())
+    }
+
     /// The name `person` gave their agent; `None` while it has the hub's default.
     pub fn agent_name(&self, person: &UserId) -> Result<Option<String>> {
         Ok(self
@@ -320,10 +339,13 @@ mod tests {
             (DEFAULT_AGENT_NAME.to_owned(), String::new())
         );
         assert_eq!(store.agent_name(&ada()).unwrap(), None);
+        assert!(!store.personal_agent_enabled().unwrap());
 
         store
             .set_agent_defaults("Rex", "Answer in British English.")
             .unwrap();
+        store.set_personal_agent_enabled(true).unwrap();
+        store.set_personal_agent_enabled(true).unwrap();
         store.set_agent_name(&ada(), Some("Pip")).unwrap();
         let mut bare = entry("01J9BARE", "2027-01-15T10:00:00.5Z");
         bare.spec.session = None;
@@ -352,6 +374,9 @@ mod tests {
             ("Rex".to_owned(), "Answer in British English.".to_owned())
         );
         assert_eq!(store.agent_name(&ada()).unwrap().as_deref(), Some("Pip"));
+        assert!(store.personal_agent_enabled().unwrap());
+        store.set_personal_agent_enabled(false).unwrap();
+        assert!(!store.personal_agent_enabled().unwrap());
         assert_eq!(
             store.ledger(&ada()).unwrap(),
             vec![bare.clone(), padding.clone()],
@@ -449,15 +474,15 @@ mod tests {
         }
         conn.pragma_update(None, "user_version", before as u32)
             .unwrap();
-        conn.execute_batch("INSERT INTO scheduled_jobs_hosts (host_id) VALUES ('01J9MAC');")
-            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO scheduled_jobs (id, enabled_at) VALUES (1, '2027-01-15T08:00:00Z');",
+        )
+        .unwrap();
         drop(conn);
 
         let mut store = HubStore::open(&path).unwrap();
-        assert_eq!(
-            store.scheduled_jobs().unwrap(),
-            (None, vec![HostId::new("01J9MAC")])
-        );
+        assert!(store.scheduled_jobs().unwrap().is_some());
+        assert!(!store.personal_agent_enabled().unwrap());
         assert_eq!(store.agent_defaults().unwrap().0, DEFAULT_AGENT_NAME);
         assert!(store.ledger(&ada()).unwrap().is_empty());
         assert!(

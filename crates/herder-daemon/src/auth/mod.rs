@@ -1871,10 +1871,16 @@ pub fn authorize(role: Role, command: &CommandBody) -> Result<(), ErrorInfo> {
             "changing the hub's scheduled jobs is for its owners only",
         ));
     }
-    // Everyone has their own personal agent; only owners set the hub's defaults for them.
+    // Everyone has their own personal agent; only owners set the hub's defaults for them, and
+    // turn the integration on or off.
     if matches!(command, CommandBody::SetPersonalAgentDefaults { .. }) && role != Role::Owner {
         return Err(forbidden(
             "the personal agents' default name and agent prompt are for the hub's owners to set",
+        ));
+    }
+    if matches!(command, CommandBody::SetPersonalAgentEnabled { .. }) && role != Role::Owner {
+        return Err(forbidden(
+            "turning the personal agent on or off is for the hub's owners",
         ));
     }
     let web_artifacts = matches!(
@@ -2575,6 +2581,7 @@ mod tests {
             CommandBody::SetHubWork {
                 settings: herder_protocol::HubWorkSettings {
                     max_permission: herder_protocol::PermissionMode::Ask,
+                    always_on: true,
                 },
             },
         ];
@@ -2734,11 +2741,14 @@ mod tests {
             default_name: "Rex".into(),
             prompt: String::new(),
         };
-        assert!(authorize(Role::Owner, &defaults).is_ok());
-        assert_eq!(
-            authorize(Role::Member, &defaults).unwrap_err().code,
-            ErrorCode::Forbidden
-        );
+        let switch = CommandBody::SetPersonalAgentEnabled { enabled: true };
+        for command in [&defaults, &switch] {
+            assert!(authorize(Role::Owner, command).is_ok());
+            assert_eq!(
+                authorize(Role::Member, command).unwrap_err().code,
+                ErrorCode::Forbidden
+            );
+        }
     }
 
     #[test]
@@ -2768,10 +2778,7 @@ mod tests {
             },
             CommandBody::RunSchedule { schedule_id: id() },
             CommandBody::DeleteSchedule { schedule_id: id() },
-            CommandBody::SetScheduledJobs {
-                enabled: true,
-                hosts: vec![herder_protocol::HostId::new("01J9MAC")],
-            },
+            CommandBody::SetScheduledJobs { enabled: true },
         ];
         let reads = [
             CommandBody::ListSchedules,

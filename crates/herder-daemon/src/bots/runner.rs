@@ -8,7 +8,7 @@
 //! wherever it runs, through the hub, as a message from them: the allowlist entry's linked
 //! herder user is the person. Its text carries what the thread said before it, as below, and
 //! its files. A sender linked to no person on the hub reaches no agent and is told so; one
-//! whose agent does not run (hub work off, or no machine for it) is told why. The bot shows
+//! whose agent does not run (the personal agent off, or no machine for it) is told why. The bot shows
 //! the thread working until the agent answers, with a Stop that stops the presser's own agent
 //! (the chat's own Stop, where it has one, does the same), and posts its answer there; what the
 //! agent says on its own about work comes to the thread the hub picks for it. A question the

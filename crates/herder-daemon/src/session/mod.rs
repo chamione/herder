@@ -1339,6 +1339,7 @@ impl SessionManager {
             CommandBody::GetPersonalAgent
             | CommandBody::SetPersonalAgentName { .. }
             | CommandBody::SetPersonalAgentDefaults { .. }
+            | CommandBody::SetPersonalAgentEnabled { .. }
             | CommandBody::ListLedger
             | CommandBody::PutLedgerEntry { .. }
             | CommandBody::DeleteLedgerEntry { .. }

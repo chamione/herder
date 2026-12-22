@@ -2261,6 +2261,7 @@ pub fn personal_agent() -> App {
         origin: crate::compose::Origin::Agent(crate::personal_agent::Sent::Get),
         result: Ok(CommandResult::PersonalAgent {
             agent: PersonalAgent {
+                enabled: true,
                 name: "Juniper".into(),
                 named: true,
                 default_name: "Collie".into(),

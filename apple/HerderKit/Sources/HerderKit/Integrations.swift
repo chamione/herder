@@ -228,7 +228,7 @@ struct IntegrationStatus: Equatable {
 }
 
 extension IntegrationStatus {
-    /// Scheduled jobs', from how it stands on each hub: "On · 2 machines", "On for 2 hubs",
+    /// Scheduled jobs', from how it stands on each hub: "On", "On for 2 hubs",
     /// "Off", "Can’t reach", or "Needs a hub" with none.
     static func jobs(_ hubs: [HubJobsState]) -> IntegrationStatus {
         guard !hubs.isEmpty else { return IntegrationStatus(text: "Needs a hub") }
@@ -246,8 +246,7 @@ extension IntegrationStatus {
 /// can't be reached, steadily, whatever was last read of it.
 enum HubJobsState: Equatable {
     case asking
-    /// On, with how many machines are ticked.
-    case on(Int)
+    case on
     case off
     case unreachable
     case failed(String)
@@ -261,22 +260,17 @@ enum HubJobsState: Equatable {
         case .none, .some(.asking): self = .asking
         case .some(.failed(let why)): self = .failed(why)
         case .some(.loaded(let integration)):
-            self = integration.enabled ? .on(integration.machines.filter(\.allowed).count) : .off
+            self = integration.enabled ? .on : .off
         }
     }
 
-    var isOn: Bool {
-        if case .on = self { true } else { false }
-    }
+    var isOn: Bool { self == .on }
 
-    /// "On · 2 machines", "On · no machine ticked", "Off", "Can’t reach", or why it couldn't
-    /// be read.
+    /// "On", "Off", "Can’t reach", or why it couldn't be read.
     var label: String {
         switch self {
         case .asking: ""
-        case .on(0): "On · no machine ticked"
-        case .on(1): "On · 1 machine"
-        case .on(let count): "On · \(count) machines"
+        case .on: "On"
         case .off: "Off"
         case .unreachable: "Can’t reach"
         case .failed(let why): why
@@ -285,7 +279,6 @@ enum HubJobsState: Equatable {
 
     var tone: Tone? {
         switch self {
-        case .on(0): .warning
         case .on: .success
         case .unreachable: .neutral
         case .failed: .warning

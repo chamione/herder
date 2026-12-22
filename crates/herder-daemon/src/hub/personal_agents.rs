@@ -3,11 +3,13 @@
 //!
 //! # One per person
 //!
-//! While the hub places work (its Scheduled jobs integration is on), every person on it has
-//! one personal agent: a chat session on one of the integration's machines that has the person
-//! on it, marked as theirs. [`PersonalAgents::run`] looks at each person every [`TICK`]. A
-//! person with no agent gets one: the hub picks the machine as it places any session
-//! ([`Schedules::place_for`], with no project), and sends it `start_personal_agent` with the
+//! While the hub's Personal agent integration is on, every person on it has one personal
+//! agent: a chat session on one of its owners' machines marked 24/7 that has the person on it,
+//! marked as theirs. The integration is off until an owner turns it on
+//! (`set_personal_agent_enabled`); while off no agent is placed. [`PersonalAgents::run`] looks
+//! at each person every [`TICK`]. A person with no agent gets one: the hub picks the machine as
+//! it places any session ([`Schedules::place_for`] among [`Machines::AlwaysOn`], with no
+//! project), and sends it `start_personal_agent` with the
 //! agent's first prompt, [`seed`]. A machine that refuses, or does not answer within
 //! [`OFFER_TIMEOUT`], is passed over for a minute. While no machine fits, the person's agent
 //! waits, with why.
@@ -38,7 +40,7 @@
 //! A person's message to a Slack or Telegram bot reaches their agent through the hub
 //! ([`PersonalAgents::prompt`]): the bot's host sends it for the person, and the hub forwards it
 //! to the agent's machine, which sends it to the agent as a prompt from the person. The hub
-//! refuses it itself, with why, while hub work is off, while the agent waits for a machine, or
+//! refuses it itself, with why, while the integration is off, while the agent waits for a machine, or
 //! while its machine is away. The hub forwards each prompt under a prompt id of its own, which
 //! the agent's machine queues it under and its `user_message` item carries. The hub then
 //! follows the agent's journal as it replicates: the turn a forwarded prompt starts, found by
@@ -72,7 +74,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::schedules::{OFF, OFFER_TIMEOUT, Schedules, Work};
+use super::schedules::{Machines, OFFER_TIMEOUT, Schedules, Work};
 use super::store::agent_chats::AgentNote;
 use super::{HubStore, blocking};
 use crate::auth::Auth;
@@ -103,6 +105,10 @@ const FIRST_NOTE: u64 = 1 << 48;
 /// nothing.
 pub(crate) const QUIET: &str = "(quiet)";
 
+/// Why no personal agent runs while the integration is off.
+pub(crate) const OFF: &str = "the personal agent is off on this hub: an owner turns it on in \
+                              the herder app, under Integrations";
+
 /// How long the hub waits for an agent's machine to take a prompt from a chat.
 const PROMPT_TTL: Duration = Duration::from_secs(120);
 
@@ -120,6 +126,8 @@ pub(crate) struct PersonalAgents {
 struct State {
     /// Whether the agents in the index were read.
     loaded: bool,
+    /// Whether the Personal agent integration is on, as kept in the store.
+    enabled: bool,
     agents: HashMap<PersonId, Agent>,
     /// What the hub follows of each session it sends notes about.
     turns: HashMap<SessionId, Turn>,
@@ -268,14 +276,37 @@ impl PersonalAgents {
         auth: Arc<Auth>,
         store: Arc<Mutex<HubStore>>,
     ) -> Self {
+        let enabled = store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .personal_agent_enabled()
+            .unwrap_or_else(|err| {
+                warn!("cannot read the Personal agent integration, so it is off: {err:#}");
+                false
+            });
         Self {
             schedules,
             auth,
             store,
             grace: Mutex::new(GRACE),
             wake: Notify::new(),
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                enabled,
+                ..State::default()
+            }),
         }
+    }
+
+    /// Turns the Personal agent integration on or off, as an owner just did in the store.
+    pub(crate) fn set_enabled(&self, enabled: bool) {
+        self.lock().enabled = enabled;
+        info!(enabled, "an owner changed the Personal agent integration");
+        self.wake.notify_one();
+    }
+
+    /// Whether the Personal agent integration is on.
+    pub(crate) fn enabled(&self) -> bool {
+        self.lock().enabled
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -356,10 +387,7 @@ impl PersonalAgents {
             }
             state.loaded = true;
         }
-        if !self.schedules.enabled() {
-            for agent in self.lock().agents.values_mut() {
-                agent.waiting = Some(OFF.into());
-            }
+        if !self.enabled() {
             return Ok(());
         }
         let now = Instant::now();
@@ -449,7 +477,7 @@ impl PersonalAgents {
             needs: &[],
             person: Some(person),
         };
-        let host = match self.schedules.place_for(work, &passed) {
+        let host = match self.schedules.place_for(Machines::AlwaysOn, work, &passed) {
             Ok(host) => host,
             Err((_, message)) => {
                 let mut state = self.lock();
@@ -524,12 +552,12 @@ impl PersonalAgents {
     /// Where `person`'s agent runs, and why none does.
     pub(crate) fn agent_of(&self, person: &PersonId) -> (Option<LedgerSession>, Option<String>) {
         let state = self.lock();
+        let off = (!state.enabled).then(|| OFF.to_owned());
         let Some(agent) = state.agents.get(person) else {
-            return (None, None);
+            return (None, off);
         };
-        let waiting = agent
-            .waiting
-            .clone()
+        let waiting = off
+            .or_else(|| agent.waiting.clone())
             .filter(|_| agent.current.is_none() && agent.starting.is_none());
         (agent.current.clone(), waiting)
     }
@@ -807,7 +835,7 @@ impl PersonalAgents {
                     .to_owned(),
             );
         }
-        if !self.schedules.enabled() {
+        if !self.enabled() {
             return Err(format!("Your personal agent does not run: {OFF}."));
         }
         let (agent, waiting) = self.agent_of(person);

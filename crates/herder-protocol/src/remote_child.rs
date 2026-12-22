@@ -6,7 +6,8 @@
 //! both ways: the sending host gives it to the hub as a [`crate::HostMessage`], and the hub
 //! forwards it unchanged as the [`crate::HubMessage`] of the same name to the host it is for.
 //! The hub carries them only between hosts owned by the hub's owner, and hands a child only
-//! to a host an owner ticked in the hub's Scheduled jobs integration, while it is on.
+//! to a host marked 24/7 ([`crate::HostFacts::always_on`]), while the hub's Scheduled jobs
+//! integration is on.
 //!
 //! 1. The primary's host sends [`ChildSpawn`]. The hub picks a machine that has the project,
 //!    meets the `needs` and has an account for the provider, and forwards it there. That host

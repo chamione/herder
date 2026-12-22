@@ -51,14 +51,18 @@ pub struct DaemonSettings {
 }
 
 /// The `[hub_work]` table of a host: the highest permission mode it runs work from its hub
-/// in, its scheduled runs and children placed on it (`docs/specs/scheduled-jobs.md`). The
-/// host reports it to its hub in its facts. Which machines take that work is the hub's
-/// Scheduled jobs integration ([`crate::ScheduledJobs`]), not the host's.
+/// in, its scheduled runs and children placed on it, and whether it is marked 24/7
+/// (`docs/specs/scheduled-jobs.md`). The host reports both to its hub in its facts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HubWorkSettings {
     /// Highest permission for hub work: the mode a run or child asks is capped at it; full
     /// access unless the owner lowered it.
     pub max_permission: PermissionMode,
+    /// Whether the machine is on around the clock, so the hub may run scheduled jobs,
+    /// children with `needs` and personal agents on it (P39.13); off unless its owner marks
+    /// it.
+    #[serde(default)]
+    pub always_on: bool,
 }
 
 /// The `[telemetry]` table: whether the daemon shares diagnostics, traces and errors with

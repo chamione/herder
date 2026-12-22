@@ -168,9 +168,16 @@ impl Fleet {
                 .map(|session| session.session_id.clone()),
             _ => None,
         };
+        let enabled = match &command {
+            CommandBody::SetPersonalAgentEnabled { enabled } => Some(*enabled),
+            _ => None,
+        };
         let mut result = super::personal_agent::command(&self.store, user_id, command).await;
         if let (Ok(_), Some(session), Some(person)) = (&result, put, self.auth.person_of(user_id)) {
             self.agents.ledger_put(&person, &session).await;
+        }
+        if let (Ok(_), Some(enabled)) = (&result, enabled) {
+            self.agents.set_enabled(enabled);
         }
         if let Ok(CommandResult::PersonalAgent { agent }) = &mut result
             && let Some(person) = self.auth.person_of(user_id)
@@ -670,6 +677,7 @@ impl Backend for Fleet {
             CommandBody::GetPersonalAgent
             | CommandBody::SetPersonalAgentName { .. }
             | CommandBody::SetPersonalAgentDefaults { .. }
+            | CommandBody::SetPersonalAgentEnabled { .. }
             | CommandBody::ListLedger
             | CommandBody::PutLedgerEntry { .. }
             | CommandBody::DeleteLedgerEntry { .. }
@@ -805,6 +813,7 @@ fn target(command: &CommandBody) -> Option<&SessionId> {
         | CommandBody::GetPersonalAgent
         | CommandBody::SetPersonalAgentName { .. }
         | CommandBody::SetPersonalAgentDefaults { .. }
+        | CommandBody::SetPersonalAgentEnabled { .. }
         | CommandBody::ListLedger
         | CommandBody::PutLedgerEntry { .. }
         | CommandBody::DeleteLedgerEntry { .. }

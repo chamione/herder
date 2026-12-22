@@ -927,8 +927,8 @@ pub enum CommandResult {
         /// Its memory.
         memory: crate::BotMemory,
     },
-    /// The sender's personal agent, answering `get_personal_agent`, `set_personal_agent_name`
-    /// and `set_personal_agent_defaults`.
+    /// The sender's personal agent, answering `get_personal_agent`, `set_personal_agent_name`,
+    /// `set_personal_agent_defaults` and `set_personal_agent_enabled`.
     PersonalAgent {
         /// The agent.
         agent: crate::PersonalAgent,

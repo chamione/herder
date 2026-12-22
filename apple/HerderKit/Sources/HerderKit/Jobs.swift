@@ -15,8 +15,8 @@ final class HubJobs {
     private(set) var jobs: Load<[ScheduleSummary]> = .asking
     /// The open job and its runs, newest first, by its id.
     private(set) var job: [ScheduleId: Load<(summary: ScheduleSummary, runs: [ScheduleRun])>] = [:]
-    /// The hub's Scheduled jobs integration: whether it is on, and its owners' machines with
-    /// which of them run its work.
+    /// The hub's Scheduled jobs integration: whether it is on. Its runs go to the hub's
+    /// owners' machines marked 24/7.
     private(set) var integration: Load<ScheduledJobs> = .asking
 
     init(hub: HostId, send: @escaping Send) {
@@ -88,19 +88,10 @@ final class HubJobs {
         }
     }
 
-    /// Turns the integration on or off, with `hosts` the machines that run its work.
-    func setIntegration(enabled: Bool, hosts: [HostId]) async throws {
-        integration = .loaded(try await integrationAnswer(.setScheduledJobs(enabled: enabled, hosts: hosts)))
+    /// Turns the integration on or off.
+    func setIntegration(enabled: Bool) async throws {
+        integration = .loaded(try await integrationAnswer(.setScheduledJobs(enabled: enabled)))
         if enabled { await reload() }
-    }
-
-    /// Ticks or unticks `host`, keeping the integration as it is otherwise.
-    func setAllowed(_ host: HostId, _ allowed: Bool) async throws {
-        guard case .loaded(let now) = integration else { return }
-        var hosts = now.machines.filter(\.allowed).map(\.hostId).filter { $0 != host }
-        if allowed { hosts.append(host) }
-        // The jobs stay as they are: only who runs them changed.
-        integration = .loaded(try await integrationAnswer(.setScheduledJobs(enabled: now.enabled, hosts: hosts)))
     }
 
     private func integrationAnswer(_ command: CommandBody) async throws -> ScheduledJobs {

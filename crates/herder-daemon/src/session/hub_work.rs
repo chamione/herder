@@ -1,6 +1,6 @@
 //! Work the hub hands this host: runs of the hub's scheduled jobs
 //! (`docs/specs/scheduled-jobs.md`). The host tells the hub what it is and has (its facts),
-//! takes the runs it is offered, which the hub sends only to machines an owner ticked, and runs each
+//! takes the runs it is offered, which the hub sends only to machines marked 24/7, and runs each
 //! in a new session on a fresh worktree of the job's project, as its first owner, in the
 //! permission mode the hub asks capped by `[hub_work] max_permission`. It holds a lease on
 //! each run it takes, which its hub connection renews, and reports the run's session started,
@@ -21,7 +21,7 @@
 //! The runs are kept in memory only: a restart closes the turns it cut short, and the run, its
 //! lease unrenewed, goes to another host.
 //!
-//! Owners change the permission cap from a client (`set_hub_work`). The change is written to
+//! Owners mark the machine 24/7 and change the permission cap from a client (`set_hub_work`). The change is written to
 //! the config file's `[hub_work]` table and applies at once: the host's facts change, and its
 //! hub connection sends them straight away, so the hub offers work by them. A run the host
 //! holds already carries on.
@@ -247,7 +247,7 @@ impl HubWork {
         self.current().max_permission
     }
 
-    /// The permission cap, as in effect.
+    /// The 24/7 mark and the permission cap, as in effect.
     pub fn settings(&self) -> HubWorkSettings {
         self.current().into()
     }
@@ -266,6 +266,7 @@ impl HubWork {
         *self.current.lock().unwrap_or_else(PoisonError::into_inner) = new;
         info!(
             max_permission = ?new.max_permission,
+            always_on = new.always_on,
             "an owner changed the host's hub work"
         );
         self.notify();
@@ -349,6 +350,7 @@ impl HubWork {
             owners: self.owners(),
             members: self.people(Role::Member),
             max_permission: self.max_permission(),
+            always_on: self.current().always_on,
         }
     }
 
