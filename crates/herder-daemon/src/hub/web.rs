@@ -188,6 +188,19 @@ async fn route(
             }
             StatusCode::INTERNAL_SERVER_ERROR
         }
+        ("/icon.png", &Method::GET | &Method::HEAD) => {
+            use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
+            let headers = response.headers_mut();
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("image/png"));
+            headers.insert(
+                CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=86400"),
+            );
+            if request.method() == Method::GET {
+                *response.body_mut() = Full::new(Bytes::from_static(ICON));
+            }
+            StatusCode::OK
+        }
         ("/healthz", &Method::GET | &Method::HEAD) => {
             // An owner's HTTPS check: the token proves the answer came from this hub.
             if let Some(token) = request
@@ -249,6 +262,9 @@ pub(super) const THEME: &str = r":root{
     --tertiary:#6b6b6b;--hover:rgba(255,255,255,.07);
   }
 }";
+
+/// The herder app icon, the picture of a link preview of an artifact that is not an image.
+const ICON: &[u8] = include_bytes!("../../../../site/apple-touch-icon.png");
 
 /// The herder mark, as the web pages show it.
 pub(super) const MARK: &str = include_str!("../../../../site/favicon.svg");
@@ -315,6 +331,13 @@ async fn artifact_response(
                 .header(CONTENT_SECURITY_POLICY, print.csp);
             print.body
         }
+        // The picture of an image artifact's link preview.
+        Some("image") if let Some(Format::Image(mime)) = format => {
+            response = response
+                .header(CONTENT_TYPE, mime)
+                .header(CONTENT_SECURITY_POLICY, "default-src 'none'");
+            content.file.data.0
+        }
         Some("download") => {
             let name = file_name(&content.title, content.file.attachment.name.as_deref());
             response = response
@@ -352,8 +375,16 @@ async fn artifact_response(
                 chat: chat.then_some(params.iter().any(|(key, _)| key == "chat")),
             };
             let name = file_name(&content.title, content.file.attachment.name.as_deref());
+            let unfurl = unfurl(
+                artifacts.origin(),
+                &viewer,
+                &content.title,
+                &name,
+                format,
+                &content.file.data.0,
+            );
             viewer
-                .page(&content.title, &name, &content.file.data.0)
+                .page(&content.title, &name, &content.file.data.0, &unfurl)
                 .into_bytes()
         }
     };
@@ -362,6 +393,85 @@ async fn artifact_response(
     } else {
         Full::new(Bytes::from(bytes))
     })?)
+}
+
+/// The Open Graph tags a chat app (Slack, Telegram, iMessage) previews the link of `viewer`
+/// with: its title, what it is, and a picture; the image itself for an image, else the herder
+/// icon. The hub draws no pictures of pages.
+fn unfurl(
+    origin: &url::Url,
+    viewer: &Viewer,
+    title: &str,
+    name: &str,
+    format: Option<Format>,
+    data: &[u8],
+) -> String {
+    let absolute = |path: &str| {
+        origin
+            .join(path.trim_start_matches('/'))
+            .map_or_else(|_| path.to_owned(), String::from)
+    };
+    let kind = match format {
+        Some(Format::React { .. }) => "React".to_owned(),
+        Some(Format::Image(_)) => "Image".to_owned(),
+        Some(Format::Video(_)) => "Video".to_owned(),
+        Some(Format::Audio(_)) => "Audio".to_owned(),
+        _ => file_type(name).unwrap_or_else(|| "File".to_owned()),
+    };
+    let total = viewer.versions.len();
+    let mut description = format!(
+        "{kind} · {} · version {} of {total}",
+        size(data.len()),
+        total - viewer.current
+    );
+    if format == Some(Format::Markdown)
+        && let Some(excerpt) = excerpt(&String::from_utf8_lossy(data))
+    {
+        description = format!("{excerpt} ({description})");
+    }
+    let (image, card) = match format {
+        Some(Format::Image(_)) => (
+            absolute(&format!("{}?view=image", viewer.exact_url)),
+            "summary_large_image",
+        ),
+        _ => (absolute("/icon.png"), "summary"),
+    };
+    let (title, description) = (escape(title), escape(&description));
+    let (url, image) = (escape(&absolute(&viewer.here)), escape(&image));
+    format!(
+        "<meta name=\"description\" content=\"{description}\">\n\
+         <meta property=\"og:type\" content=\"website\">\n\
+         <meta property=\"og:site_name\" content=\"herder\">\n\
+         <meta property=\"og:title\" content=\"{title}\">\n\
+         <meta property=\"og:description\" content=\"{description}\">\n\
+         <meta property=\"og:url\" content=\"{url}\">\n\
+         <meta property=\"og:image\" content=\"{image}\">\n\
+         <meta name=\"twitter:card\" content=\"{card}\">\n\
+         <link rel=\"icon\" href=\"/icon.png\">"
+    )
+}
+
+/// The first line of prose in Markdown `source`, plain and at most about 200 characters.
+fn excerpt(source: &str) -> Option<String> {
+    let mut fenced = false;
+    let line = source.lines().map(str::trim).find(|line| {
+        if line.starts_with("```") || line.starts_with("~~~") {
+            fenced = !fenced;
+            return false;
+        }
+        !fenced && !line.is_empty() && !line.starts_with(['#', '|', '<', '!', '>', '-', '*', '='])
+    })?;
+    let plain: String = line
+        .chars()
+        .filter(|c| !matches!(c, '*' | '_' | '`'))
+        .collect();
+    let mut chars = plain.chars();
+    let short: String = chars.by_ref().take(200).collect();
+    Some(if chars.next().is_some() {
+        format!("{}…", short.trim_end())
+    } else {
+        short
+    })
 }
 
 /// The name a download saves as: the file's own, else its title, with no path in it.
@@ -429,7 +539,7 @@ fn viewer_csp() -> &'static str {
             .encode(sha2::Sha256::digest(COPY_SCRIPT.as_bytes()));
         format!(
             "default-src 'none'; script-src 'sha256-{hash}'; style-src 'unsafe-inline'; \
-             frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+             img-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         )
     })
 }
@@ -475,7 +585,7 @@ impl Viewer<'_> {
     }
 
     /// The page for `data`, a file named `name`, published as `title`.
-    fn page(&self, title: &str, name: &str, data: &[u8]) -> String {
+    fn page(&self, title: &str, name: &str, data: &[u8], unfurl: &str) -> String {
         use super::icons::{
             CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, CLOSE, CODE, DOWNLOAD, FILE_TEXT, LINK, MESSAGE,
         };
@@ -601,6 +711,7 @@ impl Viewer<'_> {
             r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>{title} · herder</title>
+{unfurl}
 <style>
 {THEME}
 {VIEWER_STYLE}
@@ -914,6 +1025,18 @@ mod tests {
             "href='/a/{id}/v/{second}?view=download' download='report.html'>"
         )));
         assert!(latest.contains("Download as HTML"));
+        // A chat app previews the link with its title, what it is, and the herder icon.
+        assert!(latest.contains("<meta property=\"og:title\" content=\"&lt;Report&gt;\">"));
+        assert!(latest.contains(&format!(
+            "<meta property=\"og:url\" content=\"https://web.example.com/a/{id}\">"
+        )));
+        assert!(latest.contains("content=\"HTML · 14 bytes · version 2 of 2\">"));
+        assert!(
+            latest.contains(
+                "<meta property=\"og:image\" content=\"https://web.example.com/icon.png\">"
+            )
+        );
+        assert!(latest.contains("<meta name=\"twitter:card\" content=\"summary\">"));
         assert!(latest.contains(&format!(
             "href='/a/{id}/v/{second}?view=print' target='_blank'"
         )));
@@ -1144,6 +1267,24 @@ mod tests {
             assert!(!preview.contains("<script"));
         }
 
+        // An image's link preview shows the image, served as itself; nothing else is.
+        let page = request(addr, "GET", &png).await;
+        assert!(page.contains("<meta name=\"twitter:card\" content=\"summary_large_image\">"));
+        let image = page
+            .split_once("og:image\" content=\"https://web.example.com")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .unwrap()
+            .0
+            .to_owned();
+        assert!(image.ends_with("?view=image"));
+        let served = request(addr, "GET", &image).await;
+        assert!(served.contains("content-type: image/png\r\n"));
+        assert!(served.contains("x-content-type-options: nosniff\r\n"));
+        let html = request(addr, "GET", &format!("{binary}?view=image")).await;
+        assert!(!html.contains("content-type: image/"));
+        let icon = request(addr, "GET", "/icon.png").await;
+        assert!(icon.starts_with("HTTP/1.1 200") && icon.contains("content-type: image/png"));
+
         // A binary file with no preview offers its download instead of its bytes as text.
         for view in ["", "?view=code", "?view=preview"] {
             let page = request(addr, "GET", &format!("{binary}{view}")).await;
@@ -1215,6 +1356,17 @@ mod tests {
         assert!(print.ends_with(&format!("<script>{}</script>", preview::PRINT_SCRIPT)));
         shutdown.cancel();
         task.await.unwrap();
+    }
+
+    #[test]
+    fn a_markdown_preview_reads_its_first_prose() {
+        assert_eq!(
+            excerpt("# Title\n\n```\ncode\n```\n- item\n\nThe **plan** is `ready`.\n").as_deref(),
+            Some("The plan is ready.")
+        );
+        let long = excerpt(&"word ".repeat(100)).unwrap();
+        assert!(long.ends_with('…') && long.chars().count() <= 201);
+        assert_eq!(excerpt("# Only a title"), None);
     }
 
     #[test]

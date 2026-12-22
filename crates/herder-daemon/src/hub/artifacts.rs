@@ -146,6 +146,11 @@ impl Artifacts {
         })
     }
 
+    /// The public origin its links are on.
+    pub(super) fn origin(&self) -> &url::Url {
+        &self.origin
+    }
+
     /// Commits `version` and returns its link. Only the session that published the head may
     /// follow it, unless `by_edit`: the caller authorized the version by an edit request
     /// ([`super::edits`]), and only the head check applies.
