@@ -643,9 +643,10 @@ fn ends(area: Rect, left: &Span, right: &Span) -> [Rect; 2] {
     let width = |span: &Span| u16::try_from(span.width()).unwrap_or(u16::MAX);
     let start = area.x + INSET.min(area.width);
     let end = area.right().saturating_sub(INSET);
-    let right_width = width(right).min(end.saturating_sub(start));
+    let room = end.saturating_sub(start);
+    let right_width = width(right).min(room);
     [
-        Rect::new(start, area.y, width(left).min(end - start), 1),
+        Rect::new(start, area.y, width(left).min(room), 1),
         Rect::new(end - right_width, area.y, right_width, 1),
     ]
 }
@@ -679,4 +680,16 @@ pub(super) fn clip(text: &str, width: usize) -> String {
     let mut clipped: String = text.chars().take(width.saturating_sub(1)).collect();
     clipped.push('…');
     clipped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_one_column_wide_has_no_room_for_either_end() {
+        let area = Rect::new(4, 0, 1, 1);
+        let [left, right] = ends(area, &Span::raw("herder"), &Span::raw("«"));
+        assert_eq!((left.width, right.width), (0, 0));
+    }
 }

@@ -180,7 +180,7 @@ fn put(frame: &mut Frame, area: Rect, ui: Ui, left: Line<'static>, right: Line<'
     let end = area.right().saturating_sub(INSET);
     let right_width = u16::try_from(line_width(&right))
         .unwrap_or(0)
-        .min(end - start);
+        .min(end.saturating_sub(start));
     let right_area = Rect::new(end - right_width, area.y, right_width, 1);
     frame.render_widget(right, right_area);
     let room = (end - right_width).saturating_sub(start + if right_width > 0 { 2 } else { 0 });
