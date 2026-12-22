@@ -40,3 +40,7 @@ pub(super) const FILE_TEXT: &str = icon!(
      20 8v12a2 2 0 0 1-2 2z'/><path d='M14 2v5a1 1 0 0 0 1 1h5'/><path d='M10 9H8'/>\
      <path d='M16 13H8'/><path d='M16 17H8'/>"
 );
+pub(super) const EYE: &str = icon!(
+    "<path d='M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 \
+     10.75 10.75 0 0 1-19.876 0'/><circle cx='12' cy='12' r='3'/>"
+);

@@ -1065,6 +1065,7 @@ mod tests {
             versions.push(next);
         }
         let cookie = signed_in(&hub, &alice);
+        let bob = signed_in(&hub, &hub.bob);
         let now = Timestamp::now();
         let claim = hub
             .browsers
@@ -1084,6 +1085,7 @@ mod tests {
                 "artifact": artifact.as_str(),
                 "versions": versions.iter().map(ArtifactVersionId::as_str).collect::<Vec<_>>(),
                 "cookie": cookie,
+                "bob": bob,
                 "claim": format!("__Host-herder-sign-in={}", claim.claim),
             })
         );

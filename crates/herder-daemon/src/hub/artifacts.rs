@@ -497,7 +497,7 @@ fn unavailable(err: impl std::fmt::Display) -> Refusal {
     Refusal::Unavailable
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     Ulid::from_string(id).is_ok_and(|ulid| ulid.to_string() == id)
 }
 

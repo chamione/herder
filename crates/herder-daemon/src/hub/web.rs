@@ -18,6 +18,7 @@ use tracing::{debug, info, warn};
 use super::artifacts::Artifacts;
 use super::chat::{Chat, MAX_FORM_BYTES};
 use super::edits::Edits;
+use super::presence::{self, Presence};
 use super::preview::{self, Format};
 use super::sign_in::SignIn;
 use crate::config::HubWebConfig;
@@ -35,6 +36,8 @@ pub(crate) struct WebState {
     pages: RwLock<Option<Arc<Chat>>>,
     /// Tokens of HTTPS checks under way: `/healthz?check=<token>` answers with the token.
     checks: Mutex<HashSet<String>>,
+    /// Who has each artifact open in the viewer.
+    presence: Presence,
 }
 
 impl WebState {
@@ -153,6 +156,10 @@ async fn route(
     state: Arc<WebState>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let mut response = Response::new(Full::default());
+    if let ["", "a", id, "presence"] = request.uri().path().split('/').collect::<Vec<_>>()[..] {
+        let id = id.to_owned();
+        return Ok(presence_response(request, &state, &id).await);
+    }
     let chat = state.chat();
     let chat_of = match request.uri().path().split('/').collect::<Vec<_>>()[..] {
         ["", "a", id, "chat"] => Some(id.to_owned()),
@@ -242,6 +249,81 @@ async fn route(
         _ => StatusCode::NOT_FOUND,
     };
     Ok(response)
+}
+
+/// Answers a viewer's check-in on artifact `id`: `POST /a/{id}/presence` with its token as the
+/// body records it and answers who else is watching, as JSON; with `?leave`, forgets it. Only
+/// this origin's pages may check in, so another site cannot inflate the count.
+async fn presence_response(
+    request: Request<Incoming>,
+    state: &WebState,
+    id: &str,
+) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::default());
+    let Some(artifacts) = state.artifacts() else {
+        *response.status_mut() = StatusCode::NOT_FOUND;
+        return response;
+    };
+    if request.method() != Method::POST {
+        response.headers_mut().insert(
+            hyper::header::ALLOW,
+            hyper::header::HeaderValue::from_static("POST"),
+        );
+        *response.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+        return response;
+    }
+    // A browser says a request is from this origin's own page with `Sec-Fetch-Site`, which
+    // no page can set; an older one only by `Origin`.
+    let origin = artifacts.origin().origin().ascii_serialization();
+    let headers = request.headers();
+    let same_origin = headers
+        .get("sec-fetch-site")
+        .is_some_and(|site| site == "same-origin")
+        || headers
+            .get(hyper::header::ORIGIN)
+            .is_some_and(|sent| sent.as_bytes() == origin.as_bytes());
+    if !same_origin || !super::artifacts::valid_id(id) {
+        *response.status_mut() = StatusCode::FORBIDDEN;
+        return response;
+    }
+    let leave = request.uri().query() == Some("leave");
+    let person = state.sign_in().and_then(|sign_in| {
+        sign_in
+            .person(request.headers(), herder_protocol::Timestamp::now())
+            .map(|person| (person.person_id, person.name))
+    });
+    let Ok(body) = Limited::new(request.into_body(), 128).collect().await else {
+        *response.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
+        return response;
+    };
+    let body = body.to_bytes();
+    let token = std::str::from_utf8(&body).unwrap_or_default();
+    if !presence::valid_token(token) {
+        *response.status_mut() = StatusCode::BAD_REQUEST;
+        return response;
+    }
+    if leave {
+        state.presence.leave(id, token);
+        *response.status_mut() = StatusCode::NO_CONTENT;
+        return response;
+    }
+    let watching = state
+        .presence
+        .beat(id, token, person, std::time::Instant::now());
+    let headers = response.headers_mut();
+    headers.insert(
+        hyper::header::CONTENT_TYPE,
+        hyper::header::HeaderValue::from_static("application/json"),
+    );
+    headers.insert(
+        hyper::header::CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static("no-store"),
+    );
+    match serde_json::to_vec(&watching) {
+        Ok(json) => *response.body_mut() = Full::new(Bytes::from(json)),
+        Err(_) => *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR,
+    }
+    response
 }
 
 /// The surface and control colors of every herder web page, after HerderKit's Theme.swift.
@@ -526,7 +608,28 @@ setTimeout(()=>{copy.classList.remove('done');\
 document.getElementById('status').textContent='';},1600);});});\
 const menu=document.getElementById('download');\
 if(menu){document.addEventListener('click',event=>{\
-if(!menu.contains(event.target)||event.target.closest('.menu a'))menu.open=false;});}";
+if(!menu.contains(event.target)||event.target.closest('.menu a'))menu.open=false;});}\
+const presence=document.getElementById('presence');\
+if(presence){let me=localStorage.getItem('herder-viewer');\
+if(!me){me=crypto.randomUUID().replaceAll('-','');localStorage.setItem('herder-viewer',me);}\
+const url=presence.dataset.url;\
+const show=w=>{presence.hidden=!w.others;const names=w.people||[];\
+const faces=names.slice(0,3).map(name=>{const face=document.createElement('span');\
+face.className='face';face.textContent=name.trim().split(/\\s+/).map(part=>part[0]).join('').slice(0,2).toUpperCase();\
+face.style.setProperty('--hue',[...name].reduce((hash,c)=>(hash*31+c.charCodeAt(0))>>>0,7)%360);return face;});\
+presence.querySelector('.faces').replaceChildren(...faces);\
+presence.querySelector('.n').textContent=w.others;\
+const rest=w.others-names.length;const parts=[...names];\
+if(rest>0)parts.push(rest+(names.length?' more':(rest==1?' person':' people')));\
+const list=parts.length>1?parts.slice(0,-1).join(', ')+' and '+parts[parts.length-1]:parts[0];\
+const label=list+(w.others==1?' is':' are')+' also viewing';\
+presence.dataset.tip=label;presence.setAttribute('aria-label',label);};\
+const beat=()=>fetch(url,{method:'POST',body:me}).then(r=>r.ok?r.json():null)\
+.then(w=>w&&show(w)).catch(()=>{});\
+const leave=()=>navigator.sendBeacon(url+'?leave',me);\
+beat();setInterval(()=>{if(!document.hidden)beat();},8000);\
+document.addEventListener('visibilitychange',()=>document.hidden?leave():beat());\
+addEventListener('pagehide',leave);}";
 
 /// The viewer page's policy: its styles, its frames, and only [`COPY_SCRIPT`] by its hash.
 fn viewer_csp() -> &'static str {
@@ -539,7 +642,7 @@ fn viewer_csp() -> &'static str {
             .encode(sha2::Sha256::digest(COPY_SCRIPT.as_bytes()));
         format!(
             "default-src 'none'; script-src 'sha256-{hash}'; style-src 'unsafe-inline'; \
-             img-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+             img-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         )
     })
 }
@@ -587,7 +690,8 @@ impl Viewer<'_> {
     /// The page for `data`, a file named `name`, published as `title`.
     fn page(&self, title: &str, name: &str, data: &[u8], unfurl: &str) -> String {
         use super::icons::{
-            CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, CLOSE, CODE, DOWNLOAD, FILE_TEXT, LINK, MESSAGE,
+            CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, CLOSE, CODE, DOWNLOAD, EYE, FILE_TEXT, LINK,
+            MESSAGE,
         };
 
         let id = self.id;
@@ -706,6 +810,12 @@ impl Viewer<'_> {
         } else {
             String::new()
         };
+        // Who else has it open; the script fills it in and shows it once someone does.
+        let presence = format!(
+            "<div class='presence' id='presence' role='status' data-url='/a/{id}/presence' \
+             hidden><span class='faces'></span><span class='count'>{EYE}<span class='n'></span>\
+             </span></div>"
+        );
         let body_class = if chat_open { " class='chat-open'" } else { "" };
         format!(
             r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -716,7 +826,7 @@ impl Viewer<'_> {
 {THEME}
 {VIEWER_STYLE}
 </style></head><body{body_class}><header>
-<h1 title="{title}">{title}</h1>{versions}{actions}
+<h1 title="{title}">{title}</h1>{versions}{presence}{actions}
 </header><main><div class="artifact">{artifact}</div>{chat}</main>
 <p class="sr" id="status" role="status"></p><script>{COPY_SCRIPT}</script></body></html>"#
         )
@@ -774,6 +884,13 @@ a.button:hover{background:var(--hover);color:var(--text)}
 #copy .icon+.icon,#copy.done .icon:first-child{display:none}
 #copy.done .icon+.icon{display:block;color:var(--accent)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.presence{position:relative;display:flex;align-items:center;gap:6px;margin-left:auto;padding:0 8px;height:32px;cursor:default}
+.presence[hidden]{display:none}
+.presence:not([hidden])+.actions{margin-left:0}
+.faces{display:flex;padding-left:6px}
+.face{display:inline-grid;place-items:center;width:24px;height:24px;margin-left:-6px;border:2px solid var(--canvas);border-radius:50%;background:hsl(var(--hue) 50% 45%);color:#fff;font-size:10px;font-weight:600;letter-spacing:.02em}
+.count{display:inline-flex;align-items:center;gap:4px;color:var(--secondary);font-size:13px;font-variant-numeric:tabular-nums}
+.count .icon{width:16px;height:16px}
 .download{position:relative}
 .download summary{list-style:none;cursor:pointer}
 .download summary::-webkit-details-marker{display:none}
@@ -786,7 +903,7 @@ a.button:hover{background:var(--hover);color:var(--text)}
 .menu span{min-width:0}
 .menu small{display:block;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--secondary);font-size:12px;font-weight:400}
 @media(hover:hover){
-  .button[data-tip]:hover::after,.button[data-tip]:focus-visible::after{content:attr(data-tip);position:absolute;top:calc(100% + 6px);left:50%;transform:translateX(-50%);z-index:2;padding:4px 8px;border-radius:6px;background:var(--text);color:var(--card);font-size:12px;line-height:1.3;white-space:nowrap;pointer-events:none}
+  .presence[data-tip]:hover::after,.button[data-tip]:hover::after,.button[data-tip]:focus-visible::after{content:attr(data-tip);position:absolute;top:calc(100% + 6px);left:50%;transform:translateX(-50%);z-index:2;padding:4px 8px;border-radius:6px;background:var(--text);color:var(--card);font-size:12px;line-height:1.3;white-space:nowrap;pointer-events:none}
   .actions .button:last-child::after{left:auto;right:0;transform:none}
 }
 main{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-height:0;padding:0 12px 12px}
@@ -806,10 +923,11 @@ iframe{display:block;width:100%;height:100%;border:0}
 .empty a:hover{background:var(--hover)}
 .sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%)}
 @media(max-width:600px){
-  header{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:'title actions' 'versions versions';height:auto;padding:0 4px 0 16px;column-gap:0}
+  header{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:'title actions' 'versions presence';height:auto;padding:0 4px 0 16px;column-gap:0}
   h1{grid-area:title}
   .actions{grid-area:actions}
   .versions{grid-area:versions;margin-left:-12px}
+  .presence{grid-area:presence;justify-self:end;height:44px;padding-right:12px}
   .button{width:44px;height:44px}
   a.latest{padding:12px 6px}
   main{padding:0}
@@ -1354,6 +1472,104 @@ mod tests {
              script-src 'sha256-{hash}';"
         )));
         assert!(print.ends_with(&format!("<script>{}</script>", preview::PRINT_SCRIPT)));
+        shutdown.cancel();
+        task.await.unwrap();
+    }
+
+    /// Posts `body` to `path` as a page of `origin` would.
+    async fn post(addr: SocketAddr, path: &str, origin: &str, body: &str) -> String {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut socket = TcpStream::connect(addr).await.unwrap();
+            socket
+                .write_all(
+                    format!(
+                        "POST {path} HTTP/1.1\r\nHost: web.example.com\r\nOrigin: {origin}\r\n\
+                         Content-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            socket.read_to_end(&mut response).await.unwrap();
+            String::from_utf8_lossy(&response).into_owned()
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_viewer_counts_who_else_is_watching() {
+        let tmp = tempfile::tempdir().unwrap();
+        let artifacts = open_artifacts(tmp.path());
+        let page = publish_file(&artifacts, "report.html", b"<p>Hi</p>").await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let shutdown = CancellationToken::new();
+        let state = Arc::new(WebState::default());
+        state.artifacts.send_replace(Some(artifacts));
+        let task = tokio::spawn(serve(listener, state, shutdown.clone()));
+
+        let viewer = request(addr, "GET", &page).await;
+        assert!(viewer.contains(&format!("data-url='{page}/presence' hidden>")));
+        assert!(viewer.contains("connect-src 'self';"));
+        let presence = format!("{page}/presence");
+        let (ana, ben) = ("a".repeat(32), "b".repeat(32));
+        let origin = "https://web.example.com";
+        assert!(
+            post(addr, &presence, origin, &ana)
+                .await
+                .ends_with("{\"others\":0}")
+        );
+        assert!(
+            post(addr, &presence, origin, &ben)
+                .await
+                .ends_with("{\"others\":1}")
+        );
+        assert!(
+            post(addr, &presence, origin, &ana)
+                .await
+                .ends_with("{\"others\":1}")
+        );
+        // A page that closes stops counting at once.
+        let left = post(addr, &format!("{presence}?leave"), origin, &ben).await;
+        assert!(left.starts_with("HTTP/1.1 204"));
+        assert!(
+            post(addr, &presence, origin, &ana)
+                .await
+                .ends_with("{\"others\":0}")
+        );
+        // Another site's page, a made-up token, or a GET counts nobody.
+        let other = post(addr, &presence, "https://evil.example", &ben).await;
+        assert!(other.starts_with("HTTP/1.1 403"));
+        let fetched = post(
+            addr,
+            &presence,
+            "https://evil.example\r\nSec-Fetch-Site: cross-site",
+            &ben,
+        )
+        .await;
+        assert!(fetched.starts_with("HTTP/1.1 403"));
+        let own = post(addr, &presence, "null\r\nSec-Fetch-Site: same-origin", &ben).await;
+        assert!(own.ends_with("{\"others\":1}"));
+        let left = post(addr, &format!("{presence}?leave"), origin, &ben).await;
+        assert!(left.starts_with("HTTP/1.1 204"));
+        assert!(
+            post(addr, &presence, origin, "x")
+                .await
+                .starts_with("HTTP/1.1 400")
+        );
+        assert!(
+            request(addr, "GET", &presence)
+                .await
+                .starts_with("HTTP/1.1 405")
+        );
+        assert!(
+            post(addr, &presence, origin, &ana)
+                .await
+                .ends_with("{\"others\":0}")
+        );
         shutdown.cancel();
         task.await.unwrap();
     }
