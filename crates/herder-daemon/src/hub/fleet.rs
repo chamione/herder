@@ -12,6 +12,9 @@
 //! `herder pair --host` does, for the client to hand the host with `link_hub`, and
 //! `revoke_hub_host` unpairs the devices a host replicates from once it stops backing up. No
 //! host reads the hub.
+//!
+//! The skill library is the hub's own ([`super::skill_library`]): owners change it here, and
+//! every host linked to the hub gets it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -70,6 +73,8 @@ pub(crate) struct Fleet {
     trackers: Arc<crate::trackers::auth::Trackers>,
     /// The Basecamp and Jira tasks the hub runs.
     tasks: Arc<super::tasks::Tasks>,
+    /// The skill library every linked machine has.
+    skills: Arc<super::skill_library::SkillLibrary>,
 }
 
 /// How often at most clients get the hub's status.
@@ -99,7 +104,12 @@ impl Fleet {
             Arc::clone(&schedules),
             Arc::clone(&trackers),
         ));
+        let skills = Arc::new(super::skill_library::SkillLibrary::new(
+            Arc::clone(&store),
+            Arc::clone(&fanout),
+        ));
         Self {
+            skills,
             store,
             fanout,
             auth,
@@ -123,6 +133,11 @@ impl Fleet {
     /// The hub's sign-ins to Basecamp and Jira.
     pub(crate) fn trackers(&self) -> &Arc<crate::trackers::auth::Trackers> {
         &self.trackers
+    }
+
+    /// The skill library every linked machine has.
+    pub(crate) fn skills(&self) -> &Arc<super::skill_library::SkillLibrary> {
+        &self.skills
     }
 
     /// Each person's personal agent.
@@ -737,6 +752,10 @@ impl Backend for Fleet {
             | CommandBody::DeletePersonalFact { .. } => {
                 return self.personal_agent_command(by, command).await;
             }
+            CommandBody::PutSkill { .. }
+            | CommandBody::DeleteSkill { .. }
+            | CommandBody::ImportSkill { .. }
+            | CommandBody::SetSkillEnabled { .. } => return self.skills.command(command).await,
             CommandBody::ListProviderLogins
             | CommandBody::StartProviderLogin { .. }
             | CommandBody::CompleteProviderLogin { .. }

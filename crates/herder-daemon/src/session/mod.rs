@@ -1918,6 +1918,11 @@ impl SessionManager {
         Ok(())
     }
 
+    /// The skill library, once [`SessionManager::deliver_skills`] ran.
+    pub fn skills(&self) -> Option<&Arc<Skills>> {
+        self.inner.skills.get()
+    }
+
     /// Hands the skills every account's config dir, where its CLI reads the user's skills.
     fn skill_accounts(&self) {
         let Some(skills) = self.inner.skills.get() else {

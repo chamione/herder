@@ -10,6 +10,19 @@
 //! `put_skill` would; nothing else here runs git. Which skills are disabled is kept in
 //! `<data_dir>/skills.json`.
 //!
+//! # The hub's library
+//!
+//! A daemon linked to a hub (`docs/specs/hub-skills.md`) has the hub's library instead. The
+//! hub sends all of it after each hello and whenever it changes, and [`Skills::mirror`] makes
+//! the folders exactly that and takes its disabled skills as this machine's. A skill command
+//! sent here is checked here, an import cloned here, and then forwarded to the hub over the
+//! replication connection, which attaches itself with [`Skills::attach`]; the client is
+//! answered once the hub applied it, by which time its new library is mirrored here. While
+//! the hub cannot be reached, the command fails with `unavailable` and the library here stays
+//! as last mirrored. When a daemon first links, before it mirrors anything, it uploads its own
+//! skills the hub lacks ([`Skills::uploads`]); `skills.json` then records that the folders are
+//! the hub's, so a later link uploads again only after an unlink.
+//!
 //! # Delivery
 //!
 //! `<data_dir>/skill-links` is herder's own layout of the enabled skills: `enabled`,
@@ -55,12 +68,12 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use herder_protocol::{
-    AccountId, AccountSkills, Bytes, CommandBody, CommandResult, ErrorCode, ErrorInfo,
+    AccountId, AccountSkills, Bytes, CommandBody, CommandResult, ErrorCode, ErrorInfo, HubSkill,
     LibrarySkill, MAX_SKILL_BYTES, Provider, ProviderReload, SessionId, SessionSkill, SkillFile,
-    SkillReload, SkillSource, SkillsStatus, is_valid_skill_name,
+    SkillReload, SkillSource, SkillWriteBody, SkillWriteOutcome, SkillsStatus, is_valid_skill_name,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tracing::warn;
 
 use crate::fanout::Fanout;
@@ -68,6 +81,9 @@ use crate::worktree::git;
 
 /// How long `import_skill`'s clone may take before it is given up.
 pub const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long the hub gets to apply a forwarded write.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The CLIs herder hands the library to, and when their running sessions see a change.
 const RELOAD: [(Provider, SkillReload); 4] = [
@@ -116,6 +132,46 @@ pub struct Skills {
     accounts: std::sync::Mutex<Vec<(AccountId, PathBuf)>>,
     /// Each account's skills, as last published.
     account_skills: std::sync::Mutex<HashMap<AccountId, Vec<SessionSkill>>>,
+    /// Whether the library is the hub's, and where its writes go.
+    hub: std::sync::Mutex<HubLink>,
+}
+
+/// The hub a daemon's library is the hub's of.
+#[derive(Default)]
+struct HubLink {
+    /// Whether the daemon is linked to a hub it connects to.
+    linked: bool,
+    /// The open replication connection, by its number, and where its writes go.
+    connection: Option<(u64, mpsc::UnboundedSender<Forward>)>,
+    /// Connections attached so far, to number the next.
+    attached: u64,
+}
+
+/// A write for the hub, sent on the replication connection.
+pub struct Forward {
+    /// The write.
+    pub write: SkillWriteBody,
+    /// Where the hub's answer goes.
+    pub answer: oneshot::Sender<SkillWriteOutcome>,
+}
+
+/// Detaches its connection when dropped.
+pub struct Attached<'a> {
+    skills: &'a Skills,
+    number: u64,
+}
+
+impl Drop for Attached<'_> {
+    fn drop(&mut self) {
+        let mut hub = self.skills.hub_lock();
+        if hub
+            .connection
+            .as_ref()
+            .is_some_and(|(number, _)| *number == self.number)
+        {
+            hub.connection = None;
+        }
+    }
 }
 
 /// What a session's skills are made of: its CLI's provider, its account and its project
@@ -132,12 +188,17 @@ struct State {
     saved: Saved,
 }
 
-/// This machine's own settings for the library, in `<data_dir>/skills.json`.
+/// The library's settings on this machine, in `<data_dir>/skills.json`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Saved {
-    /// Skills not handed to any CLI here.
+    /// Skills not handed to any CLI here: this machine's choice, or the hub's as last
+    /// mirrored.
     #[serde(default)]
     disabled: BTreeSet<String>,
+    /// Whether the folders are the hub's, as last mirrored, so this machine's own skills were
+    /// uploaded already.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hub: bool,
 }
 
 impl Skills {
@@ -168,6 +229,7 @@ impl Skills {
             sessions: std::sync::Mutex::new(HashMap::new()),
             accounts: std::sync::Mutex::new(Vec::new()),
             account_skills: std::sync::Mutex::new(HashMap::new()),
+            hub: std::sync::Mutex::default(),
             links,
         };
         for dir in skills.link_dirs() {
@@ -201,8 +263,146 @@ impl Skills {
         *self.accounts.lock().unwrap_or_else(PoisonError::into_inner) = accounts;
     }
 
-    /// Answers the four skill library commands.
+    /// Records whether the daemon is linked to a hub it connects to: from then on the
+    /// library is the hub's, and its writes go there. An unlink leaves the folders as they are,
+    /// as the machine's own, which a later link uploads. Publishes the change in the
+    /// background.
+    pub fn set_linked(self: &Arc<Self>, linked: bool) {
+        {
+            let mut hub = self.hub_lock();
+            if hub.linked == linked {
+                return;
+            }
+            hub.linked = linked;
+            hub.connection = None;
+        }
+        let skills = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut state = skills.state.lock().await;
+            if !skills.linked() && state.saved.hub {
+                state.saved.hub = false;
+                if let Err(err) = skills.save(&state.saved) {
+                    warn!("cannot save the skill library's settings: {}", err.message);
+                }
+            }
+            skills.publish(&state).await;
+        });
+    }
+
+    /// Whether the library is the hub's.
+    pub fn linked(&self) -> bool {
+        self.hub_lock().linked
+    }
+
+    /// Sends writes to a replication connection that just opened, in place of any earlier
+    /// one, until the returned guard drops.
+    pub fn attach(&self) -> (Attached<'_>, mpsc::UnboundedReceiver<Forward>) {
+        let (forwards, received) = mpsc::unbounded_channel();
+        let mut hub = self.hub_lock();
+        hub.attached += 1;
+        let number = hub.attached;
+        hub.connection = Some((number, forwards));
+        drop(hub);
+        let attached = Attached {
+            skills: self,
+            number,
+        };
+        (attached, received)
+    }
+
+    /// The uploads of this machine's own skills the hub's `library` lacks, each enabled as
+    /// here; none once the folders are the hub's. A skill the hub would refuse is left out.
+    pub async fn uploads(&self, library: &[HubSkill]) -> Vec<SkillWriteBody> {
+        let state = self.state.lock().await;
+        if state.saved.hub {
+            return Vec::new();
+        }
+        let dir = self.library.clone();
+        let disabled = state.saved.disabled.clone();
+        let held: BTreeSet<String> = library.iter().map(|skill| skill.name.clone()).collect();
+        let read = tokio::task::spawn_blocking(move || {
+            library_names(&dir)
+                .into_iter()
+                .filter(|name| !held.contains(name))
+                .filter_map(|name| {
+                    let files = read_files(&dir.join(&name))
+                        .inspect_err(|err| warn!("cannot read skill {name} to upload: {err}"))
+                        .ok()?;
+                    if let Err(err) = check_put(&name, &files) {
+                        warn!("skill {name} is not uploaded to the hub: {}", err.message);
+                        return None;
+                    }
+                    Some(SkillWriteBody::Upload {
+                        enabled: !disabled.contains(&name),
+                        name,
+                        files,
+                    })
+                })
+                .collect()
+        });
+        read.await.unwrap_or_else(|err| {
+            warn!("reading the skills to upload panicked: {err}");
+            Vec::new()
+        })
+    }
+
+    /// Makes the library exactly the hub's `library`: adds and replaces changed skills,
+    /// removes those it lacks, takes its disabled skills, and relinks and publishes.
+    pub async fn mirror(&self, library: Vec<HubSkill>) {
+        let mut state = self.state.lock().await;
+        let dir = self.library.clone();
+        let wanted: BTreeSet<String> = library.iter().map(|skill| skill.name.clone()).collect();
+        let disabled: BTreeSet<String> = library
+            .iter()
+            .filter(|skill| !skill.enabled)
+            .map(|skill| skill.name.clone())
+            .collect();
+        let written = tokio::task::spawn_blocking(move || {
+            for skill in &library {
+                let path = dir.join(&skill.name);
+                // As read back: ordered by path.
+                let mut files = skill.files.clone();
+                files.sort_by(|a, b| a.path.cmp(&b.path));
+                if !is_valid_skill_name(&skill.name)
+                    || read_files(&path).is_ok_and(|held| held == files)
+                {
+                    continue;
+                }
+                if let Err(err) = put_dir(&dir, &skill.name, &skill.files) {
+                    warn!(
+                        "cannot write the hub's skill {}: {}",
+                        skill.name, err.message
+                    );
+                }
+            }
+            for name in library_names(&dir) {
+                if !wanted.contains(&name)
+                    && let Err(err) = fs::remove_dir_all(dir.join(&name))
+                {
+                    warn!("cannot remove skill {name}, which the hub dropped: {err}");
+                }
+            }
+        })
+        .await;
+        if let Err(err) = written {
+            warn!("mirroring the hub's skills panicked: {err}");
+        }
+        state.saved.disabled = disabled;
+        state.saved.hub = true;
+        if let Err(err) = self.save(&state.saved) {
+            warn!("cannot save the skill library's settings: {}", err.message);
+        }
+        self.publish(&state).await;
+    }
+
+    /// Answers the four skill library commands: here, or, while the library is the hub's,
+    /// through the hub.
     pub async fn command(&self, command: CommandBody) -> Result<CommandResult, ErrorInfo> {
+        if self.linked() {
+            let write = self.write_for_hub(command).await?;
+            self.forward(write).await?;
+            return Ok(CommandResult::Applied);
+        }
         let mut state = self.state.lock().await;
         match command {
             CommandBody::PutSkill { name, files } => {
@@ -219,7 +419,7 @@ impl Skills {
                 fs::remove_dir_all(self.library.join(&name)).map_err(internal)?;
             }
             CommandBody::ImportSkill { git_url, path } => {
-                let (name, files) = self.clone_skill(&git_url, path.as_deref()).await?;
+                let (name, files) = clone_skill(&self.data_dir, &git_url, path.as_deref()).await?;
                 self.put(&name, &files)?;
             }
             CommandBody::SetSkillEnabled { name, enabled } => {
@@ -237,15 +437,74 @@ impl Skills {
                 } else {
                     state.saved.disabled.insert(name);
                 }
-                let saved = serde_json::to_vec(&state.saved).map_err(internal)?;
-                fs::write(self.data_dir.join("skills.json"), saved).map_err(internal)?;
+                self.save(&state.saved)?;
             }
-            _ => {
-                return Err(error(ErrorCode::Unsupported, "not a skill library command"));
-            }
+            _ => return Err(not_a_skill_command()),
         }
         self.publish(&state).await;
         Ok(CommandResult::Applied)
+    }
+
+    /// `command` as a write for the hub, checked as this machine would check it; an import is
+    /// cloned here.
+    async fn write_for_hub(&self, command: CommandBody) -> Result<SkillWriteBody, ErrorInfo> {
+        Ok(match command {
+            CommandBody::PutSkill { name, files } => {
+                check_put(&name, &files)?;
+                SkillWriteBody::Put { name, files }
+            }
+            CommandBody::DeleteSkill { name } => SkillWriteBody::Delete { name },
+            CommandBody::ImportSkill { git_url, path } => {
+                let (name, files) = clone_skill(&self.data_dir, &git_url, path.as_deref()).await?;
+                SkillWriteBody::Put { name, files }
+            }
+            CommandBody::SetSkillEnabled { name, enabled } => {
+                SkillWriteBody::SetEnabled { name, enabled }
+            }
+            _ => return Err(not_a_skill_command()),
+        })
+    }
+
+    /// Sends `write` to the hub and waits until it applied it.
+    async fn forward(&self, write: SkillWriteBody) -> Result<(), ErrorInfo> {
+        let unreachable = || {
+            error(
+                ErrorCode::Unavailable,
+                "this machine cannot reach its hub now, which keeps the skill library; nothing \
+                 changed, try again later",
+            )
+        };
+        let connection = self
+            .hub_lock()
+            .connection
+            .as_ref()
+            .map(|(_, forwards)| forwards.clone())
+            .ok_or_else(unreachable)?;
+        let (answer, answered) = oneshot::channel();
+        connection
+            .send(Forward { write, answer })
+            .map_err(|_| unreachable())?;
+        match tokio::time::timeout(ANSWER_TIMEOUT, answered).await {
+            Ok(Ok(SkillWriteOutcome::Applied)) => Ok(()),
+            Ok(Ok(SkillWriteOutcome::Refused { error })) => Err(error),
+            Ok(Err(_)) => Err(unreachable()),
+            // A hub older than skills on the hub skips the write.
+            Err(_) => Err(error(
+                ErrorCode::Unavailable,
+                "this machine's hub did not answer; it may run a herder too old to keep the \
+                 skill library, so update it",
+            )),
+        }
+    }
+
+    fn save(&self, saved: &Saved) -> Result<(), ErrorInfo> {
+        let bytes = serde_json::to_vec(saved).map_err(internal)?;
+        fs::write(self.data_dir.join("skills.json"), bytes).map_err(internal)
+    }
+
+    fn hub_lock(&self) -> std::sync::MutexGuard<'_, HubLink> {
+        // Every update is a field write or two, so a poisoned link is consistent.
+        self.hub.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Readies the library for a start of `provider`'s CLI, whose config dir is `config_dir`:
@@ -357,97 +616,9 @@ impl Skills {
         ]
     }
 
-    /// Replaces skill `name`'s folder with exactly `files`, already checked: writes them
-    /// beside it, then swaps the two, so a failed write leaves the old folder.
+    /// Replaces skill `name`'s folder with exactly `files`, already checked.
     fn put(&self, name: &str, files: &[SkillFile]) -> Result<(), ErrorInfo> {
-        fs::create_dir_all(&self.library).map_err(internal)?;
-        // A leading dot is no valid skill name, so the library never lists these.
-        let fresh = self.library.join(format!(".{name}.new"));
-        let old = self.library.join(format!(".{name}.old"));
-        let written = write_files(&fresh, files);
-        if let Err(err) = written {
-            let _ = remove_dir(&fresh);
-            return Err(err);
-        }
-        let dir = self.library.join(name);
-        remove_dir(&old).map_err(internal)?;
-        if dir.exists() {
-            fs::rename(&dir, &old).map_err(internal)?;
-        }
-        fs::rename(&fresh, &dir).map_err(internal)?;
-        remove_dir(&old).map_err(internal)
-    }
-
-    /// Clones the repository `url` and reads the skill folder `path` of it, its top when
-    /// absent: the skill's name, after the folder, and its files, checked as `put_skill`'s are.
-    async fn clone_skill(
-        &self,
-        url: &str,
-        path: Option<&str>,
-    ) -> Result<(String, Vec<SkillFile>), ErrorInfo> {
-        let path = path
-            .map(|path| path.trim_matches('/'))
-            .filter(|path| !path.is_empty());
-        if let Some(path) = path
-            && !is_valid_path(path)
-        {
-            return Err(error(
-                ErrorCode::BadRequest,
-                format!("{path} is not a folder within the repository"),
-            ));
-        }
-        let name = match path {
-            Some(path) => path.rsplit('/').next().unwrap_or(path),
-            None => repo_name(url),
-        }
-        .to_owned();
-        if !is_valid_skill_name(&name) {
-            return Err(error(
-                ErrorCode::BadRequest,
-                format!("{name} is not a valid skill name"),
-            ));
-        }
-        let clone = self.data_dir.join("skills.import");
-        remove_dir(&clone).map_err(internal)?;
-        let cloned = network(git(
-            &self.data_dir,
-            [
-                OsStr::new("clone"),
-                OsStr::new("--quiet"),
-                OsStr::new("--depth"),
-                OsStr::new("1"),
-                OsStr::new("--"),
-                OsStr::new(url),
-                clone.as_os_str(),
-            ],
-        ))
-        .await;
-        let read = cloned
-            .map_err(|err| {
-                error(
-                    ErrorCode::BadRequest,
-                    format!("cannot clone {}: {}", redact(url), redact_in(&err, url)),
-                )
-            })
-            .and_then(|()| {
-                let source = match path {
-                    Some(path) => clone.join(path),
-                    None => clone.clone(),
-                };
-                if !source.join("SKILL.md").is_file() {
-                    return Err(error(
-                        ErrorCode::BadRequest,
-                        format!("{} has no SKILL.md", path.unwrap_or("the repository's top")),
-                    ));
-                }
-                let files = read_files(&source).map_err(internal)?;
-                check_put(&name, &files)?;
-                Ok(files)
-            });
-        if let Err(err) = remove_dir(&clone) {
-            warn!("cannot remove {}: {err}", clone.display());
-        }
-        Ok((name, read?))
+        put_dir(&self.library, name, files)
     }
 
     /// Reads each account's skills afresh, keeps them for the sessions' lists, and returns
@@ -500,7 +671,7 @@ impl Skills {
         *self.enabled.lock().unwrap_or_else(PoisonError::into_inner) = enabled;
         let accounts = self.scan_accounts().await;
         let status = SkillsStatus {
-            hub: false,
+            hub: self.linked(),
             skills: library
                 .into_iter()
                 .map(|(name, description)| {
@@ -539,6 +710,80 @@ impl Skills {
     }
 }
 
+/// Clones the repository `url` into `scratch_dir` and reads the skill folder `path` of it, its
+/// top when absent: the skill's name, after the folder, and its files, checked as `put_skill`'s
+/// are. Leaves no clone behind.
+pub(crate) async fn clone_skill(
+    scratch_dir: &Path,
+    url: &str,
+    path: Option<&str>,
+) -> Result<(String, Vec<SkillFile>), ErrorInfo> {
+    let path = path
+        .map(|path| path.trim_matches('/'))
+        .filter(|path| !path.is_empty());
+    if let Some(path) = path
+        && !is_valid_path(path)
+    {
+        return Err(error(
+            ErrorCode::BadRequest,
+            format!("{path} is not a folder within the repository"),
+        ));
+    }
+    let name = match path {
+        Some(path) => path.rsplit('/').next().unwrap_or(path),
+        None => repo_name(url),
+    }
+    .to_owned();
+    if !is_valid_skill_name(&name) {
+        return Err(error(
+            ErrorCode::BadRequest,
+            format!("{name} is not a valid skill name"),
+        ));
+    }
+    // Its own clone, as imports forwarded to a hub run side by side.
+    let clone = scratch_dir.join(format!("skills.import-{}", ulid::Ulid::generate()));
+    remove_dir(&clone).map_err(internal)?;
+    let cloned = network(git(
+        scratch_dir,
+        [
+            OsStr::new("clone"),
+            OsStr::new("--quiet"),
+            OsStr::new("--depth"),
+            OsStr::new("1"),
+            OsStr::new("--"),
+            OsStr::new(url),
+            clone.as_os_str(),
+        ],
+    ))
+    .await;
+    let read = cloned
+        .map_err(|err| {
+            error(
+                ErrorCode::BadRequest,
+                format!("cannot clone {}: {}", redact(url), redact_in(&err, url)),
+            )
+        })
+        .and_then(|()| {
+            let source = match path {
+                Some(path) => clone.join(path),
+                None => clone.clone(),
+            };
+            if !source.join("SKILL.md").is_file() {
+                return Err(error(
+                    ErrorCode::BadRequest,
+                    format!("{} has no SKILL.md", path.unwrap_or("the repository's top")),
+                ));
+            }
+            let files = read_files(&source).map_err(internal)?;
+            check_put(&name, &files)?;
+            Ok(files)
+        });
+    if let Err(err) = remove_dir(&clone) {
+        warn!("cannot remove {}: {err}", clone.display());
+    }
+    Ok((name, read?))
+}
+
 /// Runs a git command that may reach a remote, giving up after [`NETWORK_TIMEOUT`].
 async fn network(
     run: impl Future<Output = Result<String, crate::worktree::Error>>,
@@ -554,7 +799,7 @@ async fn network(
 }
 
 /// Refuses a `put_skill` the protocol refuses, before anything is touched.
-fn check_put(name: &str, files: &[SkillFile]) -> Result<(), ErrorInfo> {
+pub(crate) fn check_put(name: &str, files: &[SkillFile]) -> Result<(), ErrorInfo> {
     if !is_valid_skill_name(name) {
         return Err(error(
             ErrorCode::BadRequest,
@@ -586,6 +831,41 @@ fn is_valid_path(path: &str) -> bool {
         && path
             .split('/')
             .all(|part| !part.is_empty() && part != "." && part != ".." && part != ".git")
+}
+
+/// Replaces the folder `<library>/<name>` with exactly `files`, already checked: writes them
+/// beside it, then swaps the two, so a failed write leaves the old folder.
+fn put_dir(library: &Path, name: &str, files: &[SkillFile]) -> Result<(), ErrorInfo> {
+    fs::create_dir_all(library).map_err(internal)?;
+    // A leading dot is no valid skill name, so the library never lists these.
+    let fresh = library.join(format!(".{name}.new"));
+    let old = library.join(format!(".{name}.old"));
+    if let Err(err) = write_files(&fresh, files) {
+        let _ = remove_dir(&fresh);
+        return Err(err);
+    }
+    let dir = library.join(name);
+    remove_dir(&old).map_err(internal)?;
+    if dir.exists() {
+        fs::rename(&dir, &old).map_err(internal)?;
+    }
+    fs::rename(&fresh, &dir).map_err(internal)?;
+    remove_dir(&old).map_err(internal)
+}
+
+/// The names of every skill folder in the library at `dir`, with or without a `SKILL.md`.
+fn library_names(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| is_valid_skill_name(name))
+        .collect();
+    names.sort();
+    names
 }
 
 /// Makes the new folder `dir` hold exactly `files`.
@@ -667,7 +947,7 @@ fn library(dir: &Path) -> Vec<(String, String)> {
 }
 
 /// The `description` in the front matter of a `SKILL.md`; empty when it has none.
-fn description(skill_md: &str) -> String {
+pub(crate) fn description(skill_md: &str) -> String {
     front_matter(skill_md, "description")
 }
 
@@ -915,6 +1195,10 @@ fn error(code: ErrorCode, message: impl Into<String>) -> ErrorInfo {
         code,
         message: message.into(),
     }
+}
+
+fn not_a_skill_command() -> ErrorInfo {
+    error(ErrorCode::Unsupported, "not a skill library command")
 }
 
 fn internal(err: impl std::fmt::Display) -> ErrorInfo {

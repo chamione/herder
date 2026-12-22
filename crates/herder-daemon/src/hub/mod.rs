@@ -38,6 +38,10 @@
 //! hosts ([`SecretsKey`]). A host fetches their values over its replication connection, for its
 //! sessions or for its own use, and keeps them in memory only ([`HostSecrets`]).
 //!
+//! The hub keeps the skill library every linked machine has ([`skill_library`]): it sends it
+//! to each host over its replication connection, and hosts forward their clients' changes to
+//! it there ([`host_skills`]).
+//!
 //! The hub keeps its owners' scheduled jobs and their clock, and hands each run to one of the
 //! owners' hosts marked 24/7, over that host's replication connection
 //! ([`schedules`]); the host runs it in a session of its own
@@ -63,6 +67,7 @@ mod conn;
 pub(crate) mod edits;
 mod fleet;
 mod host_secrets;
+mod host_skills;
 mod hub_commands;
 mod hub_sessions;
 mod icons;
@@ -85,6 +90,9 @@ mod schedule_commands;
 pub(crate) mod schedules;
 mod secrets;
 mod sign_in;
+mod skill_library;
+#[cfg(test)]
+mod skill_tests;
 mod store;
 mod tasks;
 pub(crate) mod upgrade;

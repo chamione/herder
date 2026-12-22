@@ -7,7 +7,8 @@
 //! unreachable it retries with a backoff of up to [`BACKOFF_CAP`]. When the host backs up
 //! images (`[hub] attachments`), every image a batch's prompts carried goes just ahead of
 //! the batch; otherwise none does. While connected, it carries the host's secret requests
-//! too ([`HostSecrets`]) and its schedule commands ([`HubCommands`]), and, unless `[hub] relay` is off, opens this host's end of every
+//! too ([`HostSecrets`]), its schedule commands ([`HubCommands`]) and the skill library
+//! ([`super::host_skills`]), and, unless `[hub] relay` is off, opens this host's end of every
 //! relay stream the hub asks for, so clients reach the host through the hub
 //! (`docs/hub-relay.md`).
 //!
@@ -39,6 +40,7 @@ use tracing::{debug, info, warn};
 
 use super::client::{self, Ws};
 use super::host_secrets::{Ask, HostSecrets};
+use super::host_skills::SkillsSync;
 use super::hub_commands::{self, HubCommands};
 use super::pin;
 use super::route::HubRoute;
@@ -252,6 +254,16 @@ impl Replicator {
         };
         // Schedule commands go whatever the switches say: the hub authorizes each.
         let (_attached_commands, mut commands) = self.commands.attach();
+        // So do skill library writes, and the hub's library comes back.
+        let skills = self.sessions.skills().cloned();
+        let (_attached_skills, mut forwards) = match &skills {
+            Some(skills) => {
+                let (attached, forwards) = skills.attach();
+                (Some(attached), forwards)
+            }
+            None => (None, tokio::sync::mpsc::unbounded_channel().1),
+        };
+        let mut skills_sync = SkillsSync::new(skills.clone());
         // A host that publishes artifacts runs its owners' edits too, if it runs any.
         let mut editing = if artifact_publication && self.hub.backup {
             self.sessions.artifact_edits().cloned().map(Editing::new)
@@ -288,6 +300,9 @@ impl Replicator {
                 tokio::select! {
                     Some(ask) = asks.recv() => send(&mut ws, link.ask(ask)).await?,
                     Some(ask) = commands.recv() => send(&mut ws, link.carry(ask)).await?,
+                    Some(forward) = forwards.recv() => {
+                        send(&mut ws, skills_sync.forward(forward)).await?;
+                    }
                     Some(upload) = uploads.recv() => {
                         // Ownership must be visible before the hub accepts the publication,
                         // even if backup hasn't reached this new session yet.
@@ -336,6 +351,14 @@ impl Replicator {
                             Message::Text(text) => match serde_json::from_str(&text)? {
                                 HubMessage::ProviderLogins { logins } => {
                                     self.secrets.set_provider_logins(logins);
+                                }
+                                HubMessage::Skills { skills } => {
+                                    for upload in skills_sync.library(skills).await {
+                                        send(&mut ws, upload).await?;
+                                    }
+                                }
+                                HubMessage::SkillWriteResult(result) => {
+                                    skills_sync.result(result).await;
                                 }
                                 HubMessage::RelayOpen { stream_id, device_id } => {
                                     self.open_relay(connector, stream_id, device_id);
@@ -1090,7 +1113,6 @@ impl Link {
             | HubMessage::RunWithdrawn { .. }
             | HubMessage::StartPlacedSession(_)
             | HubMessage::StartPersonalAgent(_)
-            // Skills on the hub land in P41.2 (#1315).
             | HubMessage::Skills { .. }
             | HubMessage::SkillWriteResult(_)
             | HubMessage::Unknown => {}
