@@ -1090,6 +1090,8 @@ impl Link {
             // Answers to sessions on other machines are taken from P39.9 on (#1279).
             | HubMessage::SessionAnswer(_)
             | HubMessage::SessionAnswerResult(_)
+            // Stops from bots' threads are taken from P39.11 on (#1281).
+            | HubMessage::AgentStop(_)
             | HubMessage::Unknown => {}
             // Children on other machines are taken before.
             HubMessage::SpawnChild(_)

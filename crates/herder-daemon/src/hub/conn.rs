@@ -863,6 +863,8 @@ async fn receive(
             }
             // Answers to sessions on other machines are taken from P39.9 on (#1279).
             Ok(HostMessage::SessionAnswer(_) | HostMessage::SessionAnswerResult(_)) => continue,
+            // Stops from bots' threads are taken from P39.11 on (#1281).
+            Ok(HostMessage::AgentStop(_)) => continue,
             Ok(HostMessage::Unknown) => continue,
             Err(err) => return fail(ws, bad(&err)).await,
         };

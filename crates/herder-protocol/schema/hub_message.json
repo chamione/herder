@@ -393,7 +393,7 @@
       ]
     },
     {
-      "description": "How a [`HostMessage::AgentPrompt`] went.",
+      "description": "How a [`HostMessage::AgentPrompt`] or [`HostMessage::AgentStop`] went.",
       "type": "object",
       "properties": {
         "type": {
@@ -402,6 +402,20 @@
         }
       },
       "$ref": "#/$defs/AgentPromptResult",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "A person pressed Stop in a bot's thread on another machine, for their personal agent,\nwhose session is on this host; answered with [`HostMessage::AgentPromptResult`].",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent_stop"
+        }
+      },
+      "$ref": "#/$defs/AgentStop",
       "required": [
         "type"
       ]
@@ -699,6 +713,17 @@
           "description": "Who wrote it, as the hub knows them: the agent it goes to is theirs.",
           "$ref": "#/$defs/PersonId"
         },
+        "question_id": {
+          "description": "The question the agent asked its person in that thread, which this answers; set by the\nhub when it forwards a prompt written there while the question is open. The agent's host\nsends it as a prompt instead once the question is no longer open.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuestionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "request_id": {
           "description": "Chosen by the sender to match the result: the bot's host's own when it sends it, the\nhub's when the hub forwards it.",
           "type": "integer",
@@ -733,12 +758,16 @@
       ]
     },
     "AgentPromptOutcome": {
-      "description": "What became of an [`AgentPrompt`].",
+      "description": "What became of an [`AgentPrompt`] or an [`AgentStop`].",
       "oneOf": [
         {
-          "description": "The agent took it.",
+          "description": "The agent took it; for a stop, its running turn was stopped.",
           "type": "object",
           "properties": {
+            "answered": {
+              "description": "Whether it answered the prompt's `question_id`, rather than becoming a prompt: it\nstarts no turn, and the running turn goes on.",
+              "type": "boolean"
+            },
             "outcome": {
               "type": "string",
               "const": "delivered"
@@ -753,7 +782,7 @@
           ]
         },
         {
-          "description": "No agent took it.",
+          "description": "No agent took it; for a stop, nothing was stopped.",
           "type": "object",
           "properties": {
             "message": {
@@ -773,7 +802,7 @@
       ]
     },
     "AgentPromptResult": {
-      "description": "How an [`AgentPrompt`] went: the agent's host's answer, or the hub's own when no agent took\nit.",
+      "description": "How an [`AgentPrompt`] or an [`AgentStop`] went: the agent's host's answer, or the hub's own\nwhen no agent took it.",
       "type": "object",
       "properties": {
         "outcome": {
@@ -781,7 +810,7 @@
           "$ref": "#/$defs/AgentPromptOutcome"
         },
         "request_id": {
-          "description": "The prompt's `request_id`.",
+          "description": "The prompt's or stop's `request_id`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -790,6 +819,37 @@
       "required": [
         "request_id",
         "outcome"
+      ]
+    },
+    "AgentStop": {
+      "description": "A person pressed Stop in a bot's thread: their personal agent's running turn stops.",
+      "type": "object",
+      "properties": {
+        "person": {
+          "description": "Who pressed it, as the hub knows them: the agent it stops is theirs.",
+          "$ref": "#/$defs/PersonId"
+        },
+        "request_id": {
+          "description": "Chosen by the sender to match the result, as an [`AgentPrompt`]'s is, from the same ids.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "session_id": {
+          "description": "The agent's session; absent from the bot's host, and set by the hub when it forwards\nthe stop.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "request_id",
+        "person"
       ]
     },
     "Answer": {

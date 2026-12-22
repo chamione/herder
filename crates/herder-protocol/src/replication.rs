@@ -260,8 +260,11 @@ pub enum HostMessage {
     /// A person's message to one of this host's bots, for their personal agent; the hub
     /// answers with [`HubMessage::AgentPromptResult`].
     AgentPrompt(crate::AgentPrompt),
-    /// This host's answer to a [`HubMessage::AgentPrompt`].
+    /// This host's answer to a [`HubMessage::AgentPrompt`] or [`HubMessage::AgentStop`].
     AgentPromptResult(crate::AgentPromptResult),
+    /// A person pressed Stop in a thread of one of this host's bots, for their personal agent;
+    /// the hub answers with [`HubMessage::AgentPromptResult`].
+    AgentStop(crate::AgentStop),
     /// A message type newer than this build; skip it.
     #[serde(other, skip_serializing)]
     #[schemars(skip)]
@@ -630,8 +633,11 @@ pub enum HubMessage {
     /// A person's message to a bot on another machine, for their personal agent, whose session
     /// is on this host; answered with [`HostMessage::AgentPromptResult`].
     AgentPrompt(crate::AgentPrompt),
-    /// How a [`HostMessage::AgentPrompt`] went.
+    /// How a [`HostMessage::AgentPrompt`] or [`HostMessage::AgentStop`] went.
     AgentPromptResult(crate::AgentPromptResult),
+    /// A person pressed Stop in a bot's thread on another machine, for their personal agent,
+    /// whose session is on this host; answered with [`HostMessage::AgentPromptResult`].
+    AgentStop(crate::AgentStop),
     /// What a person's agent says in a thread of one of this host's bots. Sent only to the
     /// host whose bot took a prompt in that thread.
     AgentPost(crate::AgentPost),
