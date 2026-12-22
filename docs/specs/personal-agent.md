@@ -312,6 +312,43 @@ The owner has not reviewed these yet. Change them here before they are built:
 - **Scheduled runs.** When a host reports a run done or failed, the agent of the person who
   created the job gets a note, keyed `herder-run:<run>`. Missed runs are not reported.
 
+### Decided in P39.8
+
+- **Who reaches which agent.** On a host linked to a hub, every direct message and every
+  mention to a Slack or Telegram bot, from someone its allowlist lets drive there (`dm`,
+  `channels`), goes to the sender's own agent: the person is the allowlist entry's linked
+  herder user, as the host knows them by passkey on the hub. It always goes through the hub
+  (`agent_prompt`, `herder_protocol::bot_agents`), even when the agent runs on the bot's own
+  machine. The agent's machine sends it as a prompt from the person, with their role there, so
+  the app shows it as theirs. Its text carries what the thread said before it, and its files, as
+  a session's prompt did.
+- **When no agent takes it.** A sender linked to no person on the hub gets a note only they see,
+  saying an owner links them under Bots. A person not on the hub, hub work off, an agent waiting
+  for a machine or still starting, and an agent's machine that is away are refused by the hub,
+  and the bot posts the reason in the thread.
+- **Answers.** The hub follows the agent's journal as it replicates. The turn a forwarded prompt
+  starts, found by its text, answers in that thread (`agent_post`, `reply`): its final message,
+  "Stopped.", or the error it stopped on. The bot shows the thread working until then. In a
+  channel each post starts "For ‹name›:", so two people's agents in one channel are told apart;
+  in a direct message it does not.
+- **What the agent says on its own.** A turn a note starts posts its final message in the
+  thread the work was started from: the thread whose prompt's turn was running when the agent
+  put the work's session in its ledger (`start_session` does) or spawned it as a helper.
+  Anything else, such as a scheduled run's report, goes to the thread its person wrote in last;
+  before they wrote in any, nowhere. The agent answers a note its person need not hear of with
+  only `(quiet)`, which posts nothing; its rules say so. The hub keeps these threads in memory:
+  after a restart, work reports go to the thread its person writes in next.
+- **No session per thread.** With a hub, the bot starts and links no session, posts no
+  session's events (old linked threads go quiet), sends no `notify` messages, and has no
+  commands: `sessions`, `continue`, `use`, `status` and `help` are sent to the agent like any
+  message, which finds sessions and picks projects itself. A bot's defaults and channel bindings
+  are unused there.
+- **Without a hub** there is no personal agent, so a bot works as before: a thread is a session,
+  with its commands.
+- Known limits, left for later: a question the agent asks itself is answered in the app, not
+  the chat; a chat's own Stop does not stop the agent; a hub link removed while the daemon runs
+  takes effect for bots at its restart.
+
 ## Contract changes
 
 | Contract | Change |

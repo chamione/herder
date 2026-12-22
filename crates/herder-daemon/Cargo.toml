@@ -9,6 +9,8 @@ repository.workspace = true
 [features]
 # The software authenticator of `auth::authenticator`, for other crates' tests; dev-only.
 test-authenticator = []
+# The fake chat bridge of `bots::fake`, for other crates' and integration tests; dev-only.
+test-bridge = []
 
 [dependencies]
 anyhow.workspace = true
@@ -71,8 +73,9 @@ webauthn-rs.workspace = true
 webauthn-rs-proto.workspace = true
 
 [dev-dependencies]
-# The integration tests sign people in with the software authenticator.
-herder-daemon = { workspace = true, features = ["test-authenticator"] }
+# The integration tests sign people in with the software authenticator, and drive bots over
+# the fake bridge.
+herder-daemon = { workspace = true, features = ["test-authenticator", "test-bridge"] }
 proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

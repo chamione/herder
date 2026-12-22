@@ -48,17 +48,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use herder_protocol::{
-    AgentMessage, ChildCommand, ChildCommandBody, ChildCommandOutcome, ChildCommandResult,
-    ChildRefusal, ChildRequest, ChildRequestRef, ChildSpawn, ChildSpawnOutcome, ChildSpawnResult,
-    ChildUpdate, ChildUpdateBody, Cursor, EventBody, HostId, HostMessage, HubMessage,
-    HubSessionsOutcome, Need, PermissionMode, Provider, Seq, SessionId, SessionMessageOutcome,
-    SessionStatus,
+    AgentMessage, AgentPost, AgentPromptOutcome, ChildCommand, ChildCommandBody,
+    ChildCommandOutcome, ChildCommandResult, ChildRefusal, ChildRequest, ChildRequestRef,
+    ChildSpawn, ChildSpawnOutcome, ChildSpawnResult, ChildUpdate, ChildUpdateBody, Cursor,
+    EventBody, HostId, HostMessage, HubMessage, HubSessionsOutcome, Need, PermissionMode, Provider,
+    Seq, SessionId, SessionMessageOutcome, SessionStatus,
 };
 use herder_store::Session;
 use herder_tasktools::{
     AnswerInput, ChildStatus, ErrorCode, Request, RequestRef, SpawnOutput, ToolError, WaitForOutput,
 };
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 use tokio::time::Instant;
 use tracing::{info, warn};
 
@@ -90,6 +90,17 @@ pub struct RemoteChildren {
     changed: watch::Sender<u64>,
     /// The id of the last command sent.
     requests: AtomicU64,
+    /// What personal agents say in this host's bots' threads ([`super::bot_agents`]).
+    posts: Posts,
+}
+
+/// Where the hub's [`AgentPost`]s go on to the bots.
+struct Posts(broadcast::Sender<AgentPost>);
+
+impl Default for Posts {
+    fn default() -> Self {
+        Self(broadcast::channel(super::bot_agents::POSTS).0)
+    }
 }
 
 #[derive(Default)]
@@ -124,6 +135,8 @@ struct State {
 pub(super) enum Asked {
     Sessions(oneshot::Sender<HubSessionsOutcome>),
     Message(oneshot::Sender<SessionMessageOutcome>),
+    /// A bot's prompt for a personal agent ([`super::bot_agents`]).
+    Prompt(oneshot::Sender<AgentPromptOutcome>),
 }
 
 /// A spawn sent to the hub and not answered yet.
@@ -290,6 +303,16 @@ impl RemoteChildren {
     pub(super) fn reach(&self) -> (Option<HostId>, bool) {
         let state = self.lock();
         (state.host.clone(), state.connected)
+    }
+
+    /// Hands `post` to the bots; none hears it while no bot runs.
+    pub(super) fn post(&self, post: AgentPost) {
+        let _ = self.posts.0.send(post);
+    }
+
+    /// What personal agents say in this host's bots' threads, from now on.
+    pub(super) fn posts(&self) -> broadcast::Receiver<AgentPost> {
+        self.posts.0.subscribe()
     }
 }
 

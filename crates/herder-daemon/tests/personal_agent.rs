@@ -7,6 +7,7 @@
 //! hub starts it on the other, carrying on from its ledger, memory and recent conversation. A
 //! member's agent never gets a terminal.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +18,11 @@ use herder_adapters::{
 use herder_client_core::Client as HubClient;
 use herder_daemon::Fanout;
 use herder_daemon::auth::{Auth, PAIRING_TTL, authenticator};
-use herder_daemon::config::{HubConfig, HubWorkConfig, Retention};
+use herder_daemon::bots::Bots;
+use herder_daemon::bots::bridge::{Inbound, Message, Place, Post};
+use herder_daemon::bots::fake::{FakeBridge, Sent};
+use herder_daemon::bots::runner::{self, Runner};
+use herder_daemon::config::{Config, HubConfig, HubWorkConfig, Retention};
 use herder_daemon::hub::{HubStore, LIVENESS_TIMEOUT, Link, LinkSetup, Server, WakeOnEvent};
 use herder_daemon::login::Logins;
 use herder_daemon::mcp;
@@ -29,15 +34,15 @@ use herder_daemon::terminal::Terminals;
 use herder_daemon::worktree::Worktrees;
 use herder_daemon::ws::{Host, Tls};
 use herder_protocol::{
-    AccountId, CommandBody, CommandResult, Event, EventBody, HostId, Item, ItemBody, ItemId,
-    PermissionMode, PersonId, Project, ProjectId, Provider, QuestionId, Role, SessionHead,
-    SessionId, SessionStatus, TurnId, UserId,
+    AccountId, Bot, BotDefaults, BotId, BotKind, BotUser, CommandBody, CommandResult, Event,
+    EventBody, HostId, Item, ItemBody, ItemId, PermissionMode, PersonId, Project, ProjectId,
+    Provider, QuestionId, Role, SessionHead, SessionId, SessionStatus, TurnId, UserId,
 };
 use herder_store::Store;
 use herder_tasktools::CallToolResult;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -828,4 +833,275 @@ async fn a_members_agent_never_gets_a_terminal() {
         refused["message"].as_str().unwrap().contains("terminal"),
         "{refused}"
     );
+}
+
+/// A bot on a daemon, driven over the fake bridge: what it sends is on `bridge`.
+struct ChatBot {
+    bridge: Arc<FakeBridge>,
+    inbound: mpsc::Sender<Inbound>,
+    /// Kept so the runner runs: with a hub it reads no session events.
+    _events: broadcast::Sender<Event>,
+}
+
+impl ChatBot {
+    /// Runs `bot` on `daemon`, the host `host`, as `herder daemon` runs it once connected.
+    fn start(daemon: &Daemon, host: &str, dir: &Path, bot: Bot) -> Self {
+        let config = dir.join(format!("{}.toml", bot.bot_id));
+        std::fs::write(&config, "").unwrap();
+        let bots = Bots::new(&Config::load_file(&config).unwrap());
+        let bridge = Arc::new(FakeBridge::new(HashMap::new()));
+        let runner = Runner::new(
+            bot.clone(),
+            Arc::clone(&bridge) as _,
+            runner::Host {
+                host_id: HostId::new(host),
+                sessions: daemon.sessions.clone(),
+                names: Arc::new(|_| None),
+            },
+            bots.bindings(&bot.bot_id),
+        );
+        let (inbound, received) = mpsc::channel(16);
+        let (events, _) = broadcast::channel(16);
+        tokio::spawn(runner.run(received, events.subscribe(), daemon.shutdown.clone()));
+        Self {
+            bridge,
+            inbound,
+            _events: events,
+        }
+    }
+
+    /// `user` writes `text` as the first message of the thread `thread` of `channel`: a
+    /// mention, or a direct message when `direct`.
+    async fn say(&self, channel: &str, thread: &str, user: &str, direct: bool, text: &str) {
+        let message = Message {
+            place: place(channel, thread),
+            message_id: thread.into(),
+            user_id: user.into(),
+            direct,
+            mentioned: !direct,
+            text: text.into(),
+            files: Vec::new(),
+        };
+        self.inbound.send(Inbound::Message(message)).await.unwrap();
+    }
+
+    /// Waits until the bot posted `text` in `channel`'s `thread`.
+    async fn posted(&self, channel: &str, thread: &str, text: &str) {
+        let at = place(channel, thread);
+        self.bridge
+            .until(|sent| {
+                sent.iter().any(|sent| {
+                    matches!(sent, Sent::Post { place, post: Post::Text(posted), .. }
+                        if *place == at && posted.contains(text))
+                })
+            })
+            .await;
+    }
+}
+
+fn place(channel: &str, thread: &str) -> Place {
+    Place {
+        channel_id: channel.into(),
+        thread_id: thread.into(),
+    }
+}
+
+/// Someone a bot takes messages from everywhere, linked to `person` on the hub.
+fn sender(id: &str, name: &str, person: Option<&PersonId>) -> BotUser {
+    BotUser {
+        external_user_id: id.into(),
+        display_name: name.into(),
+        dm: true,
+        channels: true,
+        approve: true,
+        notify: true,
+        owner: false,
+        user_id: person.map(|person| UserId::new(person.as_str())),
+    }
+}
+
+fn bot(id: &str, kind: BotKind, allow: Vec<BotUser>) -> Bot {
+    Bot {
+        bot_id: BotId::new(id),
+        kind,
+        name: id.into(),
+        token: "BOT_TOKEN".parse().unwrap(),
+        app_token: None,
+        allow,
+        defaults: BotDefaults::default(),
+        channel_bindings: Vec::new(),
+        instructions: None,
+    }
+}
+
+/// The prompt `text` in an agent's journal, as its person wrote it: by them, not as an agent's
+/// message.
+fn from_person(event: &Event, text: &str) -> Option<Option<UserId>> {
+    let EventBody::ItemAdded { item } = &event.body else {
+        return None;
+    };
+    match &item.body {
+        ItemBody::UserMessage { text: prompt, .. }
+            if prompt == text && item.agent_message.is_none() =>
+        {
+            Some(event.by.clone())
+        }
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bots_talk_to_each_senders_personal_agent_on_another_machine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = Hub::start(&tmp.path().join("hub"), &["bob"]).await;
+    let (alice, bob) = (hub.person("alice"), hub.person("bob"));
+    let mac = Daemon::start(
+        &tmp.path().join("mac"),
+        "mac",
+        &["bob"],
+        hub.host_config("mac"),
+    )
+    .await;
+    let linux = Daemon::start(
+        &tmp.path().join("linux"),
+        "linux",
+        &["bob"],
+        hub.host_config("linux"),
+    )
+    .await;
+    // The agents run on the mac; the bots on the linux machine.
+    hub.enable(&["mac"]).await;
+    let alices = mac.agent(&alice).await;
+    let bobs = mac.agent(&bob).await;
+    let slack = ChatBot::start(
+        &linux,
+        "linux",
+        tmp.path(),
+        bot(
+            "slack",
+            BotKind::Slack,
+            vec![
+                sender("U1", "Ada", Some(&alice)),
+                sender("U2", "Bo", Some(&bob)),
+                sender("U3", "Cy", None),
+            ],
+        ),
+    );
+    let telegram = ChatBot::start(
+        &linux,
+        "linux",
+        tmp.path(),
+        bot(
+            "telegram",
+            BotKind::Telegram,
+            vec![sender("7", "Ada", Some(&alice))],
+        ),
+    );
+
+    // alice and bob each start a thread in one Slack channel: each reaches their own agent,
+    // as a message from them, and each agent answers in its thread.
+    slack.say("C1", "1.1", "U1", false, "Fix the padding").await;
+    slack
+        .say("C1", "1.2", "U2", false, "Ship the colours")
+        .await;
+    slack
+        .posted("C1", "1.1", "For Ada: Done: Fix the padding")
+        .await;
+    slack
+        .posted("C1", "1.2", "For Bo: Done: Ship the colours")
+        .await;
+    let by = mac
+        .until(&alices, |event| from_person(event, "Fix the padding"))
+        .await;
+    assert_eq!(
+        by,
+        Some(UserId::new(alice.as_str())),
+        "the same conversation as in the app"
+    );
+    let by = mac
+        .until(&bobs, |event| from_person(event, "Ship the colours"))
+        .await;
+    assert_eq!(by, Some(UserId::new(bob.as_str())));
+    let journal = mac.journal(&alices).await;
+    assert!(
+        !journal
+            .iter()
+            .any(|event| from_person(event, "Ship the colours").is_some()),
+        "bob's message never reaches alice's agent"
+    );
+    // No session per thread: the bots' machine starts none.
+    assert!(linux.heads().await.is_empty(), "{:?}", linux.heads().await);
+
+    // A Telegram message reaches the same agent; a direct message's answer names nobody.
+    telegram.say("42", "9", "7", true, "What runs now?").await;
+    telegram.posted("42", "9", "Done: What runs now?").await;
+    mac.until(&alices, |event| from_person(event, "What runs now?"))
+        .await;
+
+    // Someone linked to no person on the hub reaches no agent, and is told so.
+    slack.say("C1", "1.3", "U3", false, "Hello?").await;
+    slack
+        .bridge
+        .until(|sent| {
+            sent.iter().any(|sent| {
+                matches!(sent, Sent::Ephemeral { user_id, text, .. }
+                    if user_id == "U3" && text.contains("You reach no personal agent"))
+            })
+        })
+        .await;
+
+    // Work alice starts from a thread reports there, even after she wrote in another.
+    slack.say("C1", "2.1", "U1", false, "Ask.").await;
+    let question = mac
+        .until(&alices, |event| match &event.body {
+            EventBody::QuestionAsked { question_id, .. } => Some(question_id.clone()),
+            _ => None,
+        })
+        .await;
+    slack.say("C1", "3.1", "U1", false, "Status?").await;
+    slack.posted("C1", "3.1", "working…").await;
+    // Let the hub read the agent's running turn before the agent starts work in it.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut tools = mac.connect(&alices);
+    let started = tools
+        .ok(
+            "start_session",
+            json!({ "project_id": project(), "goal": "Dark mode", "prompt": "Build it." }),
+        )
+        .await;
+    let big = SessionId::new(started["session_id"].as_str().unwrap());
+    mac.until(&big, |event| {
+        matches!(event.body, EventBody::TurnCompleted { .. }).then_some(())
+    })
+    .await;
+    let answer = CommandBody::AnswerQuestion {
+        session_id: alices.clone(),
+        question_id: question,
+        answer: herder_protocol::Answer::Choice { index: 0 },
+        images: Vec::new(),
+        files: Vec::new(),
+    };
+    mac.sessions
+        .handle(UserId::new(alice.as_str()), answer)
+        .await
+        .unwrap();
+    slack.posted("C1", "2.1", "For Ada: Answered").await;
+    slack.posted("C1", "3.1", "For Ada: Done: Status?").await;
+    slack
+        .posted("C1", "2.1", "For Ada: Done: [herder] Session")
+        .await;
+    let in_other = slack.bridge.sent().iter().any(|sent| {
+        matches!(sent, Sent::Post { place, post: Post::Text(text), .. }
+            if place.thread_id == "3.1" && text.contains("[herder]"))
+    });
+    assert!(!in_other, "the work's report goes to its own thread");
+
+    // With hub work off, the bot says why no agent answers.
+    let off = CommandBody::SetScheduledJobs {
+        enabled: false,
+        hosts: Vec::new(),
+    };
+    hub.client.send(HostId::new("hub"), off).await.unwrap();
+    slack.say("C1", "4.1", "U1", false, "Anyone there?").await;
+    slack.posted("C1", "4.1", "Scheduled jobs is off").await;
 }

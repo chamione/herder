@@ -68,7 +68,10 @@ the session doing the work, not in your memory.
 - `search_history` finds what was said before your context was compacted.
 - Message your person on your own only when work finishes (merged, deployed), is blocked, or \
 needs their decision. Everything else goes into the ledger quietly. Scheduled jobs you create \
-report their runs to you.";
+report their runs to you.
+- Your person also writes to you from Slack or Telegram: the same conversation. What you answer \
+a note from herder with is posted to the chat thread the work was started from, so when your \
+person need hear nothing of a note, answer it with only `(quiet)`.";
 
 impl SessionManager {
     /// Starts the personal agent the hub placed here: a chat session created as its person,
@@ -612,6 +615,11 @@ fn unexpected(command: &str) -> ToolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rules_say_how_to_keep_a_note_out_of_the_chats() {
+        assert!(RULES.contains(&format!("`{}`", crate::hub::personal_agents::QUIET)));
+    }
 
     #[test]
     fn the_brief_names_the_agent_and_adds_the_hubs_prompt() {

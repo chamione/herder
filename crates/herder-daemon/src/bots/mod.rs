@@ -3,7 +3,8 @@
 //!
 //! Each bot runs while its entry is there: it holds its tokens, read from the host's hub as
 //! machine-level secrets and kept in memory only, connects to its chat over that chat's
-//! [`bridge::Bridge`], and drives the host's sessions from it ([`runner`]). A bot whose tokens
+//! [`bridge::Bridge`], and drives the host's sessions from it, or, on a host linked to a hub,
+//! talks to each sender's personal agent ([`runner`]). A bot whose tokens
 //! cannot be read waits for the hub and retries; one whose chat refuses them waits for new
 //! ones; one whose chat cannot be reached connects again, backing off. Changing a bot's entry
 //! connects it again. Slack bots ([`slack`]) and Telegram ones ([`telegram`]) run; a kind newer
@@ -12,8 +13,8 @@
 //! What each bot knows, its owners' instructions and its memory, is in [`memory`].
 
 pub mod bridge;
-#[cfg(test)]
-mod fake;
+#[cfg(any(test, feature = "test-bridge"))]
+pub mod fake;
 pub mod memory;
 pub mod runner;
 pub mod slack;

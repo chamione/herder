@@ -246,6 +246,7 @@
 mod actor;
 pub mod artifact_edit;
 mod attachments;
+mod bot_agents;
 mod bot_memory;
 pub mod failover;
 pub mod fork;
