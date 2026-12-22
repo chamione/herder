@@ -881,11 +881,9 @@ fn target(command: &CommandBody) -> Option<&SessionId> {
         | CommandBody::SetSettings { .. }
         | CommandBody::RestartDaemon
         | CommandBody::UpdateDaemon { .. }
-        | CommandBody::SetSkillsRepo { .. }
         | CommandBody::PutSkill { .. }
         | CommandBody::DeleteSkill { .. }
         | CommandBody::ImportSkill { .. }
-        | CommandBody::PullSkills
         | CommandBody::SetSkillEnabled { .. }
         | CommandBody::ListBots
         | CommandBody::PutBot { .. }

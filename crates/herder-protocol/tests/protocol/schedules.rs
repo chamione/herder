@@ -54,7 +54,7 @@ fn summary() -> ScheduleSummary {
 }
 
 /// Every error code, for a refusal of each.
-const ERROR_CODES: [ErrorCode; 10] = [
+const ERROR_CODES: [ErrorCode; 11] = [
     ErrorCode::BadRequest,
     ErrorCode::Forbidden,
     ErrorCode::NotFound,
@@ -65,6 +65,7 @@ const ERROR_CODES: [ErrorCode; 10] = [
     ErrorCode::AssertionRequired,
     ErrorCode::NeedsDeveloperTools,
     ErrorCode::NeedsGithub,
+    ErrorCode::Unavailable,
 ];
 
 const STATES: [RunState; 6] = [

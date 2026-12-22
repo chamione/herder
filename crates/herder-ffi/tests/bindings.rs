@@ -227,8 +227,7 @@ fn a_client_signs_in_and_streams_a_session_without_a_runtime_of_its_callers() {
     // The daemon serves its demo library, and the session sees the project skill checked in
     // to the repository; the skill commands pass through.
     let skills = machine.skills.clone().expect("the daemon has a library");
-    assert!(skills.repo.is_some() && skills.head.is_some() && skills.last_pull.is_some());
-    assert_eq!(skills.pull_error, None);
+    assert!(!skills.hub);
     assert_eq!(
         skills
             .skills

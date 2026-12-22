@@ -3588,25 +3588,7 @@
           ]
         },
         {
-          "description": "Use the git repository at `url` as the skill library: the daemon replaces its checkout\nwith a clone of it; owners only. The skills of a library that was the machine's own and\nthat the repository lacks are added to it, committed and pushed. Answered with\n`applied`; `skills_status` follows.",
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "set_skills_repo"
-            },
-            "url": {
-              "description": "The repository's git URL, as `git clone` takes it.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "url"
-          ]
-        },
-        {
-          "description": "Add a skill to the library, or replace one, with exactly `files`, committed, and pushed\nwhen the library has a repository; owners only. Answered with `applied` once pushed; `skills_status` follows, and the\nclient sends `pull_skills` to its other machines. Refused with `bad_request` for a name\n[`crate::is_valid_skill_name`] refuses, files without a top-level `SKILL.md`, an\ninvalid path, or files over [`crate::MAX_SKILL_BYTES`] together.",
+          "description": "Add a skill to the library, or replace one, with exactly `files`; owners only.\nAnswered with `applied`; `skills_status` follows. On a host linked to a hub, the hub\napplies it first, for every machine, and it is refused with `unavailable` while the hub\nis unreachable, changing nothing. Refused with `bad_request` for a name [`crate::is_valid_skill_name`]\nrefuses, files without a top-level `SKILL.md`, an invalid path, or files over\n[`crate::MAX_SKILL_BYTES`] together.",
           "type": "object",
           "properties": {
             "files": {
@@ -3632,7 +3614,7 @@
           ]
         },
         {
-          "description": "Remove a skill from the library, committed, and pushed when it has a repository; owners\nonly. Answered as\n`put_skill` is; refused with `not_found` for a skill the library does not have.",
+          "description": "Remove a skill from the library; owners only. Answered as `put_skill` is; refused with\n`not_found` for a skill the library does not have.",
           "type": "object",
           "properties": {
             "name": {
@@ -3650,7 +3632,7 @@
           ]
         },
         {
-          "description": "Copy a skill folder out of another git repository into the library, named after the\nfolder, committed, and pushed when the library has a repository; owners only. Answered as `put_skill` is; refused with\n`bad_request` when the folder has no `SKILL.md` or its name is not a valid skill name.",
+          "description": "Copy a skill folder out of a git repository into the library, named after the folder;\nowners only. The daemon it is sent to clones the repository, then puts the folder as\n`put_skill` would. Answered as `put_skill` is; refused with `bad_request` when the\nrepository cannot be cloned, the folder has no `SKILL.md`, or its name is not a valid\nskill name.",
           "type": "object",
           "properties": {
             "git_url": {
@@ -3675,20 +3657,7 @@
           ]
         },
         {
-          "description": "Pull the library into the daemon's checkout now; owners only. Answered with `applied`\nonce pulled; `skills_status` follows with the new head, or the pull's error. Refused\nwith `not_found` while the library has no repository.",
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "pull_skills"
-            }
-          },
-          "required": [
-            "type"
-          ]
-        },
-        {
-          "description": "Enable or disable a library skill on this machine only; owners only. A disabled skill\nreaches no provider here. Answered with `applied`; `skills_status` follows. Refused with\n`not_found` for a skill the library does not have.",
+          "description": "Enable or disable a library skill: on every machine when the library is the hub's, else\non this one; owners only. A disabled skill reaches no provider. Answered as\n`put_skill` is; refused with `not_found` for a skill the library does not have.",
           "type": "object",
           "properties": {
             "enabled": {
@@ -7342,7 +7311,7 @@
       ]
     },
     "SkillFile": {
-      "description": "One file of a skill's folder, for `put_skill`.",
+      "description": "One file of a skill's folder, for `put_skill` and the hub's library.",
       "type": "object",
       "properties": {
         "data": {

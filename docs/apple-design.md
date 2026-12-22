@@ -651,24 +651,20 @@ Fleet; on iPhone it is the Usage tab. Screenshots are still to come, in `docs/sc
 
 ### 4.6 Skills (`SkillsView`)
 
-Mockups §8. The header says how the library stands ("14 in library · synced from git · 1 machine
-behind", `SkillLibrary.status`), with **Pull** once there is a repository, and **Import** and
-**New skill** (primary) for an owner (`SkillActions`; on iPhone, in the toolbar). Under it, three
-tabs with their counts, each with an ⓘ that says where its skills come from:
+Mockups §8. The header says how the library stands ("14 in library · synced through your hub",
+`SkillLibrary.status`), with **Import** and **New skill** (primary) for an owner (`SkillActions`;
+on iPhone, in the toolbar). Under it, three tabs with their counts, each with an ⓘ that says
+where its skills come from:
 
 - **Library** (`SkillLibrary`, from each machine's `skills_status`): a `SortableTable` with the
-  skill and its description, the providers it reaches, one column per machine (a hub keeps no
-  library) and the skill's menu (Edit, Delete). A machine's cell is the skill's switch there
-  (`set_skill_enabled`); where the machine does not have the skill, an amber dot if the machine
-  is behind, else a dash. Under the table, one line of sync health: the repository, then who is
-  behind, cannot pull or is on another repository, with **Pull now**, else the commit every
-  machine is at; a failed pull's error follows on its own line. A machine is behind when it is
-  not at the commit most connected machines are at (`SkillLibrary.head`, the one pulled last
-  between equals); the protocol has no commit counts. Without a repository, the line says the
-  library is kept on each machine, with a git URL field and **Sync** (`set_skills_repo`, through
-  one machine the user owns; the client sets it on the rest, and each pushes the skills it has)
-  and the explanation in its ⓘ. A write then goes to every connected machine the user owns;
-  with a repository it goes through one machine and the others pull.
+  skill and its description, the providers it reaches, one column per machine (a hub runs no
+  agents, so has none) and the skill's menu (Edit, Delete). A machine's cell is the skill's switch there
+  (`set_skill_enabled`), else a dash where the machine does not have the skill. The library is
+  the hub's (`skills_status.hub`): the hub keeps it and shares it with every machine linked to
+  it, so under the table one line says "Synced through your hub", and a write or a switch goes
+  through one machine the user owns and the hub applies it on all of them. A machine not linked
+  to a hub keeps its own library; the line then says so, and a write goes to each such machine
+  the user owns.
 - **Account**: the skills in each account's own folder (`~/.claude/skills`, with those Claude
   syncs from claude.ai), read-only, with the account and machine.
 - **Project**: the skills checked in to a project's repository, read-only with their folder:

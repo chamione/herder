@@ -1055,9 +1055,6 @@ pub enum CommandBody {
     RemoveProviderLogin {
         name: String,
     },
-    SetSkillsRepo {
-        url: String,
-    },
     PutSkill {
         name: String,
         files: Vec<SkillFile>,
@@ -1069,7 +1066,6 @@ pub enum CommandBody {
         git_url: String,
         path: Option<String>,
     },
-    PullSkills,
     SetSkillEnabled {
         name: String,
         enabled: bool,
@@ -2068,6 +2064,7 @@ pub enum ErrorCode {
     AssertionRequired,
     NeedsDeveloperTools,
     NeedsGithub,
+    Unavailable,
 }
 
 // Machine lists
@@ -2123,10 +2120,8 @@ pub struct SkillFile {
 
 #[uniffi::remote(Record)]
 pub struct SkillsStatus {
-    pub repo: Option<String>,
-    pub head: Option<String>,
-    pub last_pull: Option<Timestamp>,
-    pub pull_error: Option<String>,
+    #[uniffi(default)]
+    pub hub: bool,
     pub skills: Vec<LibrarySkill>,
     pub reload: Vec<ProviderReload>,
     #[uniffi(default)]

@@ -873,7 +873,9 @@ async fn receive(
                 Some(answer) => answer,
                 None => continue,
             },
-            Ok(HostMessage::Unknown) => continue,
+            // Skills on the hub land in P41.2 (#1315); until then the hub skips them, as an
+            // older hub would.
+            Ok(HostMessage::SkillWrite(_) | HostMessage::Unknown) => continue,
             Err(err) => return fail(ws, bad(&err)).await,
         };
         send(ws, reply).await?;

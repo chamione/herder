@@ -1,28 +1,20 @@
-//! The skill library ([`herder_protocol::SkillsStatus`]): a git repository of skills at
+//! The skill library ([`herder_protocol::SkillsStatus`]): a folder per skill at
 //! `<data_dir>/skills`, and the links that hand its enabled skills to each CLI.
 //!
-//! # The checkout
+//! # The library
 //!
-//! Until the owner picks a repository, the library is this machine's own: the first
-//! `put_skill` or `import_skill` makes `<data_dir>/skills` a repository with no remote, and
-//! each change commits there and goes nowhere else.
-//!
-//! `set_skills_repo` clones the owner's repository in place of the checkout, after committing
-//! and pushing to it the skills of a library that was the machine's own and that it lacks. The
-//! daemon pulls when it starts, when a client connects and on `pull_skills`: it fetches and
-//! resets the checkout to its upstream, so the checkout is always what was last pushed.
-//! `put_skill`, `delete_skill` and `import_skill` pull, change the skill's folder, commit as
-//! herder and push, with the git access the daemon's user has, as checkpoints push; a commit
-//! that cannot be pushed is reset away and fails the command. Project repositories and
-//! worktrees are never touched.
-//!
-//! Which skills are disabled is this machine's own, kept in `<data_dir>/skills.json`.
+//! Each skill is a plain folder `<data_dir>/skills/<name>` holding a `SKILL.md`. `put_skill`
+//! replaces a skill's folder with exactly its files, writing them beside it first so a failed
+//! write leaves the old folder; `delete_skill` removes it. `import_skill` clones the
+//! repository it names with the git access the daemon's user has, then puts the folder as
+//! `put_skill` would; nothing else here runs git. Which skills are disabled is kept in
+//! `<data_dir>/skills.json`.
 //!
 //! # Delivery
 //!
 //! `<data_dir>/skill-links` is herder's own layout of the enabled skills: `enabled`,
 //! `claude/.claude/skills` and `cursor/skills` each hold a link per enabled skill to its
-//! folder in the checkout, and nothing for a disabled one. Each CLI is pointed at its layout
+//! folder in the library, and nothing for a disabled one. Each CLI is pointed at its layout
 //! when it starts:
 //!
 //! | CLI      | How                                                  | A running session sees a change |
@@ -63,9 +55,9 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use herder_protocol::{
-    AccountId, AccountSkills, CommandBody, CommandResult, ErrorCode, ErrorInfo, LibrarySkill,
-    MAX_SKILL_BYTES, Provider, ProviderReload, SessionId, SessionSkill, SkillFile, SkillReload,
-    SkillSource, SkillsStatus, Timestamp, is_valid_skill_name,
+    AccountId, AccountSkills, Bytes, CommandBody, CommandResult, ErrorCode, ErrorInfo,
+    LibrarySkill, MAX_SKILL_BYTES, Provider, ProviderReload, SessionId, SessionSkill, SkillFile,
+    SkillReload, SkillSource, SkillsStatus, is_valid_skill_name,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -74,7 +66,7 @@ use tracing::warn;
 use crate::fanout::Fanout;
 use crate::worktree::git;
 
-/// How long a clone, fetch or push may take before it is given up.
+/// How long `import_skill`'s clone may take before it is given up.
 pub const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The CLIs herder hands the library to, and when their running sessions see a change.
@@ -107,16 +99,16 @@ impl SkillsSink for Fanout {
 pub struct Skills {
     data_dir: PathBuf,
     /// `<data_dir>/skills`.
-    checkout: PathBuf,
+    library: PathBuf,
     /// `<data_dir>/skill-links`.
     links: PathBuf,
     /// The CLIs on this machine the library reaches.
     providers: Vec<Provider>,
     sink: Arc<dyn SkillsSink>,
-    /// Held across every change to the checkout, the links or what is disabled.
+    /// Held across every change to the library, the links or what is disabled.
     state: Mutex<State>,
     /// The enabled library skills as names and descriptions, as last published; read at every
-    /// CLI start, so it never waits for a pull or a push.
+    /// CLI start, so it never waits for a change.
     enabled: std::sync::Mutex<Vec<(String, String)>>,
     /// Sessions whose skills were sent.
     sessions: std::sync::Mutex<HashMap<SessionId, Listed>>,
@@ -138,8 +130,6 @@ struct Listed {
 struct State {
     /// What `<data_dir>/skills.json` holds.
     saved: Saved,
-    last_pull: Option<Timestamp>,
-    pull_error: Option<String>,
 }
 
 /// This machine's own settings for the library, in `<data_dir>/skills.json`.
@@ -152,7 +142,7 @@ struct Saved {
 
 impl Skills {
     /// The library kept in `data_dir`, reaching the CLIs of `providers` and published to
-    /// `sink`. Creates the link layout; changes no checkout.
+    /// `sink`. Creates the link layout; changes no skill.
     pub fn open(
         data_dir: &Path,
         providers: &[Provider],
@@ -166,17 +156,14 @@ impl Skills {
         let links = data_dir.join("skill-links");
         let skills = Self {
             data_dir: data_dir.to_owned(),
-            checkout: data_dir.join("skills"),
+            library: data_dir.join("skills"),
             providers: RELOAD
                 .iter()
                 .map(|(provider, _)| provider.clone())
                 .filter(|provider| providers.contains(provider))
                 .collect(),
             sink,
-            state: Mutex::new(State {
-                saved,
-                ..State::default()
-            }),
+            state: Mutex::new(State { saved }),
             enabled: std::sync::Mutex::new(Vec::new()),
             sessions: std::sync::Mutex::new(HashMap::new()),
             accounts: std::sync::Mutex::new(Vec::new()),
@@ -199,16 +186,12 @@ impl Skills {
         Ok(skills)
     }
 
-    /// Pulls the library, if it has a repository, and publishes it; for the daemon's start
-    /// and each client that connects. Skipped while another change runs, which publishes when
-    /// done.
-    pub async fn pull(&self) {
-        let Ok(mut state) = self.state.try_lock() else {
+    /// Publishes the library and the accounts' skills, read afresh; for the daemon's start and
+    /// each client that connects. Skipped while a change runs, which publishes when done.
+    pub async fn refresh(&self) {
+        let Ok(state) = self.state.try_lock() else {
             return;
         };
-        if self.has_remote().await {
-            self.pull_locked(&mut state).await;
-        }
         self.publish(&state).await;
     }
 
@@ -218,44 +201,29 @@ impl Skills {
         *self.accounts.lock().unwrap_or_else(PoisonError::into_inner) = accounts;
     }
 
-    /// Answers the six skill library commands.
+    /// Answers the four skill library commands.
     pub async fn command(&self, command: CommandBody) -> Result<CommandResult, ErrorInfo> {
         let mut state = self.state.lock().await;
         match command {
-            CommandBody::SetSkillsRepo { url } => self.set_repo(&mut state, &url).await?,
             CommandBody::PutSkill { name, files } => {
                 check_put(&name, &files)?;
-                self.change(&mut state, &name, &format!("Put skill {name}"), |dir| {
-                    put(dir, &files)
-                })
-                .await?;
+                self.put(&name, &files)?;
             }
             CommandBody::DeleteSkill { name } => {
-                if !is_valid_skill_name(&name) || !self.checkout.join(&name).is_dir() {
+                if !is_valid_skill_name(&name) || !self.library.join(&name).is_dir() {
                     return Err(error(
                         ErrorCode::NotFound,
                         format!("the library has no skill {name}"),
                     ));
                 }
-                self.change(&mut state, &name, &format!("Delete skill {name}"), |dir| {
-                    fs::remove_dir_all(dir).map_err(internal)
-                })
-                .await?;
+                fs::remove_dir_all(self.library.join(&name)).map_err(internal)?;
             }
             CommandBody::ImportSkill { git_url, path } => {
-                self.import(&mut state, &git_url, path.as_deref()).await?;
-            }
-            CommandBody::PullSkills => {
-                if !self.has_remote().await {
-                    return Err(error(
-                        ErrorCode::NotFound,
-                        "the skill library has no repository to pull",
-                    ));
-                }
-                self.pull_locked(&mut state).await;
+                let (name, files) = self.clone_skill(&git_url, path.as_deref()).await?;
+                self.put(&name, &files)?;
             }
             CommandBody::SetSkillEnabled { name, enabled } => {
-                if !library(&self.checkout)
+                if !library(&self.library)
                     .iter()
                     .any(|(skill, _)| *skill == name)
                 {
@@ -389,211 +357,34 @@ impl Skills {
         ]
     }
 
-    fn has_checkout(&self) -> bool {
-        self.checkout.join(".git").exists()
-    }
-
-    /// Whether the library is a checkout of a repository, rather than the machine's own.
-    async fn has_remote(&self) -> bool {
-        self.has_checkout()
-            && git(&self.checkout, ["remote", "get-url", "origin"])
-                .await
-                .is_ok()
-    }
-
-    /// Makes the checkout a repository of the machine's own, with no remote.
-    async fn init(&self) -> Result<(), ErrorInfo> {
-        fs::create_dir_all(&self.checkout).map_err(internal)?;
-        git(&self.checkout, ["init", "--quiet"])
-            .await
-            .map_err(|err| error(ErrorCode::Internal, err.to_string()))?;
-        Ok(())
-    }
-
-    /// Clones `url` in place of the checkout.
-    async fn set_repo(&self, state: &mut State, url: &str) -> Result<(), ErrorInfo> {
-        if url.trim().is_empty() {
-            return Err(error(ErrorCode::BadRequest, "the library needs a git URL"));
-        }
-        let clone = self.data_dir.join("skills.clone");
-        remove_dir(&clone).map_err(internal)?;
-        let cloned = network(git(
-            &self.data_dir,
-            [
-                OsStr::new("clone"),
-                OsStr::new("--quiet"),
-                OsStr::new("--"),
-                OsStr::new(url),
-                clone.as_os_str(),
-            ],
-        ))
-        .await;
-        if let Err(err) = cloned {
-            let _ = remove_dir(&clone);
-            return Err(error(
-                ErrorCode::BadRequest,
-                format!("cannot clone {}: {}", redact(url), redact_in(&err, url)),
-            ));
-        }
-        if let Err(err) = self.carry_own_skills(&clone).await {
-            let _ = remove_dir(&clone);
+    /// Replaces skill `name`'s folder with exactly `files`, already checked: writes them
+    /// beside it, then swaps the two, so a failed write leaves the old folder.
+    fn put(&self, name: &str, files: &[SkillFile]) -> Result<(), ErrorInfo> {
+        fs::create_dir_all(&self.library).map_err(internal)?;
+        // A leading dot is no valid skill name, so the library never lists these.
+        let fresh = self.library.join(format!(".{name}.new"));
+        let old = self.library.join(format!(".{name}.old"));
+        let written = write_files(&fresh, files);
+        if let Err(err) = written {
+            let _ = remove_dir(&fresh);
             return Err(err);
         }
-        remove_dir(&self.checkout).map_err(internal)?;
-        fs::rename(&clone, &self.checkout).map_err(internal)?;
-        state.last_pull = Some(Timestamp::now());
-        state.pull_error = None;
-        Ok(())
+        let dir = self.library.join(name);
+        remove_dir(&old).map_err(internal)?;
+        if dir.exists() {
+            fs::rename(&dir, &old).map_err(internal)?;
+        }
+        fs::rename(&fresh, &dir).map_err(internal)?;
+        remove_dir(&old).map_err(internal)
     }
 
-    /// Copies the skills of a library that is the machine's own into `clone`, a fresh clone of
-    /// the repository that replaces it, all but those it has already, then commits and pushes
-    /// them there.
-    async fn carry_own_skills(&self, clone: &Path) -> Result<(), ErrorInfo> {
-        if !self.has_checkout() || self.has_remote().await {
-            return Ok(());
-        }
-        let mut carried = false;
-        for (name, _) in library(&self.checkout) {
-            let target = clone.join(&name);
-            if !target.exists() {
-                copy_dir(&self.checkout.join(&name), &target).map_err(internal)?;
-                carried = true;
-            }
-        }
-        if carried && commit(clone, ".", "Add this machine's skills").await? {
-            push(clone).await?;
-        }
-        Ok(())
-    }
-
-    /// Fetches and resets the checkout to its upstream, noting how that went.
-    async fn pull_locked(&self, state: &mut State) {
-        let pulled = async {
-            network(git(
-                &self.checkout,
-                ["fetch", "--quiet", "--prune", "origin"],
-            ))
-            .await?;
-            self.reset().await
-        }
-        .await;
-        state.last_pull = Some(Timestamp::now());
-        state.pull_error = pulled.err();
-    }
-
-    /// Resets the checkout to its upstream, tracking the remote branch of the same name once
-    /// it has one; to no commit while the remote has none.
-    async fn reset(&self) -> Result<(), String> {
-        let dir = &self.checkout;
-        if !self.has_upstream().await {
-            let branch = git(dir, ["symbolic-ref", "--short", "HEAD"])
-                .await
-                .map_err(|err| err.to_string())?;
-            let remote = format!("refs/remotes/origin/{branch}");
-            if git(dir, ["rev-parse", "--verify", "--quiet", &remote])
-                .await
-                .is_ok()
-            {
-                git(dir, ["branch", "--quiet", "--set-upstream-to", &remote])
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
-        }
-        if self.has_upstream().await {
-            git(dir, ["reset", "--quiet", "--hard", "@{upstream}"])
-                .await
-                .map_err(|err| err.to_string())?;
-        } else {
-            // Best effort: a branch with no commit yet has no ref to delete.
-            let _ = git(dir, ["update-ref", "-d", "HEAD"]).await;
-            git(dir, ["read-tree", "--empty"])
-                .await
-                .map_err(|err| err.to_string())?;
-        }
-        git(dir, ["clean", "--quiet", "-fd"])
-            .await
-            .map_err(|err| err.to_string())?;
-        Ok(())
-    }
-
-    async fn has_upstream(&self) -> bool {
-        git(
-            &self.checkout,
-            ["rev-parse", "--verify", "--quiet", "@{upstream}"],
-        )
-        .await
-        .is_ok()
-    }
-
-    /// Pulls, applies `apply` to skill `name`'s folder, then commits what changed as
-    /// `message` and pushes it; resets the change away when it cannot be pushed. A library of
-    /// the machine's own, made on its first change, is neither pulled nor pushed.
-    async fn change(
+    /// Clones the repository `url` and reads the skill folder `path` of it, its top when
+    /// absent: the skill's name, after the folder, and its files, checked as `put_skill`'s are.
+    async fn clone_skill(
         &self,
-        state: &mut State,
-        name: &str,
-        message: &str,
-        apply: impl FnOnce(&Path) -> Result<(), ErrorInfo>,
-    ) -> Result<(), ErrorInfo> {
-        if !self.has_checkout() {
-            self.init().await?;
-        }
-        let remote = self.has_remote().await;
-        if remote {
-            self.pull_locked(state).await;
-            if let Some(err) = &state.pull_error {
-                return Err(error(
-                    ErrorCode::Internal,
-                    format!("cannot pull the skill library: {err}"),
-                ));
-            }
-        }
-        let applied = async {
-            apply(&self.checkout.join(name))?;
-            if commit(&self.checkout, name, message).await? && remote {
-                push(&self.checkout).await?;
-            }
-            Ok(())
-        }
-        .await;
-        if applied.is_err()
-            && let Err(err) = self.discard(remote).await
-        {
-            warn!("cannot reset the skill library after a failed change: {err}");
-        }
-        applied
-    }
-
-    /// Puts the checkout back as it was before a change: at its upstream, or at its last
-    /// commit when it has no remote.
-    async fn discard(&self, remote: bool) -> Result<(), String> {
-        if remote {
-            return self.reset().await;
-        }
-        let dir = &self.checkout;
-        let back = if git(dir, ["rev-parse", "--verify", "--quiet", "HEAD"])
-            .await
-            .is_ok()
-        {
-            git(dir, ["reset", "--quiet", "--hard"]).await
-        } else {
-            git(dir, ["read-tree", "--empty"]).await
-        };
-        back.map_err(|err| err.to_string())?;
-        git(dir, ["clean", "--quiet", "-fd"])
-            .await
-            .map_err(|err| err.to_string())?;
-        Ok(())
-    }
-
-    /// Copies the skill folder `path` of the repository `url` into the library.
-    async fn import(
-        &self,
-        state: &mut State,
         url: &str,
         path: Option<&str>,
-    ) -> Result<(), ErrorInfo> {
+    ) -> Result<(String, Vec<SkillFile>), ErrorInfo> {
         let path = path
             .map(|path| path.trim_matches('/'))
             .filter(|path| !path.is_empty());
@@ -631,35 +422,32 @@ impl Skills {
             ],
         ))
         .await;
-        let imported = async {
-            cloned.map_err(|err| {
+        let read = cloned
+            .map_err(|err| {
                 error(
                     ErrorCode::BadRequest,
                     format!("cannot clone {}: {}", redact(url), redact_in(&err, url)),
                 )
-            })?;
-            let source = match path {
-                Some(path) => clone.join(path),
-                None => clone.clone(),
-            };
-            if !source.join("SKILL.md").is_file() {
-                return Err(error(
-                    ErrorCode::BadRequest,
-                    format!("{} has no SKILL.md", path.unwrap_or("the repository's top")),
-                ));
-            }
-            let message = format!("Import skill {name} from {}", redact(url));
-            self.change(state, &name, &message, |dir| {
-                remove_dir(dir).map_err(internal)?;
-                copy_dir(&source, dir).map_err(internal)
             })
-            .await
-        }
-        .await;
+            .and_then(|()| {
+                let source = match path {
+                    Some(path) => clone.join(path),
+                    None => clone.clone(),
+                };
+                if !source.join("SKILL.md").is_file() {
+                    return Err(error(
+                        ErrorCode::BadRequest,
+                        format!("{} has no SKILL.md", path.unwrap_or("the repository's top")),
+                    ));
+                }
+                let files = read_files(&source).map_err(internal)?;
+                check_put(&name, &files)?;
+                Ok(files)
+            });
         if let Err(err) = remove_dir(&clone) {
             warn!("cannot remove {}: {err}", clone.display());
         }
-        imported
+        Ok((name, read?))
     }
 
     /// Reads each account's skills afresh, keeps them for the sessions' lists, and returns
@@ -698,34 +486,21 @@ impl Skills {
     /// Brings the links in line with the library, then publishes the library and every
     /// session's skills.
     async fn publish(&self, state: &State) {
-        let library = library(&self.checkout);
+        let library = library(&self.library);
         let enabled: Vec<(String, String)> = library
             .iter()
             .filter(|(name, _)| !state.saved.disabled.contains(name))
             .cloned()
             .collect();
         for dir in self.link_dirs() {
-            if let Err(err) = sync_links(&dir, &self.checkout, &enabled) {
+            if let Err(err) = sync_links(&dir, &self.library, &enabled) {
                 warn!("cannot link the skill library in {}: {err}", dir.display());
             }
         }
         *self.enabled.lock().unwrap_or_else(PoisonError::into_inner) = enabled;
         let accounts = self.scan_accounts().await;
-        let dir = &self.checkout;
-        let (repo, head) = if self.has_checkout() {
-            let repo = git(dir, ["remote", "get-url", "origin"]).await.ok();
-            let head = git(dir, ["rev-parse", "--verify", "--quiet", "HEAD"])
-                .await
-                .ok();
-            (repo.map(|repo| redact(&repo)), head)
-        } else {
-            (None, None)
-        };
         let status = SkillsStatus {
-            repo,
-            head,
-            last_pull: state.last_pull,
-            pull_error: state.pull_error.clone(),
+            hub: false,
             skills: library
                 .into_iter()
                 .map(|(name, description)| {
@@ -762,51 +537,6 @@ impl Skills {
             self.sink.session_skills(&session_id, skills);
         }
     }
-}
-
-/// Commits what changed at `path` in the repository `dir` as herder, with `message`; whether
-/// anything did.
-async fn commit(dir: &Path, path: &str, message: &str) -> Result<bool, ErrorInfo> {
-    let git_error = |err: crate::worktree::Error| error(ErrorCode::Internal, err.to_string());
-    git(dir, ["add", "--all", "--", path])
-        .await
-        .map_err(git_error)?;
-    if git(dir, ["diff", "--cached", "--quiet"]).await.is_ok() {
-        return Ok(false);
-    }
-    git(
-        dir,
-        [
-            "-c",
-            "user.name=herder",
-            "-c",
-            "user.email=herder@localhost",
-            "commit",
-            "--quiet",
-            "--no-gpg-sign",
-            "--no-verify",
-            "-m",
-            message,
-        ],
-    )
-    .await
-    .map_err(git_error)?;
-    Ok(true)
-}
-
-/// Pushes the repository `dir`'s branch to `origin`, tracking it there.
-async fn push(dir: &Path) -> Result<(), ErrorInfo> {
-    network(git(
-        dir,
-        ["push", "--quiet", "--set-upstream", "origin", "HEAD"],
-    ))
-    .await
-    .map_err(|err| {
-        error(
-            ErrorCode::Internal,
-            format!("cannot push the skill library: {err}"),
-        )
-    })
 }
 
 /// Runs a git command that may reach a remote, giving up after [`NETWORK_TIMEOUT`].
@@ -858,9 +588,10 @@ fn is_valid_path(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != ".." && part != ".git")
 }
 
-/// Replaces the folder `dir` with exactly `files`.
-fn put(dir: &Path, files: &[SkillFile]) -> Result<(), ErrorInfo> {
+/// Makes the new folder `dir` hold exactly `files`.
+fn write_files(dir: &Path, files: &[SkillFile]) -> Result<(), ErrorInfo> {
     remove_dir(dir).map_err(internal)?;
+    fs::create_dir_all(dir).map_err(internal)?;
     for file in files {
         let path = dir.join(&file.path);
         if let Some(parent) = path.parent() {
@@ -873,24 +604,37 @@ fn put(dir: &Path, files: &[SkillFile]) -> Result<(), ErrorInfo> {
     Ok(())
 }
 
-/// Copies the folder `from` to `to`, files with their permissions, leaving out `.git` and
-/// links, which could point anywhere.
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let target = to.join(entry.file_name());
-        if entry.file_name() == ".git" || kind.is_symlink() {
-            continue;
+/// The files of the folder `dir`, with whether each is executable, ordered by path; leaves
+/// out `.git` and links, which could point anywhere.
+fn read_files(dir: &Path) -> std::io::Result<Vec<SkillFile>> {
+    fn walk(dir: &Path, prefix: &str, files: &mut Vec<SkillFile>) -> std::io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name == ".git" || kind.is_symlink() {
+                continue;
+            }
+            let path = format!("{prefix}{name}");
+            if kind.is_dir() {
+                walk(&entry.path(), &format!("{path}/"), files)?;
+            } else {
+                let executable = entry.metadata()?.permissions().mode() & 0o111 != 0;
+                files.push(SkillFile {
+                    path,
+                    data: Bytes(fs::read(entry.path())?),
+                    executable,
+                });
+            }
         }
-        if kind.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else {
-            fs::copy(entry.path(), target)?;
-        }
+        Ok(())
     }
-    Ok(())
+    let mut files = Vec::new();
+    walk(dir, "", &mut files)?;
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
 }
 
 /// Removes `dir` and everything in it, if it is there.
@@ -901,10 +645,10 @@ fn remove_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The skills of the library checked out at `checkout`, as names and descriptions, ordered by
-/// name: every folder with a valid skill name and a `SKILL.md`.
-fn library(checkout: &Path) -> Vec<(String, String)> {
-    let Ok(entries) = fs::read_dir(checkout) else {
+/// The skills of the library at `dir`, as names and descriptions, ordered by name: every
+/// folder with a valid skill name and a `SKILL.md`.
+fn library(dir: &Path) -> Vec<(String, String)> {
+    let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut skills: Vec<_> = entries
@@ -967,8 +711,8 @@ fn unquote(value: &str) -> &str {
     value
 }
 
-/// Makes `dir` hold a link to `<checkout>/<name>` for each of `enabled`, and nothing else.
-fn sync_links(dir: &Path, checkout: &Path, enabled: &[(String, String)]) -> std::io::Result<()> {
+/// Makes `dir` hold a link to `<library>/<name>` for each of `enabled`, and nothing else.
+fn sync_links(dir: &Path, library: &Path, enabled: &[(String, String)]) -> std::io::Result<()> {
     let wanted: BTreeSet<&str> = enabled.iter().map(|(name, _)| name.as_str()).collect();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -989,7 +733,7 @@ fn sync_links(dir: &Path, checkout: &Path, enabled: &[(String, String)]) -> std:
     for name in wanted {
         let link = dir.join(name);
         if fs::symlink_metadata(&link).is_err() {
-            symlink(checkout.join(name), link)?;
+            symlink(library.join(name), link)?;
         }
     }
     Ok(())

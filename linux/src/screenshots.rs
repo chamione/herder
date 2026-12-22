@@ -1487,8 +1487,8 @@ fn shortcuts_screenshots() {
     capture(&shown("win.settings"), &dir.join("settings-shortcuts.png"));
 }
 
-/// Two machines sharing a skill library from git, `laptop` a commit behind `devbox`, an
-/// account's own skills, and a project that checks one in.
+/// Two machines sharing their hub's skill library, an account's own skills, and a project that
+/// checks one in.
 pub fn skills_fleet() -> Vec<Machine> {
     let session = SessionHead {
         status: SessionStatus::Running,
@@ -1506,9 +1506,7 @@ pub fn skills_fleet() -> Vec<Machine> {
     )];
     devbox.skills = Some(
         serde_json::from_value(json!({
-            "repo": "git@github.com:acme/skills.git",
-            "head": "4f2a9c1e0b",
-            "last_pull": "2026-12-01T10:00:00Z",
+            "hub": true,
             "skills": [
                 { "name": "deploy", "description": "Ship the web app to staging, then production",
                   "enabled": true, "providers": ["claude"] },
@@ -1536,12 +1534,12 @@ pub fn skills_fleet() -> Vec<Machine> {
     let mut laptop = machine("laptop", "laptop", Vec::new());
     laptop.skills = Some(
         serde_json::from_value(json!({
-            "repo": "git@github.com:acme/skills.git",
-            "head": "91bb07d3aa",
-            "last_pull": "2026-11-30T10:00:00Z",
+            "hub": true,
             "skills": [
+                { "name": "deploy", "description": "Ship the web app to staging, then production",
+                  "enabled": true, "providers": ["claude"] },
                 { "name": "review-pr", "description": "Review a pull request for bugs and style",
-                  "enabled": false, "providers": [] },
+                  "enabled": true, "providers": ["claude"] },
             ],
             "reload": [],
         }))
@@ -1586,7 +1584,7 @@ fn skills_screenshots() {
         dialog.close();
         settle(Duration::from_millis(400));
     };
-    let (_, import, new_skill) = window.skills().header_buttons();
+    let (import, new_skill) = window.skills().header_buttons();
     new_skill.emit_clicked();
     dialog("skill-editor.png");
     import.emit_clicked();

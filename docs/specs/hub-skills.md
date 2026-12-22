@@ -48,7 +48,7 @@ other machine and from the hub's own sessions.
 - A linked host that gets one of these commands forwards it to the hub over its replication
   connection and answers the client once the hub has applied it. The new library then comes
   back down to every host, the forwarding one included. If the hub is unreachable, the write
-  fails with `unavailable` and nothing changes, as with secrets.
+  fails with `unavailable` (an `ErrorCode` P41.1 adds) and nothing changes, as with secrets.
 - `SkillsStatus` says whether the library is the hub's or this machine's own, so the apps can
   show "Synced through your hub" and drop the repository and pull controls.
 

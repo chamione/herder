@@ -1144,4 +1144,7 @@ pub enum ErrorCode {
     /// The host cannot get a repository from GitHub ([`HostNeed::Github`]). The message is
     /// git's own words.
     NeedsGithub,
+    /// Something this needs cannot be reached now, such as the hub a host forwards a skill
+    /// library write to; nothing changed, so it may be sent again later.
+    Unavailable,
 }

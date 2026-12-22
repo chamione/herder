@@ -225,6 +225,41 @@
       ]
     },
     {
+      "description": "The hub's whole skill library, ordered by name; sent on the control connection right\nafter the hello and whenever it changes. The host makes its own library exactly this,\nand links the enabled skills.",
+      "type": "object",
+      "properties": {
+        "skills": {
+          "description": "Every skill.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HubSkill"
+          }
+        },
+        "type": {
+          "type": "string",
+          "const": "skills"
+        }
+      },
+      "required": [
+        "type",
+        "skills"
+      ]
+    },
+    {
+      "description": "How a [`HostMessage::SkillWrite`] went.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "skill_write_result"
+        }
+      },
+      "$ref": "#/$defs/SkillWriteResult",
+      "required": [
+        "type"
+      ]
+    },
+    {
       "description": "Offer a run of a scheduled job. Sent only to a host its owner owns, marked 24/7, whose latest [`HostMessage::HostFacts`] meet the run's\nneeds. The host\nanswers [`HostMessage::AcceptRun`] or [`HostMessage::DeclineRun`]; an offer it does\nnot answer in a few seconds goes to another host.",
       "type": "object",
       "properties": {
@@ -1883,6 +1918,11 @@
           "description": "The host cannot get a repository from GitHub ([`HostNeed::Github`]). The message is\ngit's own words.",
           "type": "string",
           "const": "needs_github"
+        },
+        {
+          "description": "Something this needs cannot be reached now, such as the hub a host forwards a skill\nlibrary write to; nothing changed, so it may be sent again later.",
+          "type": "string",
+          "const": "unavailable"
         }
       ]
     },
@@ -2101,6 +2141,38 @@
             "error"
           ]
         }
+      ]
+    },
+    "HubSkill": {
+      "description": "A skill of the hub's library, as [`crate::HubMessage::Skills`] carries it.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Whether the skill is enabled on every machine.",
+          "type": "boolean"
+        },
+        "files": {
+          "description": "Every file of the skill's folder.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SkillFile"
+          }
+        },
+        "name": {
+          "description": "The skill's name, its folder in each host's library.",
+          "type": "string"
+        },
+        "updated_at": {
+          "description": "When the skill last changed on the hub.",
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "name",
+        "enabled",
+        "files",
+        "updated_at"
       ]
     },
     "Image": {
@@ -4232,6 +4304,85 @@
         "prs",
         "head_seq",
         "updated_at"
+      ]
+    },
+    "SkillFile": {
+      "description": "One file of a skill's folder, for `put_skill` and the hub's library.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "description": "The file's bytes.",
+          "$ref": "#/$defs/Bytes"
+        },
+        "executable": {
+          "description": "Whether the file is executable, as a script the skill runs is; `false` when absent.",
+          "type": "boolean",
+          "default": false
+        },
+        "path": {
+          "description": "Path within the skill's folder, `/`-separated, without `.` or `..` components, e.g.\n`SKILL.md` or `scripts/run.sh`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "data"
+      ]
+    },
+    "SkillWriteOutcome": {
+      "description": "How a [`SkillWrite`] went.",
+      "oneOf": [
+        {
+          "description": "The hub applied it; its new library follows with [`crate::HubMessage::Skills`].",
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "applied"
+            }
+          },
+          "required": [
+            "outcome"
+          ]
+        },
+        {
+          "description": "The hub refused it and changed nothing, as it would refuse the command from its own\nclient, such as `not_found` for a skill it does not have.",
+          "type": "object",
+          "properties": {
+            "error": {
+              "description": "Why.",
+              "$ref": "#/$defs/ErrorInfo"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "refused"
+            }
+          },
+          "required": [
+            "outcome",
+            "error"
+          ]
+        }
+      ]
+    },
+    "SkillWriteResult": {
+      "description": "The hub's answer to a [`SkillWrite`], sent with [`crate::HubMessage::SkillWriteResult`].",
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "description": "How it went.",
+          "$ref": "#/$defs/SkillWriteOutcome"
+        },
+        "request_id": {
+          "description": "The write's `request_id`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "request_id",
+        "outcome"
       ]
     },
     "TaskRef": {

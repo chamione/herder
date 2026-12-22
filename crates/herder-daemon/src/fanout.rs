@@ -1219,10 +1219,7 @@ mod tests {
     fn skills_reach_every_client_and_later_ones_until_a_session_has_none() {
         let fanout = Fanout::default();
         let status = SkillsStatus {
-            repo: Some("https://github.com/you/herder-skills".into()),
-            head: None,
-            last_pull: None,
-            pull_error: None,
+            hub: true,
             skills: Vec::new(),
             reload: Vec::new(),
             accounts: Vec::new(),

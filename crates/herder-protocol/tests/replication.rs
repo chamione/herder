@@ -148,6 +148,8 @@ impl Host {
             | HubMessage::RelayGrant { .. }
             | HubMessage::SignInChallenge { .. }
             | HubMessage::ProviderLogins { .. }
+            | HubMessage::Skills { .. }
+            | HubMessage::SkillWriteResult(_)
             | HubMessage::SecretValues { .. }
             | HubMessage::SecretsRefused { .. }
             | HubMessage::ArtifactPublished { .. }
@@ -318,6 +320,7 @@ impl Hub {
             | HostMessage::RunUpdate { .. }
             | HostMessage::ReleaseRun { .. }
             | HostMessage::ScheduleCommand(_)
+            | HostMessage::SkillWrite(_)
             | HostMessage::ListHubSessions(_)
             | HostMessage::SessionMessage(_)
             | HostMessage::SessionMessageResult(_)

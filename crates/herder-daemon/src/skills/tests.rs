@@ -142,9 +142,16 @@ impl Fixture {
         self.skills.command(command).await
     }
 
-    async fn set_repo(&self, bare: &Path) {
-        let url = bare.to_str().unwrap().to_owned();
-        self.run(CommandBody::SetSkillsRepo { url }).await.unwrap();
+    /// Puts a skill with just a `SKILL.md` for each of `skills`, names and descriptions.
+    async fn seed(&self, skills: &[(&str, &str)]) {
+        for (name, description) in skills {
+            self.run(CommandBody::PutSkill {
+                name: (*name).into(),
+                files: vec![file("SKILL.md", &skill_md(name, description), false)],
+            })
+            .await
+            .unwrap();
+        }
     }
 
     fn names(&self) -> Vec<String> {
@@ -168,19 +175,14 @@ fn linked(data: &Path, dir: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn clones_commits_pushes_and_pulls_the_library() {
+async fn puts_and_deletes_skills_as_plain_folders() {
     let f = fixture();
-    let bare = bare_repo(
-        f.root.path(),
-        "library",
-        &[("review/SKILL.md", &skill_md("review", "Review a diff"))],
-    );
-    f.set_repo(&bare).await;
+    f.seed(&[("review", "Review a diff")]).await;
     let status = f.sink.status();
-    assert_eq!(status.repo.as_deref(), bare.to_str());
-    assert_eq!(status.head, Some(run_git(&bare, &["rev-parse", "HEAD"])));
-    assert!(status.last_pull.is_some());
-    assert_eq!(status.pull_error, None);
+    assert!(
+        !status.hub,
+        "a machine with no hub has a library of its own"
+    );
     assert_eq!(
         status.skills,
         [LibrarySkill {
@@ -222,46 +224,62 @@ async fn clones_commits_pushes_and_pulls_the_library() {
         files: vec![
             file("SKILL.md", &skill_md("deploy", "Ship it"), false),
             file("scripts/run.sh", "#!/bin/sh\necho hi\n", true),
+            file("old.md", "gone after the next put", false),
         ],
     })
     .await
     .unwrap();
-    assert_eq!(
-        run_git(&bare, &["show", "HEAD:deploy/SKILL.md"]),
-        skill_md("deploy", "Ship it").trim()
-    );
-    let tree = run_git(&bare, &["ls-tree", "-r", "HEAD", "deploy/scripts/run.sh"]);
-    assert!(tree.starts_with("100755"), "{tree}");
+    let deploy = f.data.join("skills/deploy");
+    let mode = fs::metadata(deploy.join("scripts/run.sh"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o755);
     assert_eq!(f.names(), ["deploy", "review"]);
-    assert_eq!(
-        f.sink.status().head,
-        Some(run_git(&bare, &["rev-parse", "HEAD"]))
-    );
+    assert_eq!(linked(&f.data, "enabled"), ["deploy", "review"]);
+    assert!(!f.data.join("skills/.git").exists(), "no git");
 
-    // Another machine adds a skill; a pull brings it here.
-    commit_to(
-        &bare,
-        f.root.path(),
-        &[("triage/SKILL.md", &skill_md("triage", "Sort issues"))],
+    // A put replaces the folder with exactly its files.
+    f.run(CommandBody::PutSkill {
+        name: "deploy".into(),
+        files: vec![file("SKILL.md", &skill_md("deploy", "Ship it now"), false)],
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        read_files(&deploy)
+            .unwrap()
+            .into_iter()
+            .map(|file| file.path)
+            .collect::<Vec<_>>(),
+        ["SKILL.md"]
     );
-    f.run(CommandBody::PullSkills).await.unwrap();
-    assert_eq!(f.names(), ["deploy", "review", "triage"]);
-    assert_eq!(linked(&f.data, "enabled"), ["deploy", "review", "triage"]);
+    assert_eq!(f.sink.status().skills[0].description, "Ship it now");
+    let left: Vec<_> = fs::read_dir(f.data.join("skills"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+
+    // A put the protocol refuses leaves the library as it was.
+    let refused = f
+        .run(CommandBody::PutSkill {
+            name: "deploy".into(),
+            files: vec![file("README.md", "no SKILL.md", false)],
+        })
+        .await;
+    assert!(refused.is_err());
+    assert!(deploy.join("SKILL.md").is_file());
 
     f.run(CommandBody::DeleteSkill {
         name: "review".into(),
     })
     .await
     .unwrap();
-    assert_eq!(
-        run_git(&bare, &["ls-tree", "--name-only", "HEAD"]),
-        "deploy\ntriage"
-    );
-    assert_eq!(f.names(), ["deploy", "triage"]);
-    assert_eq!(
-        linked(&f.data, "claude/.claude/skills"),
-        ["deploy", "triage"]
-    );
+    assert!(!f.data.join("skills/review").exists());
+    assert_eq!(f.names(), ["deploy"]);
+    assert_eq!(linked(&f.data, "claude/.claude/skills"), ["deploy"]);
     let err = f
         .run(CommandBody::DeleteSkill {
             name: "review".into(),
@@ -272,62 +290,8 @@ async fn clones_commits_pushes_and_pulls_the_library() {
 }
 
 #[tokio::test]
-async fn the_first_skill_of_an_empty_library_is_pushed() {
-    let f = fixture();
-    let bare = bare_repo(f.root.path(), "empty", &[]);
-    f.set_repo(&bare).await;
-    assert_eq!(f.sink.status().head, None);
-    f.run(CommandBody::PullSkills).await.unwrap();
-    assert_eq!(f.sink.status().pull_error, None);
-    f.run(CommandBody::PutSkill {
-        name: "first".into(),
-        files: vec![file("SKILL.md", &skill_md("first", "The first"), false)],
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        f.sink.status().head,
-        Some(run_git(&bare, &["rev-parse", "HEAD"]))
-    );
-    assert_eq!(f.names(), ["first"]);
-}
-
-#[tokio::test]
-async fn a_change_that_cannot_be_pushed_is_undone() {
-    let f = fixture();
-    let bare = bare_repo(
-        f.root.path(),
-        "library",
-        &[("review/SKILL.md", &skill_md("review", "Review a diff"))],
-    );
-    f.set_repo(&bare).await;
-    let head = f.sink.status().head;
-    let hook = bare.join("hooks/pre-receive");
-    fs::write(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    let err = f
-        .run(CommandBody::PutSkill {
-            name: "deploy".into(),
-            files: vec![file("SKILL.md", &skill_md("deploy", "Ship it"), false)],
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, ErrorCode::Internal);
-    assert!(err.message.contains("cannot push"), "{}", err.message);
-    assert!(!f.data.join("skills/deploy").exists());
-    f.run(CommandBody::PullSkills).await.unwrap();
-    assert_eq!(f.sink.status().head, head);
-    assert_eq!(f.names(), ["review"]);
-}
-
-#[tokio::test]
 async fn imports_a_skill_folder_from_another_repository() {
     let f = fixture();
-    let library = bare_repo(
-        f.root.path(),
-        "library",
-        &[("review/SKILL.md", &skill_md("review", "Review a diff"))],
-    );
     let other = bare_repo(
         f.root.path(),
         "others",
@@ -338,17 +302,19 @@ async fn imports_a_skill_folder_from_another_repository() {
             ("README.md", "not a skill\n"),
         ],
     );
-    f.set_repo(&library).await;
+    f.seed(&[("review", "Review a diff")]).await;
     f.run(CommandBody::ImportSkill {
         git_url: other.to_str().unwrap().into(),
         path: Some("skills/pdf".into()),
     })
     .await
     .unwrap();
-    assert_eq!(
-        run_git(&library, &["ls-tree", "-r", "--name-only", "HEAD", "pdf"]),
-        "pdf/SKILL.md\npdf/reference/forms.md\npdf/scripts/fill.py"
-    );
+    let paths: Vec<_> = read_files(&f.data.join("skills/pdf"))
+        .unwrap()
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    assert_eq!(paths, ["SKILL.md", "reference/forms.md", "scripts/fill.py"]);
     assert_eq!(f.names(), ["pdf", "review"]);
     assert!(!f.data.join("skills.import").exists());
 
@@ -373,37 +339,38 @@ async fn imports_a_skill_folder_from_another_repository() {
 #[tokio::test]
 async fn imports_a_repository_that_is_one_skill_named_after_it() {
     let f = fixture();
-    let library = bare_repo(f.root.path(), "library", &[]);
     let other = bare_repo(
         f.root.path(),
         "commit-style",
         &[("SKILL.md", &skill_md("commit-style", "Write commits"))],
     );
-    f.set_repo(&library).await;
     f.run(CommandBody::ImportSkill {
         git_url: other.to_str().unwrap().into(),
         path: None,
     })
     .await
     .unwrap();
-    assert_eq!(
-        run_git(&library, &["ls-tree", "-r", "--name-only", "HEAD"]),
-        "commit-style/SKILL.md"
-    );
+    assert_eq!(f.names(), ["commit-style"]);
+    assert!(f.data.join("skills/commit-style/SKILL.md").is_file());
+    assert!(!f.data.join("skills/commit-style/.git").exists());
+
+    // A repository that cannot be cloned changes nothing.
+    let err = f
+        .run(CommandBody::ImportSkill {
+            git_url: f.root.path().join("missing.git").to_str().unwrap().into(),
+            path: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::BadRequest);
+    assert_eq!(f.names(), ["commit-style"]);
 }
 
 #[tokio::test]
 async fn a_disabled_skill_is_left_out_on_this_machine() {
     let f = fixture();
-    let bare = bare_repo(
-        f.root.path(),
-        "library",
-        &[
-            ("review/SKILL.md", &skill_md("review", "Review a diff")),
-            ("deploy/SKILL.md", &skill_md("deploy", "Ship it")),
-        ],
-    );
-    f.set_repo(&bare).await;
+    f.seed(&[("review", "Review a diff"), ("deploy", "Ship it")])
+        .await;
     let worktree = f.root.path().join("worktree");
     fs::create_dir(&worktree).unwrap();
     let session = SessionId::new("s1");
@@ -428,15 +395,12 @@ async fn a_disabled_skill_is_left_out_on_this_machine() {
     let names: Vec<_> = skills.iter().map(|skill| skill.name.as_str()).collect();
     assert_eq!(names, ["review"]);
     // The library itself is untouched.
-    assert_eq!(
-        run_git(&bare, &["ls-tree", "--name-only", "HEAD"]),
-        "deploy\nreview"
-    );
+    assert!(f.data.join("skills/deploy/SKILL.md").is_file());
 
     // Kept on this machine across a restart.
     let sink = Arc::new(Sink::default());
     let reopened = Skills::open(&f.data, &ALL, Arc::clone(&sink) as Arc<dyn SkillsSink>).unwrap();
-    reopened.pull().await;
+    reopened.refresh().await;
     assert!(!sink.status().skills[0].enabled);
     reopened
         .command(CommandBody::SetSkillEnabled {
@@ -557,12 +521,7 @@ async fn project_skills_are_found_in_nested_dirs_where_each_cli_looks() {
     assert_eq!(paths(Provider::Opencode).len(), 3);
 
     // A session's skills: the library's and the project's, ordered by name.
-    let bare = bare_repo(
-        f.root.path(),
-        "library",
-        &[("review/SKILL.md", &skill_md("review", "Review a diff"))],
-    );
-    f.set_repo(&bare).await;
+    f.seed(&[("review", "Review a diff")]).await;
     let session = SessionId::new("s1");
     f.skills
         .session_started(&session, &Provider::Claude, &AccountId::new("a"), &worktree)
@@ -598,8 +557,7 @@ async fn refuses_a_put_the_protocol_refuses() {
         files,
     };
     let md = || file("SKILL.md", &skill_md("x", "y"), false);
-    let bare = bare_repo(f.root.path(), "library", &[]);
-    f.set_repo(&bare).await;
+    f.seed(&[("ok", "Fine")]).await;
     for files in [
         vec![file("README.md", "no SKILL.md", false)],
         vec![md(), file("../escape.sh", "", false)],
@@ -612,66 +570,11 @@ async fn refuses_a_put_the_protocol_refuses() {
     }
     let err = f.run(put("Bad--Name", vec![md()])).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::BadRequest);
-    let err = f
-        .run(CommandBody::SetSkillsRepo {
-            url: f.root.path().join("missing.git").to_str().unwrap().into(),
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, ErrorCode::BadRequest);
     // The library it had is kept.
-    assert_eq!(f.sink.status().repo.as_deref(), bare.to_str());
-}
-
-#[tokio::test]
-async fn a_library_without_a_repository_is_the_machines_own_until_one_is_set() {
-    let f = fixture();
-    f.run(CommandBody::PutSkill {
-        name: "notes".into(),
-        files: vec![file("SKILL.md", &skill_md("notes", "Take notes"), false)],
-    })
-    .await
-    .unwrap();
-    let status = f.sink.status();
-    assert_eq!(status.repo, None);
-    assert!(status.head.is_some(), "committed on the machine");
-    assert_eq!(f.names(), ["notes"]);
-    assert_eq!(linked(&f.data, "enabled"), ["notes"]);
-    let err = f.run(CommandBody::PullSkills).await.unwrap_err();
-    assert_eq!(err.code, ErrorCode::NotFound);
-
-    // A put the protocol refuses leaves the machine's library as it was.
-    let refused = f
-        .run(CommandBody::PutSkill {
-            name: "notes".into(),
-            files: vec![file("README.md", "no SKILL.md", false)],
-        })
-        .await;
-    assert!(refused.is_err());
-    assert_eq!(f.names(), ["notes"]);
-
-    // Setting a repository carries the machine's skills into it, beside its own.
-    let bare = bare_repo(
-        f.root.path(),
-        "library",
-        &[("review/SKILL.md", &skill_md("review", "Review a diff"))],
-    );
-    f.set_repo(&bare).await;
-    assert_eq!(f.sink.status().repo.as_deref(), bare.to_str());
-    assert_eq!(f.names(), ["notes", "review"]);
-    let other = f.root.path().join("other");
-    run_git(
-        f.root.path(),
-        &[
-            "clone",
-            "--quiet",
-            bare.to_str().unwrap(),
-            other.to_str().unwrap(),
-        ],
-    );
-    assert!(
-        other.join("notes/SKILL.md").is_file(),
-        "pushed to the repository"
+    assert_eq!(f.names(), ["ok"]);
+    assert_eq!(
+        fs::read_to_string(f.data.join("skills/ok/SKILL.md")).unwrap(),
+        skill_md("ok", "Fine")
     );
 }
 
@@ -712,7 +615,7 @@ async fn an_accounts_own_skills_are_listed_and_reach_its_sessions() {
         (account.clone(), config.clone()),
         (AccountId::new("bare"), f.root.path().join("nothing")),
     ]);
-    f.skills.pull().await;
+    f.skills.refresh().await;
     let accounts = f.sink.status().accounts;
     assert_eq!(accounts.len(), 1, "an account without skills is left out");
     assert_eq!(accounts[0].account_id, account);

@@ -13,7 +13,7 @@ import Testing
     nonisolated static let schemes: [ColorScheme] = [.light, .dark]
 
     @Test(arguments: schemes) func drawsSkillsSynced(scheme: ColorScheme) async throws {
-        let fleet = try sampleFleet(repo: "git@github.com:acme/skills.git")
+        let fleet = try sampleFleet(hub: true)
         for width in [1100, 390] as [CGFloat] {
             try await shoot(shell(fleet, .skills), "skills", width: width, scheme: scheme)
         }
@@ -22,7 +22,7 @@ import Testing
     /// Long skill, machine and server names at a phone's width: nothing may wrap into another
     /// column or push a control off the row.
     @Test(arguments: schemes) func drawsLongNamesOnAPhone(scheme: ColorScheme) async throws {
-        let fleet = try sampleFleet(repo: "git@github.com:acme-platform-engineering/agent-skills-library.git", long: true)
+        let fleet = try sampleFleet(hub: true, long: true)
         try await shoot(shell(fleet, .skills), "skills-long", width: 390, scheme: scheme)
         let lists = try await mcpLists(long: true)
         let studio = try #require(fleet.machines.first)
@@ -40,24 +40,24 @@ import Testing
     }
 
     @Test(arguments: schemes) func drawsSkillsNotSynced(scheme: ColorScheme) async throws {
-        let fleet = try sampleFleet(repo: nil)
+        let fleet = try sampleFleet(hub: false)
         try await shoot(shell(fleet, .skills), "skills-unsynced", width: 1100, scheme: scheme)
     }
 
     @Test(arguments: schemes) func drawsSkillsEmpty(scheme: ColorScheme) async throws {
-        let fleet = try sampleFleet(repo: nil, skills: false)
+        let fleet = try sampleFleet(hub: false, skills: false)
         try await shoot(shell(fleet, .skills), "skills-empty", width: 1100, scheme: scheme)
     }
 
     @Test(arguments: schemes) func drawsTheSkillEditor(scheme: ColorScheme) async throws {
-        let fleet = try sampleFleet(repo: "git@github.com:acme/skills.git")
+        let fleet = try sampleFleet(hub: true)
         try await shoot(SkillEditorSheet(fleet: fleet, editing: .existing("review-pr", description: SkillsFixture.review)),
                         "skill-editor", width: 560, height: 640, scheme: scheme)
         try await shoot(SkillImportSheet(fleet: fleet), "skill-import", width: 560, height: 480, scheme: scheme)
     }
 
     @Test(arguments: schemes) func drawsAMachinesMcpServers(scheme: ColorScheme) async throws {
-        let fleet = try sampleFleet(repo: nil)
+        let fleet = try sampleFleet(hub: false)
         let lists = try await mcpLists()
         let studio = try #require(fleet.machines.first)
         for width in [760, 390] as [CGFloat] {
@@ -70,7 +70,7 @@ import Testing
     }
 
     @Test(arguments: schemes) func drawsTheMcpTable(scheme: ColorScheme) async throws {
-        let fleet = try sampleFleet(repo: nil)
+        let fleet = try sampleFleet(hub: false)
         let lists = try await mcpLists()
         for width in [900, 390] as [CGFloat] {
             let view = McpServersSection(fleet: fleet, lists: lists).padding(20).frame(maxHeight: .infinity, alignment: .top)
@@ -79,7 +79,7 @@ import Testing
     }
 
     @Test(arguments: schemes) func drawsTheConfirmations(scheme: ColorScheme) async throws {
-        let fleet = try sampleFleet(repo: "git@github.com:acme/skills.git")
+        let fleet = try sampleFleet(hub: true)
         let library = SkillLibrary(fleet.machines)
         let skill = try #require(library.skills.first { $0.name == "review-pr" })
         let page = SkillsPage(fleet: fleet, sheet: .constant(nil))
@@ -94,7 +94,7 @@ import Testing
 
     /// What can't be undone says what is lost, in the user's words.
     @Test func irreversibleChangesSayWhatIsLost() async throws {
-        let fleet = try sampleFleet(repo: nil)
+        let fleet = try sampleFleet(hub: false)
         let library = SkillLibrary(fleet.machines)
         let skill = try #require(library.skills.first { $0.name == "review-pr" })
         let deletion = SkillsPage(fleet: fleet, sheet: .constant(nil)).deletion(skill, library)
@@ -107,7 +107,7 @@ import Testing
     }
 
     @Test(arguments: schemes) func drawsTheMcpSheets(scheme: ColorScheme) async throws {
-        let fleet = try sampleFleet(repo: nil)
+        let fleet = try sampleFleet(hub: false)
         let lists = try await mcpLists()
         let targets = Set(fleet.mcpEditable.map(\.hostId))
         try await shoot(McpServerSheet(fleet: fleet, lists: lists, editing: nil, targets: targets),
@@ -120,7 +120,7 @@ import Testing
     }
 
     @Test(arguments: schemes) func drawsIntegrations(scheme: ColorScheme) async throws {
-        let fleet = try sampleFleet(repo: nil)
+        let fleet = try sampleFleet(hub: false)
         try await shoot(shell(fleet, .integrations), "integrations", width: 1100, scheme: scheme)
         try await shoot(IntegrationsView(fleet: fleet, sheet: .constant(nil)), "integrations", width: 390, scheme: scheme)
     }
@@ -164,9 +164,9 @@ import Testing
         return lists
     }
 
-    /// An owned `studio` and `laptop` (behind the library's head when synced) and a teammate's
-    /// `build-box`, each with library skills, and two accounts with their own.
-    private func sampleFleet(repo: String?, skills: Bool = true, long: Bool = false) throws -> Fleet {
+    /// An owned `studio` and `laptop` and a teammate's `build-box`, each with library skills, the
+    /// hub's when `hub`, and two accounts with their own.
+    private func sampleFleet(hub: Bool, skills: Bool = true, long: Bool = false) throws -> Fleet {
         guard case .opened(let fleet) = Profile.open(at: temporaryProfile(), client: "test") else {
             throw CancellationError()
         }
@@ -174,9 +174,9 @@ import Testing
             Account(accountId: "work", provider: "claude", label: "Work", configDir: nil, email: nil, usage: []),
             Account(accountId: "codex", provider: "codex", label: "Codex", configDir: nil, email: nil, usage: []),
         ]
-        func status(head: String, _ names: [(String, Bool)]) -> SkillsStatus {
+        func status(_ names: [(String, Bool)]) -> SkillsStatus {
             var status = SkillsStatus(
-                repo: repo, head: repo == nil ? nil : head, lastPull: "2026-12-06T08:00:00Z", pullError: nil,
+                hub: hub,
                 skills: skills ? names.map { name, enabled in
                     LibrarySkill(name: name, description: SkillsFixture.descriptions[name] ?? "", enabled: enabled,
                                  providers: enabled ? (name == "deploy" ? ["claude", "codex"] : ["claude"]) : [])
@@ -190,15 +190,14 @@ import Testing
             return status
         }
         var studio = machine("studio", name: "studio", sessions: [], accounts: accounts)
-        studio.skills = status(head: "4f2a91c0", [("deploy", true), ("review-pr", true), ("write-changelog", true),
-                                                 ("triage-issue", false)] + (long ? [(SkillsFixture.longSkill, true)] : []))
+        studio.skills = status([("deploy", true), ("review-pr", true), ("write-changelog", true),
+                                ("triage-issue", false)] + (long ? [(SkillsFixture.longSkill, true)] : []))
         var laptop = machine("laptop", name: "laptop", sessions: [], accounts: accounts)
-        laptop.skills = status(head: repo == nil ? "4f2a91c0" : "9b17e3d2",
-                               [("deploy", true), ("review-pr", false), ("triage-issue", true)])
+        laptop.skills = status([("deploy", true), ("review-pr", false), ("triage-issue", true)])
         var buildBox = machine("build-box", name: long ? "build-box-in-the-basement-rack-two" : "build-box",
                                sessions: [], role: .member)
-        buildBox.skills = status(head: "4f2a91c0", [("deploy", true), ("review-pr", true), ("write-changelog", true),
-                                                   ("triage-issue", true)])
+        buildBox.skills = status([("deploy", true), ("review-pr", true), ("write-changelog", true),
+                                  ("triage-issue", true)])
         fleet.setMachinesForTesting([studio, laptop, buildBox])
         return fleet
     }

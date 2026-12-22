@@ -1010,21 +1010,6 @@ impl Supervisor {
         }
     }
 
-    /// Which connection this is, counting from 1, and the skill library's repository as the
-    /// daemon reported it on it; `None` unless connected as an owner to a daemon that sent its
-    /// skills status.
-    pub(crate) fn library(&self) -> Option<(u32, Option<String>)> {
-        let state = self.lock();
-        if state.connection != Some(ConnectionState::Connected) || state.role != Some(Role::Owner) {
-            return None;
-        }
-        // On a connection that took over unseen, only what it sent itself: the status of
-        // the connection before is no report of this one.
-        let live = state.fresh.as_ref().unwrap_or(&state.live);
-        let repo = live.skills.as_ref()?.repo.clone();
-        Some((state.quality.connections, repo))
-    }
-
     /// Which connection this is, counting from 1.
     pub(crate) fn connections(&self) -> u32 {
         self.lock().quality.connections

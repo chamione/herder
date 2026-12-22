@@ -1,8 +1,8 @@
 //! Skills, as the Mac app's (`SkillsView.swift`, `Skills.swift`): three tabs. **Library**:
-//! every skill with the providers it reaches and a switch per machine, then how the machines'
-//! checkouts of the library stand. **Account**: the skills in each account's own folder.
-//! **Project**: the skills checked in to a project. Owners add, import, edit and delete
-//! skills and sync the library through a git repository; members only look.
+//! every skill with the providers it reaches and its switch: one for every machine on the hub's
+//! library, and one per machine that keeps its own. **Account**: the skills in each account's
+//! own folder. **Project**: the skills checked in to a project. Owners add, import, edit and
+//! delete skills; members only look.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -14,7 +14,6 @@ use gtk::glib;
 use herder_client_core::{ConnectionState, Machine};
 use herder_protocol::{
     Bytes, CommandBody, HostId, ProjectId, Provider, Role, SessionSkill, SkillFile, SkillSource,
-    Timestamp,
 };
 
 use crate::design::{DestructiveAction, Scope, confirm_destructive};
@@ -57,8 +56,9 @@ impl Tab {
     pub fn about(self) -> &'static str {
         match self {
             Tab::Library => {
-                "Every machine keeps the library and gives the skills it has on to the agents it \
-                 runs. A switch turns a skill on or off on one machine."
+                "Every machine gives the library's skills on to the agents it runs. Linked to a \
+                 hub, the library is the hub's, and a switch turns a skill on or off on every \
+                 machine; else a switch turns it on or off on one machine."
             }
             Tab::Account => {
                 "The skills in each account's own folder, such as ~/.claude/skills. Change them \
@@ -74,7 +74,7 @@ impl Tab {
 
 // The library as the machines have it.
 
-/// One machine's checkout of the library.
+/// One machine's library.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Checkout {
     pub host_id: HostId,
@@ -83,11 +83,9 @@ pub struct Checkout {
     pub owner: bool,
     /// Whether the machine has reported its library yet.
     pub reported: bool,
-    /// The repository its checkout is of; `None` while its library is its own.
-    pub repo: Option<String>,
-    pub head: Option<String>,
-    pub last_pull: Option<Timestamp>,
-    pub pull_error: Option<String>,
+    /// Whether its library is the hub's, shared by every machine linked to it; `false` while
+    /// it is the machine's own.
+    pub hub: bool,
 }
 
 impl Checkout {
@@ -148,11 +146,12 @@ impl Skill {
     }
 }
 
-/// The skill library: each machine's checkout and every skill on any machine. Until a
-/// repository is set, each machine's library is its own, and the app writes to all of them.
+/// The skill library: each machine's and every skill on any machine. The machines linked to a
+/// hub, and the hub, share the hub's library, which a write to any one of them changes; a
+/// machine with no hub keeps its own, which the app writes to one by one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Library {
-    /// Every machine but a hub, which keeps no library.
+    /// Every machine that keeps a library: every daemon, and a hub once it reports one.
     pub checkouts: Vec<Checkout>,
     /// Every skill on any machine, by name.
     pub skills: Vec<Skill>,
@@ -160,7 +159,10 @@ pub struct Library {
 
 impl Library {
     pub fn new(machines: &[Machine]) -> Self {
-        let daemons: Vec<&Machine> = machines.iter().filter(|m| m.hosts.is_empty()).collect();
+        let daemons: Vec<&Machine> = machines
+            .iter()
+            .filter(|m| m.hosts.is_empty() || m.skills.is_some())
+            .collect();
         let checkouts: Vec<Checkout> = daemons
             .iter()
             .map(|machine| {
@@ -171,10 +173,7 @@ impl Library {
                     connected: machine.connection == ConnectionState::Connected,
                     owner: machine.role == Some(Role::Owner),
                     reported: status.is_some(),
-                    repo: status.and_then(|s| s.repo.clone()),
-                    head: status.and_then(|s| s.head.clone()),
-                    last_pull: status.and_then(|s| s.last_pull),
-                    pull_error: status.and_then(|s| s.pull_error.clone()),
+                    hub: status.is_some_and(|s| s.hub),
                 }
             })
             .collect();
@@ -203,43 +202,50 @@ impl Library {
         }
     }
 
-    /// The library's repository: the first a machine reports.
-    pub fn repo(&self) -> Option<&str> {
-        self.checkouts.iter().find_map(|c| c.repo.as_deref())
+    /// Whether the library shown is the hub's: a machine reports it is.
+    pub fn hub(&self) -> bool {
+        self.checkouts.iter().any(|c| c.hub)
     }
 
-    /// The machine a write goes through: the first the user owns that is connected.
-    pub fn writer(&self) -> Option<&HostId> {
+    /// The machine a change of the hub's library goes through: the first the user can write to.
+    pub fn hub_writer(&self) -> Option<&HostId> {
         self.checkouts
             .iter()
-            .find(|c| c.writable())
+            .find(|c| c.hub && c.writable())
             .map(|c| &c.host_id)
     }
 
-    /// The machines a write goes to: the writer, which the others pull from, once there is a
-    /// repository; until then every machine the user can write to, each keeping its own.
-    pub fn writers(&self) -> Vec<HostId> {
-        if self.repo().is_none() {
+    /// The machine a write goes through: the hub's library's writer, else the first machine
+    /// the user can write to.
+    pub fn writer(&self) -> Option<&HostId> {
+        self.hub_writer().or_else(|| {
             self.checkouts
                 .iter()
-                .filter(|c| c.writable())
-                .map(|c| c.host_id.clone())
-                .collect()
-        } else {
-            self.writer().cloned().into_iter().collect()
-        }
+                .find(|c| c.writable())
+                .map(|c| &c.host_id)
+        })
     }
 
-    /// The machines a change of a skill reaches, by name: with a repository, every machine on
-    /// it, as they pull the change; without, those the change is written to.
+    /// The machines a write goes to: one for the hub's library, which the hub gives the rest,
+    /// then every machine with a library of its own the user can write to.
+    pub fn writers(&self) -> Vec<HostId> {
+        let mut writers: Vec<HostId> = self.hub_writer().cloned().into_iter().collect();
+        writers.extend(
+            self.checkouts
+                .iter()
+                .filter(|c| !c.hub && c.writable())
+                .map(|c| c.host_id.clone()),
+        );
+        writers
+    }
+
+    /// The machines a change of a skill reaches, by name: every one on the hub's library once
+    /// one of them takes it, and those with their own the change is written to.
     pub fn reach(&self) -> Vec<String> {
-        let writers = self.writers();
+        let through_hub = self.hub_writer().is_some();
         self.checkouts
             .iter()
-            .filter(|c| match self.repo() {
-                Some(repo) => c.repo.as_deref() == Some(repo),
-                None => writers.contains(&c.host_id),
-            })
+            .filter(|c| if c.hub { through_hub } else { c.writable() })
             .map(|c| c.name.clone())
             .collect()
     }
@@ -255,8 +261,7 @@ impl Library {
         }
     }
 
-    /// Writing over or deleting the skill `name`: `verb` it, with `consequences`; the
-    /// repository's history, when there is one, gets it back.
+    /// Writing over or deleting the skill `name`: `verb` it, with `consequences`.
     pub fn destructive(
         &self,
         verb: &str,
@@ -264,10 +269,8 @@ impl Library {
         mut consequences: Vec<String>,
     ) -> DestructiveAction {
         let delete = verb == "Delete";
-        if let (true, Some(repo)) = (delete, self.repo()) {
-            consequences.push(format!(
-                "The deletion is pushed to {repo}, so every machine that pulls it loses the skill."
-            ));
+        if delete && self.hub_writer().is_some() {
+            consequences.push("Every machine linked to your hub loses the skill.".to_owned());
         }
         DestructiveAction {
             verb: verb.to_owned(),
@@ -277,13 +280,7 @@ impl Library {
             scope: self.scope(),
             preposition: if delete { "from" } else { "on" }.to_owned(),
             consequences,
-            recovery: self.repo().map(|repo| {
-                if delete {
-                    format!("Restore it from {repo}'s history.")
-                } else {
-                    format!("Restore the old version from {repo}'s history.")
-                }
-            }),
+            recovery: None,
             irreversible: Some(
                 if delete {
                     "Its instructions and files are gone. To use it again, you have to write it again."
@@ -296,131 +293,12 @@ impl Library {
         }
     }
 
-    /// The machine to set the library's repository on: the first connected one the user owns.
-    pub fn setter(&self) -> Option<&HostId> {
-        self.checkouts
-            .iter()
-            .find(|c| c.connected && c.owner)
-            .map(|c| &c.host_id)
-    }
-
-    /// The machines to pull on: every connected one the user owns with a repository.
-    pub fn pullable(&self) -> Vec<HostId> {
-        self.checkouts
-            .iter()
-            .filter(|c| c.writable() && c.repo.is_some())
-            .map(|c| c.host_id.clone())
-            .collect()
-    }
-
-    /// The commit the library is at: the one most connected machines on the repository have,
-    /// the one pulled last between equals.
-    pub fn head(&self) -> Option<&str> {
-        let repo = self.repo();
-        let current: Vec<&Checkout> = self
-            .checkouts
-            .iter()
-            .filter(|c| c.connected && c.repo.is_some() && c.repo.as_deref() == repo)
-            .filter(|c| c.head.is_some())
-            .collect();
-        let count = |head: &Option<String>| current.iter().filter(|c| &c.head == head).count();
-        current
-            .iter()
-            .max_by(|a, b| {
-                count(&a.head)
-                    .cmp(&count(&b.head))
-                    .then(a.last_pull.cmp(&b.last_pull))
-            })
-            .and_then(|c| c.head.as_deref())
-    }
-
-    /// The machines on the repository that are not at its head.
-    pub fn behind(&self) -> Vec<&Checkout> {
-        let (Some(repo), Some(head)) = (self.repo(), self.head()) else {
-            return Vec::new();
-        };
-        self.checkouts
-            .iter()
-            .filter(|c| c.repo.as_deref() == Some(repo) && c.head.as_deref() != Some(head))
-            .collect()
-    }
-
-    /// The machines whose checkout is wrong in a way a pull does not show: on another
-    /// repository, or failing to pull.
-    pub fn stuck(&self) -> Vec<&Checkout> {
-        let Some(repo) = self.repo() else {
-            return Vec::new();
-        };
-        self.checkouts
-            .iter()
-            .filter(|c| c.repo.as_deref().is_some_and(|r| r != repo) || c.pull_error.is_some())
-            .collect()
-    }
-
-    /// The page's status line: "14 in library · synced from git · 1 machine behind".
+    /// The page's status line: "14 in library".
     pub fn status(&self) -> String {
         if self.checkouts.is_empty() {
             return String::new();
         }
-        let mut parts = vec![
-            format!("{} in library", self.skills.len()),
-            if self.repo().is_none() {
-                "not synced".to_owned()
-            } else {
-                "synced from git".to_owned()
-            },
-        ];
-        let mut off: Vec<&HostId> = self.behind().iter().map(|c| &c.host_id).collect();
-        for checkout in self.stuck() {
-            if !off.contains(&&checkout.host_id) {
-                off.push(&checkout.host_id);
-            }
-        }
-        match off.len() {
-            0 => {}
-            1 => parts.push("1 machine behind".to_owned()),
-            n => parts.push(format!("{n} machines behind")),
-        }
-        parts.join(" · ")
-    }
-
-    /// How the checkouts stand, in one line: who is behind or stuck, else the commit every
-    /// machine is at; empty without a repository.
-    pub fn health(&self) -> String {
-        if self.repo().is_none() {
-            return String::new();
-        }
-        let stuck = self.stuck();
-        let mut problems: Vec<String> = stuck
-            .iter()
-            .map(|c| {
-                if c.pull_error.is_some() {
-                    format!("{} could not pull", c.name)
-                } else {
-                    format!("{} is on another repository", c.name)
-                }
-            })
-            .collect();
-        problems.extend(
-            self.behind()
-                .iter()
-                .filter(|c| !stuck.iter().any(|s| s.host_id == c.host_id))
-                .map(|c| format!("{} is behind", c.name)),
-        );
-        if !problems.is_empty() {
-            return problems.join(" · ");
-        }
-        match self.head() {
-            None => "No machine has pulled yet".to_owned(),
-            Some(head) => {
-                let short: String = head.chars().take(7).collect();
-                if self.checkouts.len() == 1 {
-                    format!("At {short}")
-                } else {
-                    format!("Every machine at {short}")
-                }
-            }
-        }
+        format!("{} in library", self.skills.len())
     }
 }
 
@@ -660,7 +538,6 @@ pub struct SkillsPage {
     root: adw::ToolbarView,
     status: gtk::Label,
     pages: Rc<Vec<(Tab, adw::PreferencesPage, gtk::StackPage)>>,
-    pull: gtk::Button,
     import: gtk::Button,
     new_skill: gtk::Button,
     state: Rc<RefCell<State>>,
@@ -677,8 +554,6 @@ struct State {
     expanded: Vec<String>,
     /// The project the Project tab shows.
     project: Option<Option<ProjectId>>,
-    /// What the repository entry holds.
-    repo_url: String,
 }
 
 impl SkillsPage {
@@ -723,11 +598,6 @@ impl SkillsPage {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.append(&tabs);
         content.append(&stack);
-        let pull = gtk::Button::builder()
-            .icon_name("folder-download-symbolic")
-            .tooltip_text("Pull")
-            .build();
-        pull.add_css_class("flat");
         let import = gtk::Button::builder()
             .icon_name("document-open-symbolic")
             .tooltip_text("Import")
@@ -749,7 +619,6 @@ impl SkillsPage {
         header.pack_start(&titles);
         header.pack_end(&new_skill);
         header.pack_end(&import);
-        header.pack_end(&pull);
         let root = adw::ToolbarView::new();
         root.add_top_bar(&header);
         root.set_content(Some(&content));
@@ -757,13 +626,10 @@ impl SkillsPage {
             root,
             status,
             pages: Rc::new(pages),
-            pull,
             import,
             new_skill,
             state: Rc::default(),
         };
-        let page = this.clone();
-        this.pull.connect_clicked(move |_| page.pull_all());
         let page = this.clone();
         this.import.connect_clicked(move |_| page.open_import());
         let page = this.clone();
@@ -869,40 +735,8 @@ impl SkillsPage {
         })
     }
 
-    /// Pulls the library on every machine that can; what failed shows as a toast.
-    fn pull_all(&self) {
-        let (pullable, machines, sender) = {
-            let state = self.state.borrow();
-            (
-                Library::new(&state.machines).pullable(),
-                state.machines.clone(),
-                state.sender.clone(),
-            )
-        };
-        let Some(sender) = sender else { return };
-        let page = self.clone();
-        glib::spawn_future_local(async move {
-            let mut failures = Vec::new();
-            for host_id in pullable {
-                if let Err(err) = sender(host_id.clone(), CommandBody::PullSkills).await {
-                    let name = machines
-                        .iter()
-                        .find(|m| m.host_id == host_id)
-                        .map_or(host_id.as_str(), |m| m.name.as_str());
-                    failures.push(format!("{name}: {err}"));
-                }
-            }
-            if !failures.is_empty() {
-                page.toast(&format!(
-                    "Could not pull the skills\n{}",
-                    failures.join("\n")
-                ));
-            }
-        });
-    }
-
     fn redraw(&self) {
-        let (library, accounts, projects, expanded, picked, repo_url) = {
+        let (library, accounts, projects, expanded, picked) = {
             let state = self.state.borrow();
             (
                 Library::new(&state.machines),
@@ -910,13 +744,10 @@ impl SkillsPage {
                 ProjectSkills::all(&state.machines),
                 state.expanded.clone(),
                 state.project.clone(),
-                state.repo_url.clone(),
             )
         };
         self.status.set_label(&library.status());
         self.status.set_visible(!library.status().is_empty());
-        self.pull.set_visible(library.repo().is_some());
-        self.pull.set_sensitive(!library.pullable().is_empty());
         self.import.set_visible(library.writer().is_some());
         self.new_skill.set_visible(library.writer().is_some());
         let counts = [
@@ -934,7 +765,7 @@ impl SkillsPage {
         }
         let mut groups = Vec::new();
         groups.extend(
-            self.library_tab(&library, &expanded, &repo_url)
+            self.library_tab(&library, &expanded)
                 .into_iter()
                 .map(|g| (Tab::Library, g)),
         );
@@ -961,12 +792,7 @@ impl SkillsPage {
             .map_or(&self.pages[0].1, |(_, page, _)| page)
     }
 
-    fn library_tab(
-        &self,
-        library: &Library,
-        expanded: &[String],
-        repo_url: &str,
-    ) -> Vec<adw::PreferencesGroup> {
+    fn library_tab(&self, library: &Library, expanded: &[String]) -> Vec<adw::PreferencesGroup> {
         if library.checkouts.is_empty() {
             return vec![empty(
                 "No machine yet",
@@ -991,11 +817,15 @@ impl SkillsPage {
             }
             groups.push(group);
         }
-        groups.push(if library.repo().is_none() {
-            self.setup(library, repo_url)
-        } else {
-            self.health(library)
-        });
+        if library.hub() {
+            let row = adw::ActionRow::builder()
+                .title("Synced through your hub")
+                .build();
+            row.add_prefix(&gtk::Image::from_icon_name("emblem-synchronizing-symbolic"));
+            let group = adw::PreferencesGroup::new();
+            group.add(&row);
+            groups.push(group);
+        }
         if library.writer().is_none() {
             let text = if library.checkouts.iter().any(|c| c.owner) {
                 "Connect a machine you own to change the library."
@@ -1060,8 +890,10 @@ impl SkillsPage {
             row.add_suffix(&edit);
             row.add_suffix(&delete);
         }
-        let behind: Vec<&HostId> = library.behind().iter().map(|c| &c.host_id).collect();
-        for checkout in &library.checkouts {
+        if library.hub() {
+            row.add_row(&self.hub_switch(library, skill));
+        }
+        for checkout in library.checkouts.iter().filter(|c| !c.hub) {
             match skill
                 .machines
                 .iter()
@@ -1103,14 +935,9 @@ impl SkillsPage {
                 }
                 None => {
                     // The row names the machine, so its second line need not again.
-                    let subtitle = if behind.contains(&&checkout.host_id) {
-                        "Behind; pull to get it"
-                    } else {
-                        "Not on this machine"
-                    };
                     let missing = adw::ActionRow::builder()
                         .title(glib::markup_escape_text(&checkout.name))
-                        .subtitle(subtitle)
+                        .subtitle("Not on this machine")
                         .title_lines(1)
                         .build();
                     row.add_row(&missing);
@@ -1129,76 +956,50 @@ impl SkillsPage {
         row
     }
 
-    /// The library's sync health: its repository, then who is behind or stuck with a pull,
-    /// else the commit every machine is at.
-    fn health(&self, library: &Library) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::new();
-        let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(library.repo().unwrap_or_default()))
-            .subtitle(glib::markup_escape_text(&library.health()))
-            .title_selectable(true)
-            .build();
-        row.add_css_class("monospace-title");
-        // The header's Pull does the work; this row only says how the machines stand.
-        group.add(&row);
-        for checkout in library.stuck() {
-            if let Some(error) = &checkout.pull_error {
-                let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&format!(
-                        "{}: {error}",
-                        checkout.name
-                    )))
-                    .build();
-                row.add_css_class("error");
-                group.add(&row);
-            }
-        }
-        group
-    }
-
-    /// While each machine keeps its own library: syncing it through a git repository.
-    fn setup(&self, library: &Library, repo_url: &str) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::builder()
-            .title("Kept on each machine; not synced.")
-            .description(
-                "Sync the library through a git repository: every machine keeps a checkout, \
-                 pulls what another pushed, and pushes the skills it has now. Each clones it with \
-                 its own git access, as it pushes checkpoints.",
-            )
-            .build();
-        let Some(setter) = library.setter().cloned() else {
-            return group;
+    /// The skill's switch on the hub's library: sent to one machine, it turns the skill on or
+    /// off on every one.
+    fn hub_switch(&self, library: &Library, skill: &Skill) -> adw::PreferencesRow {
+        let title = "Every machine linked to your hub";
+        let hub: Vec<&Checkout> = library.checkouts.iter().filter(|c| c.hub).collect();
+        let enabled = skill
+            .machines
+            .iter()
+            .find(|p| hub.iter().any(|c| c.host_id == p.host_id))
+            .is_some_and(|p| p.enabled);
+        let Some(writer) = library.hub_writer().cloned() else {
+            // Not a greyed switch: the state as a word, and why it can't change.
+            let state = gtk::Label::new(Some(if enabled { "On" } else { "Off" }));
+            state.add_css_class("dim-label");
+            let reason = hub
+                .first()
+                .and_then(|c| c.read_only_reason())
+                .unwrap_or_default();
+            let fixed = adw::ActionRow::builder()
+                .title(title)
+                .subtitle(glib::markup_escape_text(&reason))
+                .build();
+            fixed.add_suffix(&state);
+            return fixed.upcast();
         };
-        let entry = adw::EntryRow::builder()
-            .title("git@github.com:you/skills.git")
-            .text(repo_url)
+        let switch = adw::SwitchRow::builder()
+            .title(title)
+            .active(enabled)
             .build();
-        entry.add_css_class("monospace");
-        let sync = gtk::Button::builder()
-            .label("Sync")
-            .valign(gtk::Align::Center)
-            .sensitive(!repo_url.trim().is_empty())
-            .build();
-        sync.add_css_class("suggested-action");
         let page = self.clone();
-        let button = sync.clone();
-        entry.connect_changed(move |entry| {
-            page.state.borrow_mut().repo_url = entry.text().to_string();
-            button.set_sensitive(!entry.text().trim().is_empty());
-        });
-        let page = self.clone();
-        let text = entry.clone();
-        sync.connect_clicked(move |_| {
-            let url = text.text().trim().to_owned();
+        let name = skill.name.clone();
+        switch.connect_active_notify(move |switch| {
+            let enabled = switch.is_active();
+            let on = if enabled { "on" } else { "off" };
             page.run(
-                setter.clone(),
-                CommandBody::SetSkillsRepo { url: url.clone() },
-                format!("Could not sync with {url}"),
+                writer.clone(),
+                CommandBody::SetSkillEnabled {
+                    name: name.clone(),
+                    enabled,
+                },
+                format!("Could not turn {name} {on}"),
             );
         });
-        entry.add_suffix(&sync);
-        group.add(&entry);
-        group
+        switch.upcast()
     }
 
     /// The project skills of one project: the one picked, else the first.
@@ -1754,12 +1555,8 @@ impl SkillsPage {
         rows
     }
 
-    pub fn header_buttons(&self) -> (gtk::Button, gtk::Button, gtk::Button) {
-        (
-            self.pull.clone(),
-            self.import.clone(),
-            self.new_skill.clone(),
-        )
+    pub fn header_buttons(&self) -> (gtk::Button, gtk::Button) {
+        (self.import.clone(), self.new_skill.clone())
     }
 }
 
@@ -1775,10 +1572,7 @@ mod tests {
             connected,
             owner,
             reported,
-            repo: None,
-            head: None,
-            last_pull: None,
-            pull_error: None,
+            hub: false,
         };
         assert_eq!(checkout(true, true, true).read_only_reason(), None);
         assert_eq!(
@@ -1796,7 +1590,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_without_a_repository_says_what_is_lost_for_good() {
+    fn a_change_says_what_is_lost_for_good() {
         let library = Library {
             checkouts: Vec::new(),
             skills: Vec::new(),
@@ -1812,6 +1606,52 @@ mod tests {
         assert_eq!(
             delete.irreversible_message(),
             "Its instructions and files are gone. To use it again, you have to write it again."
+        );
+    }
+
+    #[test]
+    fn the_hubs_library_is_written_through_one_machine_and_reaches_every_one() {
+        let checkout = |id: &str, connected, hub| Checkout {
+            host_id: HostId::new(id),
+            name: id.to_owned(),
+            connected,
+            owner: true,
+            reported: true,
+            hub,
+        };
+        let library = Library {
+            checkouts: vec![
+                checkout("laptop", false, true),
+                checkout("devbox", true, true),
+                checkout("build-box", true, true),
+                checkout("pi", true, false),
+            ],
+            skills: Vec::new(),
+        };
+        assert!(library.hub());
+        assert_eq!(library.writer(), Some(&HostId::new("devbox")));
+        assert_eq!(
+            library.writers(),
+            [HostId::new("devbox"), HostId::new("pi")]
+        );
+        assert_eq!(library.scope(), Scope::AllMachines);
+        let delete = library.destructive("Delete", "deploy", Vec::new());
+        assert_eq!(
+            delete.consequences,
+            ["Every machine linked to your hub loses the skill."]
+        );
+
+        // Without a hub, each machine keeps its own, and a write goes to each.
+        let own = Library {
+            checkouts: vec![checkout("devbox", true, false), checkout("pi", true, false)],
+            skills: Vec::new(),
+        };
+        assert!(!own.hub());
+        assert_eq!(own.writers(), [HostId::new("devbox"), HostId::new("pi")]);
+        assert!(
+            own.destructive("Delete", "deploy", Vec::new())
+                .consequences
+                .is_empty()
         );
     }
 

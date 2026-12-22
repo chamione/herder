@@ -342,7 +342,7 @@ pub async fn serve(
     sessions.deliver_skills(Arc::clone(&skills))?;
     let listing = sessions.clone();
     tokio::spawn(async move {
-        skills.pull().await;
+        skills.refresh().await;
         if let Err(err) = listing.list_skills().await {
             warn!("cannot list the sessions' skills: {err:#}");
         }

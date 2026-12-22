@@ -1957,8 +1957,8 @@ fn skills_lists_the_library_and_its_switches_and_writes_through_the_sheets() {
         "review-pr",
         "Review a pull request for bugs and style",
         "Claude, Codex",
-        "git@github.com:acme/skills.git",
-        "laptop is behind",
+        "Synced through your hub",
+        "Every machine linked to your hub",
         "pdf",
         "Claude (work) · devbox",
         "release-notes",
@@ -1981,38 +1981,44 @@ fn skills_lists_the_library_and_its_switches_and_writes_through_the_sheets() {
         .expect("a skill row");
     assert_eq!(skill.title_lines(), 3);
 
-    // review-pr's switch on laptop turns it on there only; deploy is not on laptop yet.
+    // review-pr's one switch turns it off on every machine, sent to one of them only.
     let rows = skills.rows(crate::skills::Tab::Library);
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.title() == "laptop" || row.title() == "devbox"),
+        "no switch per machine on the hub's library"
+    );
     let switch = rows
         .iter()
         .filter_map(|row| row.clone().downcast::<adw::SwitchRow>().ok())
         .find(|row| {
-            row.title() == "laptop"
+            row.title() == "Every machine linked to your hub"
                 && row
                     .parent()
                     .and_then(|p| p.ancestor(adw::ExpanderRow::static_type()))
                     .and_downcast::<adw::ExpanderRow>()
                     .is_some_and(|e| e.title() == "review-pr")
         })
-        .expect("review-pr on laptop");
-    assert!(!switch.is_active());
-    switch.set_active(true);
+        .expect("review-pr's switch");
+    assert!(switch.is_active());
+    switch.set_active(false);
     until("the switch is sent", || !sent.borrow().is_empty());
+    settle(Duration::from_millis(50));
     assert_eq!(
-        sent.borrow().last(),
-        Some(&(
-            HostId::new("laptop"),
+        *sent.borrow(),
+        [(
+            HostId::new("devbox"),
             CommandBody::SetSkillEnabled {
                 name: "review-pr".to_owned(),
-                enabled: true
+                enabled: false
             }
-        ))
+        )]
     );
-    assert!(has(&skills.texts(), "Behind; pull to get it"));
 
-    // New Skill writes a SKILL.md through devbox, which laptop pulls from.
-    let (pull, import, new_skill) = skills.header_buttons();
-    assert!(pull.is_visible() && import.is_visible() && new_skill.is_visible());
+    // New Skill writes a SKILL.md through devbox, which the hub gives laptop.
+    let (import, new_skill) = skills.header_buttons();
+    assert!(import.is_visible() && new_skill.is_visible());
     new_skill.emit_clicked();
     let editor: adw::Dialog = top_dialog(&window);
     let mut buttons: Vec<gtk::Button> = Vec::new();

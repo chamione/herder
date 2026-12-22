@@ -109,16 +109,10 @@
 //!
 //! # Skills
 //!
-//! The client keeps every machine where this device's user is owner on one skill library: the
-//! repository last set with `set_skills_repo` through [`Client::send`], else the one the first
-//! such machine reports. When a connection comes up and the daemon's [`Machine::skills`] names
-//! another repository, or none, as on a machine paired since, the client sends it
-//! `set_skills_repo` once on that connection. A repository set from another device on a
-//! connected machine becomes the library. After one machine accepts a write (`put_skill`,
-//! `delete_skill`, `import_skill`), every other one is sent `pull_skills`, at once if connected,
-//! else once it connects again. Each machine's [`Machine::skills`] says where it stands:
-//! `head`, `last_pull` and `pull_error`. The library is kept in memory only: a new [`Client`]
-//! learns it from its machines, which report it without credentials.
+//! Each machine's [`Machine::skills`] is its skill library. On a machine linked to a hub, and
+//! on the hub itself, the library is the hub's (`SkillsStatus::hub`): a write sent to any of
+//! them reaches every one, and turning a skill on or off applies on all of them. A machine with
+//! no hub has a library of its own.
 //!
 //! # Sessions
 //!
@@ -214,7 +208,6 @@ mod profile;
 mod relay;
 mod rt;
 mod sign_in;
-mod skills;
 mod supervisor;
 mod telemetry;
 mod terminal;
@@ -600,7 +593,6 @@ struct Inner {
     /// Signs passkey assertions; `None` for a client without a passkey, such as the TUI.
     authenticator: Option<Arc<dyn Authenticator>>,
     machines: Arc<Mutex<Vec<Arc<Supervisor>>>>,
-    library: Arc<skills::Library>,
     /// The WireGuard tunnels up now.
     tunnels: Arc<wireguard::Tunnels>,
     changed: Arc<watch::Sender<u64>>,
@@ -684,19 +676,11 @@ impl Client {
             .collect::<Result<_, _>>()?;
         *machines.lock().unwrap_or_else(PoisonError::into_inner) = started;
         tunnels.gateway.serve(Arc::clone(&changed));
-        let library = Arc::default();
-        crate::rt::spawn(skills::run(
-            Arc::clone(&library),
-            Arc::downgrade(&machines),
-            changed.subscribe(),
-            stop.child_token(),
-        ));
         let inner = Arc::new(Inner {
             config_dir,
             client,
             authenticator,
             machines,
-            library,
             tunnels,
             changed,
             stop,
@@ -733,7 +717,6 @@ impl Client {
                 client: String::new(),
                 authenticator: None,
                 machines: Arc::new(Mutex::new(machines)),
-                library: Arc::default(),
                 tunnels: Arc::new(wireguard::Tunnels::new(PathBuf::new())),
                 changed,
                 stop,
@@ -1415,10 +1398,6 @@ impl Client {
     /// to connect. Dropping the future gives up; a command already sent may still apply.
     /// Fails with `Local`, sending nothing, for a command whose message would be over
     /// [`herder_protocol::MAX_MESSAGE_BYTES`].
-    ///
-    /// An accepted `set_skills_repo` makes its URL the skill library of every machine where
-    /// this device's user is owner, and an accepted skill write (`put_skill`, `delete_skill`,
-    /// `import_skill`) has every other such machine pull; see the crate docs, Skills.
     pub async fn send(
         &self,
         host_id: HostId,
@@ -1456,12 +1435,6 @@ impl Client {
             return machine.demo_answer(&command);
         }
         let body = command.clone();
-        if let CommandBody::SetSkillsRepo { url } = &body {
-            let connection = machine.connections();
-            self.inner
-                .library
-                .setting(&host_id, connection, url.clone());
-        }
         let started = Instant::now();
         // How the latest send went, of the one or two a signed command takes.
         let sent = Mutex::new(supervisor::Sent::default());
@@ -1502,34 +1475,14 @@ impl Client {
             ],
         );
         let result = result?;
-        match body {
-            CommandBody::SetSkillsRepo { url } => {
-                self.inner
-                    .library
-                    .repo_set(&host_id, machine.connections(), url);
-            }
-            CommandBody::PutSkill { .. }
-            | CommandBody::DeleteSkill { .. }
-            | CommandBody::ImportSkill { .. } => {
-                let machines = self
-                    .lock()
-                    .iter()
-                    .map(|m| m.saved.host_id.clone())
-                    .collect::<Vec<_>>();
-                self.inner.library.wrote(&host_id, machines);
-            }
-            CommandBody::SetRemoteAccess { .. } => {
-                // This device follows its owner's change at once, not on its next connection.
-                self.inner
-                    .wireguard_asked
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&host_id);
-                return Ok(result);
-            }
-            _ => return Ok(result),
+        if let CommandBody::SetRemoteAccess { .. } = body {
+            // This device follows its owner's change at once, not on its next connection.
+            self.inner
+                .wireguard_asked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&host_id);
         }
-        self.inner.changed.send_modify(|version| *version += 1);
         Ok(result)
     }
 
