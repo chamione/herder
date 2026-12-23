@@ -3,7 +3,7 @@
 //! claims it, or joins it with an invite.
 
 use herder_client_core::FleetMachine;
-use herder_protocol::Timestamp;
+use herder_protocol::{PersonInfo, Timestamp};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -82,7 +82,8 @@ pub fn AddMachine(ctx: Ctx, done: Callback<()>) -> impl IntoView {
                     Ok(()) => {
                         step.set(Step::Ready);
                         text.set(String::new());
-                        done.run(());
+                        // Signed in, the app may already have left this page.
+                        done.try_run(());
                     }
                     Err(err) => step.set(Step::Failed(err)),
                 }
@@ -230,7 +231,8 @@ pub fn AddMachine(ctx: Ctx, done: Callback<()>) -> impl IntoView {
 }
 
 /// Claims a fresh daemon at `target` as its first owner, with its claim `code` (as the
-/// `herder://own` link carries it, or typed) and a new passkey for the person's name.
+/// `herder://own` link carries it, or typed): with the passkey the person's machines know them
+/// by when this browser is on one, else with a new passkey for their name.
 // screen: claim
 #[component]
 fn Claim(
@@ -243,9 +245,14 @@ fn Claim(
     let code = RwSignal::new(code);
     let name = RwSignal::new(String::new());
     let step = RwSignal::new(Step::Ready);
+    let (me, fresh) = known_me(&ctx);
     let claim = move |_| {
+        let me = me
+            .get_untracked()
+            .flatten()
+            .filter(|_| !fresh.get_untracked());
         let (code, name) = (code.get().trim().to_owned(), name.get().trim().to_owned());
-        if code.is_empty() || name.is_empty() {
+        if code.is_empty() || (name.is_empty() && me.is_none()) {
             step.set(Step::Failed(
                 "Give the claim code and your name.".to_owned(),
             ));
@@ -257,10 +264,11 @@ fn Claim(
         step.set(Step::Working("Claiming…"));
         let (ctx, target) = (ctx.clone(), target.clone());
         spawn_local(async move {
-            match sign_in::claim(&ctx, target, code, name).await {
+            match sign_in::claim(&ctx, target, code, name, me).await {
                 Ok(()) => {
                     step.set(Step::Ready);
-                    done.run(());
+                    // Signed in, the app may already have left this page.
+                    done.try_run(());
                 }
                 Err(err) => step.set(Step::Failed(err)),
             }
@@ -270,11 +278,21 @@ fn Claim(
         Some(machine) => format!("Claim {machine}"),
         None => "Claim this machine".to_owned(),
     };
+    let reusing = move || me.get().flatten().is_some() && !fresh.get();
     view! {
         <section class="sub-form">
             <h2>{title}</h2>
             <p class="secondary-text">
-                "You become its owner, with a new passkey. The code is the one its terminal shows."
+                {move || match me.get().flatten().filter(|_| !fresh.get()) {
+                    Some(me) => format!(
+                        "You become its owner as {}, with the passkey your machines know you by. \
+                         The code is the one its terminal shows.",
+                        me.name
+                    ),
+                    None => "You become its owner, with a new passkey. The code is the one its \
+                             terminal shows."
+                        .to_owned(),
+                }}
             </p>
             <label for="claim-code">"Claim code"</label>
             <input
@@ -284,29 +302,61 @@ fn Claim(
                 prop:value=move || code.get()
                 on:input=move |ev| code.set(event_target_value(&ev))
             />
-            <label for="claim-name">"Your name"</label>
-            <input
-                id="claim-name"
-                autocomplete="name"
-                prop:value=move || name.get()
-                on:input=move |ev| name.set(event_target_value(&ev))
-            />
+            <Show when=move || !reusing()>
+                <label for="claim-name">"Your name"</label>
+                <input
+                    id="claim-name"
+                    autocomplete="name"
+                    prop:value=move || name.get()
+                    on:input=move |ev| name.set(event_target_value(&ev))
+                />
+            </Show>
             <div class="actions">
                 <button class="primary" data-action="claim-now" on:click=claim>
-                    "Claim with a new passkey"
+                    {move || if reusing() { "Claim with your passkey" } else { "Claim with a new passkey" }}
                 </button>
             </div>
+            <PasskeyChoice me=me fresh=fresh />
             <StepView step=step />
         </section>
     }
 }
 
-/// Joins the machines of a `herder://invite` link as the person's name, with a new passkey.
+/// You as this browser's machines know you, once asked (`None` until then), and whether the
+/// person chose a new passkey over it.
+fn known_me(ctx: &Ctx) -> (RwSignal<Option<Option<PersonInfo>>>, RwSignal<bool>) {
+    let me = RwSignal::new(None);
+    let fresh = RwSignal::new(false);
+    let ctx = ctx.clone();
+    spawn_local(async move {
+        let known = sign_in::known_me(&ctx).await;
+        me.try_set(Some(known));
+    });
+    (me, fresh)
+}
+
+/// The other way, for someone whose machines know them: a new passkey, or back to theirs.
+#[component]
+fn PasskeyChoice(me: RwSignal<Option<Option<PersonInfo>>>, fresh: RwSignal<bool>) -> impl IntoView {
+    move || {
+        me.get().flatten().map(|_| {
+            view! {
+                <button class="link" data-action="other-passkey" on:click=move |_| fresh.update(|f| *f = !*f)>
+                    {move || if fresh.get() { "Use the passkey you have" } else { "Use a new passkey instead" }}
+                </button>
+            }
+        })
+    }
+}
+
+/// Joins the machines of a `herder://invite` link: with the passkey the person's machines
+/// know them by when this browser is on one, else as their name with a new passkey.
 // screen: join-invite
 #[component]
 fn JoinInvite(ctx: Ctx, invite: InviteLink, done: Callback<()>) -> impl IntoView {
     let name = RwSignal::new(String::new());
     let step = RwSignal::new(Step::Ready);
+    let (me, fresh) = known_me(&ctx);
     let names: Vec<String> = invite
         .machines
         .iter()
@@ -321,8 +371,12 @@ fn JoinInvite(ctx: Ctx, invite: InviteLink, done: Callback<()>) -> impl IntoView
     let by = invite.by.clone().unwrap_or_else(|| "Someone".to_owned());
     let summary = format!("{by} invited you to {} as {role}.", names.join(", "));
     let join = move |_| {
+        let me = me
+            .get_untracked()
+            .flatten()
+            .filter(|_| !fresh.get_untracked());
         let name = name.get().trim().to_owned();
-        if name.is_empty() {
+        if name.is_empty() && me.is_none() {
             step.set(Step::Failed(
                 "Give your name, as others will see it.".to_owned(),
             ));
@@ -334,31 +388,48 @@ fn JoinInvite(ctx: Ctx, invite: InviteLink, done: Callback<()>) -> impl IntoView
         step.set(Step::Working("Joining…"));
         let (ctx, invite) = (ctx.clone(), invite.clone());
         spawn_local(async move {
-            match sign_in::join(&ctx, invite, name).await {
+            match sign_in::join(&ctx, invite, name, me).await {
                 Ok(()) => {
                     step.set(Step::Ready);
-                    done.run(());
+                    // Signed in, the app may already have left this page.
+                    done.try_run(());
                 }
                 Err(err) => step.set(Step::Failed(err)),
             }
         });
     };
+    let reusing = move || me.get().flatten().is_some() && !fresh.get();
     view! {
         <section class="sub-form">
             <h2>"Accept the invite"</h2>
             <p class="secondary-text">{summary}</p>
-            <label for="join-name">"Your name"</label>
-            <input
-                id="join-name"
-                autocomplete="name"
-                prop:value=move || name.get()
-                on:input=move |ev| name.set(event_target_value(&ev))
-            />
+            <Show
+                when=move || !reusing()
+                fallback=move || {
+                    view! {
+                        <p class="secondary-text">
+                            {move || me.get().flatten().map(|me| format!(
+                                "You join as {}, with the passkey your machines know you by.",
+                                me.name
+                            ))}
+                        </p>
+                    }
+                }
+            >
+                <label for="join-name">"Your name"</label>
+                <input
+                    id="join-name"
+                    autocomplete="name"
+                    prop:value=move || name.get()
+                    on:input=move |ev| name.set(event_target_value(&ev))
+                />
+            </Show>
             <div class="actions">
                 <button class="primary" data-action="join" on:click=join>
-                    "Join with a new passkey"
+                    {move || if reusing() { "Join with your passkey" } else { "Join with a new passkey" }}
                 </button>
             </div>
+            <PasskeyChoice me=me fresh=fresh />
             <StepView step=step />
         </section>
     }

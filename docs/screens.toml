@@ -605,28 +605,28 @@ id = "people"
 name = "People"
 apple = "PeopleView"
 linux = { todo = "P26.50" }
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/people_view.rs:PeopleSection"
 
 [[screen]]
 id = "person"
 name = "A person's sheet"
 apple = "PersonSheet"
 linux = { todo = "P26.50" }
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/people_view.rs:PersonSheet"
 
 [[screen]]
 id = "people-page"
 name = "A machine's people"
 apple = "PeoplePage"
 linux = { todo = "P26.50" }
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/people_view.rs:PeoplePage"
 
 [[screen]]
 id = "invite"
 name = "Invite"
 apple = "InviteSheet"
 linux = { todo = "P26.50" }
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/people_view.rs:InviteSheet"
 
 [[screen]]
 id = "join-invite"
@@ -640,35 +640,35 @@ id = "you"
 name = "You"
 apple = "YouPage"
 linux = { todo = "P26.51" }
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/you.rs:YouPage"
 
 [[screen]]
 id = "passkey"
 name = "A passkey's sheet"
 apple = "PasskeySheet"
 linux = { todo = "P26.51" }
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/you.rs:PasskeySheet"
 
 [[screen]]
 id = "add-passkey"
 name = "Add a passkey"
 apple = "AddPasskeySheet"
 linux = { todo = "P26.51" }
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/you.rs:AddPasskeySheet"
 
 [[screen]]
 id = "recovery"
 name = "Recovery"
 apple = "RecoveryPage"
 linux = { todo = "P26.51" }
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/you.rs:RecoveryPage"
 
 [[screen]]
 id = "add-device"
 name = "Add › A device of yours (waiting for your new device)"
 apple = "AddDeviceSheet"
 linux = "linux/src/add_device.rs:add_device"
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/you.rs:AddDeviceSheet"
 
 [[screen]]
 id = "nearby-request"
@@ -689,28 +689,28 @@ id = "approve"
 name = "Approve a machine, or a terminal or browser sign-in"
 apple = "ApprovalSheet"
 linux = { todo = "P26.51" }
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/approve.rs:ApprovalCard"
 
 [[screen]]
 id = "approve-link"
 name = "Approve from a link"
 apple = "ApproveSheet"
 linux = { todo = "P26.51" }
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/approve.rs:ApprovePage"
 
 [[screen]]
 id = "approve-browser"
 name = "Approve a browser"
 apple = "BrowserApproveSheet"
 linux = { todo = "P26.51" }
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/approve.rs:BrowserApproveSheet"
 
 [[screen]]
 id = "action-request"
 name = "A passkey-less device's request"
 apple = "ActionRequestSheet"
 linux = { todo = "P26.51" }
-web = { todo = "P40.8" }
+web = "crates/herder-web/src/approve.rs:ActionRequests"
 
 [[screen]]
 id = "claim"

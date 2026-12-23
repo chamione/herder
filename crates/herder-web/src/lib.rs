@@ -9,8 +9,9 @@
 //! ([`accounts`]), a
 //! session's transcript as folded from its events ([`session`]), the agent's Markdown
 //! ([`markdown`]), what starting a session picks ([`starting`]), the terminal emulator
-//! ([`term`]), integrations and bots ([`integrations`]), skills ([`skills`]) and keyboard
-//! shortcuts ([`shortcuts`]), which unit tests cover.
+//! ([`term`]), integrations and bots ([`integrations`]), skills ([`skills`]), keyboard
+//! shortcuts ([`shortcuts`]) and the fleet's people, devices and passkeys ([`people`]),
+//! which unit tests cover.
 
 pub mod accounts;
 pub mod fleet;
@@ -21,6 +22,7 @@ pub mod lists;
 pub mod machine;
 pub mod markdown;
 pub mod paste;
+pub mod people;
 pub mod session;
 pub mod shortcuts;
 pub mod skills;
@@ -31,6 +33,8 @@ pub mod transcript;
 #[cfg(target_arch = "wasm32")]
 mod app;
 #[cfg(target_arch = "wasm32")]
+mod approve;
+#[cfg(target_arch = "wasm32")]
 mod artifacts;
 #[cfg(target_arch = "wasm32")]
 mod board;
@@ -38,6 +42,8 @@ mod board;
 mod composer;
 #[cfg(target_arch = "wasm32")]
 mod fetch;
+#[cfg(target_arch = "wasm32")]
+mod fleet_people;
 #[cfg(target_arch = "wasm32")]
 mod folder_browser;
 #[cfg(target_arch = "wasm32")]
@@ -58,6 +64,8 @@ mod machine_view;
 mod new_session;
 #[cfg(target_arch = "wasm32")]
 mod passkey;
+#[cfg(target_arch = "wasm32")]
+mod people_view;
 #[cfg(target_arch = "wasm32")]
 mod providers_view;
 #[cfg(target_arch = "wasm32")]
@@ -84,6 +92,8 @@ mod splash;
 mod terminal;
 #[cfg(target_arch = "wasm32")]
 mod welcome;
+#[cfg(target_arch = "wasm32")]
+mod you;
 
 #[cfg(target_arch = "wasm32")]
 pub use app::{App, start};

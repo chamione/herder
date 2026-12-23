@@ -1,10 +1,12 @@
 //! Signing this browser in to machines: with a passkey, with a code another device approves,
-//! by claiming a fresh daemon, or by accepting an invite. Each saves the machines it signs in
-//! to in the browser's profile, which the window then lists.
+//! by claiming a fresh daemon, or by accepting an invite, with the passkey the person's
+//! machines know them by or a new one. Each saves the machines it signs in to in the browser's
+//! profile, which the window then lists.
 
 use herder_client_core::{Error, FleetMachine};
 use herder_protocol::{
-    CommandBody, CommandResult, NewPerson, PersonPasskey, SignIn, SignInRefusal, Timestamp,
+    CommandBody, CommandResult, NewPerson, PasskeyChallenge, PersonInfo, PersonPasskey, SignIn,
+    SignInRefusal, Timestamp,
 };
 
 use crate::app::Ctx;
@@ -65,25 +67,70 @@ pub async fn with_code(
         .map_err(describe)
 }
 
-/// Claims the fresh daemon at `target` with its `code`, as `name` with a new passkey.
+/// You as the machines this browser is signed in to know you, with your passkeys; none for a
+/// browser that is on no machine yet, or that no machine knows by a passkey.
+pub async fn known_me(ctx: &Ctx) -> Option<PersonInfo> {
+    let machines = ctx.client.machines();
+    let me = crate::people::me(&machines)?;
+    let (people, _) = crate::fleet_people::list(ctx).await;
+    crate::fleet_people::known(&people, Some(&me))
+}
+
+/// `me`, with the passkey your machines know you by signing `challenge`, as a machine takes an
+/// owner or a member who has one: never a new person.
+async fn existing(
+    ctx: &Ctx,
+    me: &PersonInfo,
+    mut challenge: PasskeyChallenge,
+) -> Result<NewPerson, String> {
+    challenge.allow_credentials = me
+        .passkeys
+        .iter()
+        .map(|key| key.credential_id.clone())
+        .collect();
+    let assertion = ctx.passkeys.sign(challenge).await?;
+    let key = me
+        .passkeys
+        .iter()
+        .find(|key| key.credential_id == assertion.id)
+        .ok_or("That passkey is not the one your machines know you by.")?
+        .clone();
+    Ok(NewPerson {
+        name: me.name.clone(),
+        passkey: PersonPasskey::Existing {
+            person_id: me.person_id.clone(),
+            key,
+            assertion,
+        },
+    })
+}
+
+/// Claims the fresh daemon at `target` with its `code`: as `me`, with the passkey your
+/// machines know you by, when there is one; else as `name` with a new passkey.
 pub async fn claim(
     ctx: &Ctx,
     target: FleetMachine,
     code: String,
     name: String,
+    me: Option<PersonInfo>,
 ) -> Result<(), String> {
     let pending = ctx
         .client
         .sign_in(target.hosts, target.fingerprint, Vec::new())
         .await
         .map_err(describe)?;
-    let creation = pending
-        .registration()
-        .ok_or("This machine has an owner already: sign in instead.")?;
-    let registration = ctx.passkeys.create(creation, name.clone()).await?;
-    let person = NewPerson {
-        name,
-        passkey: PersonPasskey::Register { registration },
+    let person = match &me {
+        Some(me) => existing(ctx, me, pending.challenge()).await?,
+        None => {
+            let creation = pending
+                .registration()
+                .ok_or("This machine has an owner already: sign in instead.")?;
+            let registration = ctx.passkeys.create(creation, name.clone()).await?;
+            NewPerson {
+                name,
+                passkey: PersonPasskey::Register { registration },
+            }
+        }
     };
     pending
         .finish(SignIn::ClaimOwnership {
@@ -96,16 +143,33 @@ pub async fn claim(
         .map_err(describe)
 }
 
-/// Joins every machine of `invite` as `name`: the first with a new passkey, the rest with
-/// that same passkey, as the first machine lists it.
-pub async fn join(ctx: &Ctx, invite: InviteLink, name: String) -> Result<(), String> {
-    let mut me: Option<(herder_protocol::PersonInfo, herder_protocol::PasskeyKey)> = None;
+/// Joins every machine of `invite`: as `known`, with the passkey your machines know you by,
+/// when there is one; else as `name`, the first with a new passkey and the rest with that same
+/// passkey, as the first machine lists it.
+pub async fn join(
+    ctx: &Ctx,
+    invite: InviteLink,
+    name: String,
+    known: Option<PersonInfo>,
+) -> Result<(), String> {
+    let mut me: Option<(PersonInfo, herder_protocol::PasskeyKey)> = None;
     for machine in invite.machines {
         let pending = ctx
             .client
             .sign_in(machine.hosts, machine.fingerprint, Vec::new())
             .await
             .map_err(describe)?;
+        if let Some(known) = &known {
+            let person = existing(ctx, known, pending.challenge()).await?;
+            pending
+                .finish(SignIn::AcceptInvite {
+                    invite: machine.invite,
+                    person,
+                })
+                .await
+                .map_err(describe)?;
+            continue;
+        }
         let person = match &me {
             None => {
                 let creation = pending
@@ -174,7 +238,7 @@ fn known(ctx: &Ctx, target: &FleetMachine) -> bool {
 }
 
 /// What went wrong, in words that say what to do.
-fn describe(err: Error) -> String {
+pub fn describe(err: Error) -> String {
     match err {
         Error::SignInRefused { refusal, .. } => match refusal {
             SignInRefusal::OtherPasskey { passkeys } => {

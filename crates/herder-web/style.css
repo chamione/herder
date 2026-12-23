@@ -400,6 +400,9 @@ button.link {
   width: 100%;
   max-width: var(--content-max);
   margin: 0 auto;
+  /* The page scrolls; what is on it keeps its height, as a card that hides its overflow
+     would otherwise give it up to a long page below. */
+  flex-shrink: 0;
 }
 
 .empty {
