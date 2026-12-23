@@ -110,10 +110,10 @@ jobs:
   ios-build:
     name: ios-build
     needs: [key, bindings]
-    # Also when the bindings job is skipped on a cache hit; not when it was cancelled (as when
-    # no macOS runner picks it up), which left nothing to restore and failed each job here on
-    # the cache miss.
-    if: ${{ !failure() && !cancelled() && needs.bindings.result != 'cancelled' && github.base_ref != 'ds-1-foundation' }}
+    # Only with bindings to restore: built just now, or in the cache already, which skips that
+    # job. scripts/apple-jobs.py checks each job here for it: `result != 'cancelled'` holds for
+    # a job no macOS runner took, and each job here then took a runner to fail on the cache miss.
+    if: ${{ !cancelled() && (needs.bindings.result == 'success' || needs.key.outputs.hit == 'true') && github.base_ref != 'ds-1-foundation' }}
     runs-on: ${{ vars.MAC_RUNNER != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.MAC_RUNNER) || 'macos-latest' }}
     timeout-minutes: 45
     steps:
@@ -339,7 +339,7 @@ jobs:
   watch:
     name: watch
     needs: [key, bindings]
-    if: ${{ !failure() && !cancelled() && needs.bindings.result != 'cancelled' && github.base_ref != 'ds-1-foundation' }}
+    if: ${{ !cancelled() && (needs.bindings.result == 'success' || needs.key.outputs.hit == 'true') && github.base_ref != 'ds-1-foundation' }}
     runs-on: ${{ vars.MAC_RUNNER != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.MAC_RUNNER) || 'macos-latest' }}
     timeout-minutes: 45
     steps:
@@ -425,7 +425,7 @@ jobs:
   ios-device:
     name: ios-device
     needs: [key, bindings]
-    if: ${{ !failure() && !cancelled() && needs.bindings.result != 'cancelled' && github.event_name == 'push' }}
+    if: ${{ !cancelled() && (needs.bindings.result == 'success' || needs.key.outputs.hit == 'true') && github.event_name == 'push' }}
     runs-on: ${{ vars.MAC_RUNNER != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.MAC_RUNNER) || 'macos-latest' }}
     timeout-minutes: 45
     steps:
@@ -458,7 +458,7 @@ jobs:
     # The slow UI and perf jobs hold macOS runners PRs queue for: they run on main, by hand,
     # and on a PR labelled `full-ci`.
     if: >-
-      ${{ !failure() && !cancelled() && needs.bindings.result != 'cancelled' && (github.event_name != 'pull_request' ||
+      ${{ !cancelled() && (needs.bindings.result == 'success' || needs.key.outputs.hit == 'true') && (github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: ${{ vars.MAC_RUNNER != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.MAC_RUNNER) || 'macos-latest' }}
     timeout-minutes: 45
@@ -514,10 +514,10 @@ jobs:
   macos:
     name: macos
     needs: [key, bindings]
-    # Also when the bindings job is skipped on a cache hit; not when it was cancelled (as when
-    # no macOS runner picks it up), which left nothing to restore and failed each job here on
-    # the cache miss.
-    if: ${{ !failure() && !cancelled() && needs.bindings.result != 'cancelled' }}
+    # Only with bindings to restore: built just now, or in the cache already, which skips that
+    # job. scripts/apple-jobs.py checks each job here for it: `result != 'cancelled'` holds for
+    # a job no macOS runner took, and each job here then took a runner to fail on the cache miss.
+    if: ${{ !cancelled() && (needs.bindings.result == 'success' || needs.key.outputs.hit == 'true') }}
     runs-on: ${{ vars.MAC_RUNNER != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.MAC_RUNNER) || 'macos-latest' }}
     timeout-minutes: 45
     steps:
@@ -592,7 +592,7 @@ jobs:
     # The slow UI and perf jobs hold macOS runners PRs queue for: they run on main, by hand,
     # and on a PR labelled `full-ci`.
     if: >-
-      ${{ !failure() && !cancelled() && needs.bindings.result != 'cancelled' && (github.event_name != 'pull_request' ||
+      ${{ !cancelled() && (needs.bindings.result == 'success' || needs.key.outputs.hit == 'true') && (github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: ${{ vars.MAC_RUNNER != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.MAC_RUNNER) || 'macos-latest' }}
     strategy:
