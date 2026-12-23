@@ -184,8 +184,17 @@ private struct SessionPane: View {
             }
             if let model {
                 #if os(macOS)
+                // The requests stay outside the composer's scroll: in it, a long question's card
+                // took its whole height and scrolled its top, the question, out of view. Here a
+                // card short of room gives way in its own text, as on the iPhone.
+                if asks(model, summary) {
+                    requests(model, summary)
+                        .frame(maxHeight: controlsBudget, alignment: .bottom)
+                        .modifier(ControlsColumn(top: Space.p8, bottom: 0))
+                }
                 ScrollView {
-                    controls(model, summary)
+                    composer(model, summary)
+                        .modifier(ControlsColumn(top: Space.p8, bottom: Space.p12))
                         .frame(maxWidth: .infinity)
                         .fixedSize(horizontal: false, vertical: true)
                         .onGeometryChange(for: CGFloat.self, of: { ceil($0.size.height) }) { height in
@@ -514,19 +523,34 @@ private struct SessionPane: View {
 
     // MARK: Controls
 
-    @ViewBuilder
     private func controls(_ model: SessionModel, _ summary: SessionSummary?) -> some View {
+        VStack(spacing: Space.p8) {
+            requests(model, summary)
+            composer(model, summary)
+        }
+        .modifier(ControlsColumn(top: Space.p8, bottom: Space.p12))
+    }
+
+    /// What the session and its agents ask the user, over the composer.
+    private func requests(_ model: SessionModel, _ summary: SessionSummary?) -> some View {
         VStack(spacing: Space.p8) {
             ChildRequests(fleet: fleet, key: key, open: open)
             if let request = pinned(model, summary) {
                 // The composer takes the user's own answer, as it would with the card gone; each
-                // answer brings in the next question.
+                // answer brings in the next question, and Back the one before.
                 RequestCard(request: request, fleet: fleet, showsSession: false,
                             answersInComposer: readOnly(model, summary) == nil)
                     .id(request.requestId)
                     .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity),
                                             removal: .opacity))
             }
+        }
+        .animation(.smooth(duration: 0.25), value: pinned(model, summary)?.requestId)
+    }
+
+    /// The composer, or why there is none.
+    private func composer(_ model: SessionModel, _ summary: SessionSummary?) -> some View {
+        VStack(spacing: Space.p8) {
             if let readOnly = readOnly(model, summary) {
                 ComposerNote(text: readOnly, symbol: "lock")
                     .frame(minHeight: Theme.rowHeight)
@@ -547,13 +571,6 @@ private struct SessionPane: View {
                 .id(opened)
             }
         }
-        .animation(.smooth(duration: 0.25), value: pinned(model, summary)?.requestId)
-        .frame(maxWidth: SessionColumn.composer)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, SessionColumn.composerMargin)
-        .padding(.top, Space.p8)
-        .padding(.bottom, Space.p12)
-        .background(.ground)
     }
 
     /// The oldest approval, else the oldest question, on any route, as the TUI pins them.
@@ -563,7 +580,8 @@ private struct SessionPane: View {
     }
 
     private func pinned(_ model: SessionModel, _ summary: SessionSummary?) -> PendingRequest? {
-        summary.flatMap { model.pinned($0, userOnly: false) }
+        let held = fleet.heldAnswers(key).map(\.questionId)
+        return summary.flatMap { model.pinned($0, userOnly: false, held: held) }
     }
 
     /// Why the session cannot be driven from here, if it cannot. A host out of reach is not
@@ -572,6 +590,22 @@ private struct SessionPane: View {
         if model.state == .moved { return "Moved to another machine. Read-only here." }
         if !fleet.drivable(key) { return "\(summary?.machine ?? "The machine") is reached only through its hub. Read-only here." }
         return nil
+    }
+}
+
+/// The session's controls in the composer's column, on the ground.
+private struct ControlsColumn: ViewModifier {
+    let top: CGFloat
+    let bottom: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: SessionColumn.composer)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, SessionColumn.composerMargin)
+            .padding(.top, top)
+            .padding(.bottom, bottom)
+            .background(.ground)
     }
 }
 

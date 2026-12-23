@@ -611,6 +611,42 @@ pub fn moment(name: &str) -> (SessionStatus, SessionUpdate) {
             ));
             SessionStatus::NeedsYou
         }
+        "questions" => {
+            bodies.push((
+                40,
+                None,
+                EventBody::TurnStarted {
+                    turn_id: TurnId::new("t2"),
+                },
+            ));
+            for (id, text, choices) in [
+                (
+                    "q1",
+                    "Which heading level should the API page use?",
+                    ["h2 under Reference", "h1, its own page"],
+                ),
+                (
+                    "q2",
+                    "Should the page list the error codes?",
+                    ["Yes, in a table", "No, link to them"],
+                ),
+            ] {
+                bodies.push((
+                    30,
+                    None,
+                    EventBody::QuestionAsked {
+                        question_id: QuestionId::new(id),
+                        turn_id: TurnId::new("t2"),
+                        text: text.to_owned(),
+                        choices: choices.map(str::to_owned).to_vec(),
+                        routed_to: Route::User,
+                        multi_select: false,
+                        reason: None,
+                    },
+                ));
+            }
+            SessionStatus::NeedsYou
+        }
         "long-question" => {
             bodies.push((
                 40,
@@ -1242,6 +1278,38 @@ fn question_screenshots() {
         settle(Duration::from_millis(1200));
         capture(&window.root(), &dir.join(format!("question-{name}.png")));
     }
+}
+
+/// Two questions asked together: the second, with Back after the first was answered, then the
+/// first again, its answer marked: `cargo test -p herder-gtk question_back_screenshots --
+/// --ignored` writes them to `docs/screenshots/linux-question-back/`.
+#[gtk::test]
+#[ignore = "writes the PR's screenshots; needs a display"]
+fn question_back_screenshots() {
+    adw::init().expect("libadwaita initializes");
+    crate::theme::load();
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
+    let dir = out_dir("linux-question-back");
+    let window = MainWindow::new(None);
+    let (status, update) = moment("questions");
+    window.show_machines(&machines(status));
+    let key = SessionKey {
+        host_id: herder_protocol::HostId::new("h1"),
+        session_id: herder_protocol::SessionId::new("s-api"),
+    };
+    window.apply(&key, &update);
+    window.open(&key);
+    window.present();
+    window.set_size(900, 640);
+    settle(Duration::from_millis(800));
+    window.session_view().answer_choice(0);
+    settle(Duration::from_millis(800));
+    capture(&window.root(), &dir.join("second-question.png"));
+    window.session_view().go_back();
+    settle(Duration::from_millis(800));
+    capture(&window.root(), &dir.join("back-to-first.png"));
 }
 
 /// A machine's page over the demo fleet, its sections answered as a machine linked to the

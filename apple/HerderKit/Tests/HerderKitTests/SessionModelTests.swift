@@ -185,6 +185,25 @@ struct SessionModelTests {
         #expect(model.questionRun == 1)
     }
 
+    /// Answers held on this device until the last of a batch: the card asks the next question,
+    /// numbered after them, and with all held, the last held again, for its answer to change.
+    @Test func heldAnswersPassTheirQuestionsOver() throws {
+        var script = Script()
+        func ask(_ id: String) -> EventBody {
+            .questionAsked(questionId: id, turnId: "t1", text: id, choices: ["Red", "Blue"], multiSelect: false, routedTo: .user, reason: nil)
+        }
+        let model = script.model([created(), .turnStarted(turnId: "t1"), ask("q1"), ask("q2"), ask("q3")])
+        let summary = SessionSummary(
+            key: SessionKey(hostId: "h1", sessionId: "s1"), title: "CI", project: "", branch: "", machine: "box",
+            state: model.state, activity: model.activity, age: "now")
+        let first = try #require(model.pinned(summary, userOnly: false))
+        #expect(first.requestId == "q1" && first.step == .init(number: 1, of: 3))
+        let next = try #require(model.pinned(summary, userOnly: false, held: ["q1", "gone"]))
+        #expect(next.requestId == "q2" && next.step == .init(number: 2, of: 3))
+        let last = try #require(model.pinned(summary, userOnly: false, held: ["q1", "q2", "q3"]))
+        #expect(last.requestId == "q3" && last.step == .init(number: 3, of: 3))
+    }
+
     @Test func aMultiSelectQuestionIsPinnedAsOne() throws {
         var script = Script()
         let model = script.model([
