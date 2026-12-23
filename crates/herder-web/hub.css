@@ -153,3 +153,23 @@ button.danger.small {
   gap: 8px;
   margin-left: auto;
 }
+
+/* The Hub area's tabs, over each of its sections. */
+.pane-body > .hub-tabs {
+  /* Other segmented controls fill their row; in the page's column this one keeps its
+     height. */
+  flex: none;
+  display: flex;
+  max-width: var(--content-max);
+}
+
+.hub-tabs .segment {
+  white-space: nowrap;
+  padding: 0 12px;
+}
+
+.hub-tabs .segment[aria-current="page"] {
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px color-mix(in srgb, #000 15%, transparent);
+}

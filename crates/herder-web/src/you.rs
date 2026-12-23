@@ -33,10 +33,15 @@ fn you(ctx: &Ctx, fp: FleetPeople) -> Memo<Option<You>> {
 }
 
 /// The You page: you, your passkeys, your devices with a switch per machine, approving other
-/// devices, and Recovery.
+/// devices, and Recovery. With `devices_only`, the Hub area's Devices: your devices alone.
 // screen: you
 #[component]
-pub fn YouPage(ctx: Ctx, recovery: Callback<()>, approve: Callback<()>) -> impl IntoView {
+pub fn YouPage(
+    ctx: Ctx,
+    recovery: Callback<()>,
+    approve: Callback<()>,
+    #[prop(optional)] devices_only: bool,
+) -> impl IntoView {
     let fp = FleetPeople::follow(&ctx);
     let you = you(&ctx, fp);
     let over = RwSignal::new(None::<Over>);
@@ -53,7 +58,11 @@ pub fn YouPage(ctx: Ctx, recovery: Callback<()>, approve: Callback<()>) -> impl 
             let ctx = page_ctx.clone();
             let why: Vec<String> = failures.into_values().collect();
             return view! {
-                <Callout tone="warning" title="Couldn't load your passkeys" message=why.join("\n")>
+                <Callout
+                    tone="warning"
+                    title=if devices_only { "Couldn't load your devices" } else { "Couldn't load your passkeys" }
+                    message=why.join("\n")
+                >
                     <button class="secondary" on:click=move |_| fp.reload(&ctx)>"Try again"</button>
                 </Callout>
             }
@@ -151,6 +160,38 @@ pub fn YouPage(ctx: Ctx, recovery: Callback<()>, approve: Callback<()>) -> impl 
         } else {
             "Add a second passkey so losing one never locks you out".to_owned()
         };
+        let devices = view! {
+            <section>
+                <SectionHead title="Devices" count=you.devices.len() />
+                <ul class="group">
+                    {devices}
+                    <li class="group-row add">
+                        <button
+                            class="row-main"
+                            data-action="add-device"
+                            on:click=move |_| over.set(Some(Over::AddDevice))
+                        >
+                            <span class="row-icon" aria-hidden="true">"+"</span>
+                            <span class="row-title">"Add a device…"</span>
+                        </button>
+                    </li>
+                </ul>
+                <p class="footnote">
+                    "Turn a machine off to sign that device out of it, and on to let it back in. \
+                     A new machine of yours is on for every device."
+                </p>
+            </section>
+        };
+        if devices_only {
+            return view! {
+                {move || {
+                    error.get().map(|why| view! { <Callout tone="danger" title="Couldn't change that" message=why /> })
+                }}
+                <ConfirmBox confirming=confirming />
+                {devices}
+            }
+            .into_any();
+        }
         view! {
             <header class="you-header">
                 <Avatar name=you.person.name.clone() />
@@ -179,26 +220,7 @@ pub fn YouPage(ctx: Ctx, recovery: Callback<()>, approve: Callback<()>) -> impl 
                     </li>
                 </ul>
             </section>
-            <section>
-                <SectionHead title="Devices" count=you.devices.len() />
-                <ul class="group">
-                    {devices}
-                    <li class="group-row add">
-                        <button
-                            class="row-main"
-                            data-action="add-device"
-                            on:click=move |_| over.set(Some(Over::AddDevice))
-                        >
-                            <span class="row-icon" aria-hidden="true">"+"</span>
-                            <span class="row-title">"Add a device…"</span>
-                        </button>
-                    </li>
-                </ul>
-                <p class="footnote">
-                    "Turn a machine off to sign that device out of it, and on to let it back in. \
-                     A new machine of yours is on for every device."
-                </p>
-            </section>
+            {devices}
             <section>
                 <SectionHead title="Other devices and browsers" />
                 <ul class="group">

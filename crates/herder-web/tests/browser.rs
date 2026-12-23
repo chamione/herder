@@ -392,8 +392,9 @@ async fn an_owner_adds_an_account_through_the_providers_own_login() {
     sign_in(&root, &daemon).await;
     find(&root, "nav.sidebar .machines .reach.online").await;
 
-    // Providers lists the machine's accounts by provider.
-    click(&root, "button[data-action=providers]").await;
+    // Hub › Providers lists the machine's accounts by provider.
+    click(&root, "button[data-action=hub]").await;
+    click(&root, ".hub-tabs button[data-section=providers]").await;
     find_text(
         &root,
         ".provider[data-provider=fake] .session-title",
@@ -1667,6 +1668,85 @@ async fn an_owner_renames_a_project_and_sets_its_setup_command() {
         );
         gloo_timers::future::sleep(Duration::from_millis(50)).await;
     }
+    drop(handle);
+    root.remove();
+}
+
+#[wasm_bindgen_test]
+async fn the_hub_area_holds_devices_machines_and_providers_and_old_places_open_in_it() {
+    let Some(daemon) = daemon() else {
+        wasm_bindgen_test::console_log!("no daemon given: run examples/browser_daemon first");
+        return;
+    };
+    let profile = format!("herder-web-hub-area-{}", js_sys::Date::now());
+    let (root, handle) = mount(&profile, passkeys(daemon.passkey));
+    sign_in(&root, &daemon).await;
+    find(&root, "nav.sidebar .machines .reach.online").await;
+    // One Hub entry: no separate Providers or All machines.
+    assert!(
+        root.query_selector("nav.sidebar button[data-action=providers]")
+            .unwrap()
+            .is_none()
+    );
+    let sidebar = root
+        .query_selector("nav.sidebar")
+        .unwrap()
+        .expect("the sidebar")
+        .text_content()
+        .unwrap_or_default();
+    assert!(!sidebar.contains("All machines"), "{sidebar}");
+    let selected = |section: &'static str| {
+        format!(".hub-tabs button[data-section={section}][aria-current=page]")
+    };
+    click(&root, "nav.sidebar button[data-action=hub]").await;
+    find(&root, &selected("overview")).await;
+
+    // Each tab shows its section.
+    click(&root, ".hub-tabs button[data-section=devices]").await;
+    find(&root, &selected("devices")).await;
+    find(&root, "button[data-action=add-device]").await;
+    assert!(
+        root.query_selector("button[data-action=add-passkey]")
+            .unwrap()
+            .is_none()
+    );
+    click(&root, ".hub-tabs button[data-section=machines]").await;
+    find(&root, &selected("machines")).await;
+    click(&root, ".hub-tabs button[data-section=providers]").await;
+    find(&root, &selected("providers")).await;
+    find_text(
+        &root,
+        ".provider[data-provider=fake] .session-title",
+        "Account 1",
+    )
+    .await;
+
+    // The old places open inside it, under their tab: an account's page, the Machines
+    // shortcut, a machine's page, and Add machine.
+    click(&root, ".provider[data-provider=fake] button.task-row").await;
+    find(&root, ".account-page").await;
+    find(&root, &selected("providers")).await;
+    click(&root, "button[data-action=board]").await;
+    gone(&root, ".hub-tabs").await;
+    press("2");
+    find(&root, &selected("machines")).await;
+    find(&root, "nav.sidebar button[data-action=hub].selected").await;
+    click(&root, "nav.sidebar .machines button[data-host]").await;
+    find(&root, ".machine-page").await;
+    find(&root, &selected("machines")).await;
+    assert!(
+        root.query_selector("nav.sidebar button[data-action=hub].selected")
+            .unwrap()
+            .is_none(),
+        "only the machine's own row is marked"
+    );
+    click(&root, "nav.sidebar button[data-action=add-machine]").await;
+    find(&root, "textarea#paste").await;
+    find(&root, &selected("machines")).await;
+    // And You keeps its own devices too.
+    click(&root, "nav.sidebar button[data-action=you]").await;
+    find(&root, "button[data-action=add-passkey]").await;
+    gone(&root, ".hub-tabs").await;
     drop(handle);
     root.remove();
 }

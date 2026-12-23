@@ -55,6 +55,8 @@ mod fleet_people;
 #[cfg(target_arch = "wasm32")]
 mod folder_browser;
 #[cfg(target_arch = "wasm32")]
+mod hub_area;
+#[cfg(target_arch = "wasm32")]
 mod hub_page_view;
 #[cfg(target_arch = "wasm32")]
 mod hub_view;

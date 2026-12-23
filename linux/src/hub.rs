@@ -1,6 +1,8 @@
-//! Hub, as the Mac app's: what needs you, each with its fix; each hub with the machines that
-//! sync to it under it, then the machines that sync to none; each hub's remote access; the
-//! updates that are out, and your devices. A hub's page and a machine's are a click away.
+//! Hub, as the Mac app's, in four sections ([`Section`]). **Overview**: what needs you, each
+//! with its fix; each hub; each hub's remote access; the updates that are out; and what the
+//! other sections hold. **Devices**: your devices. **Machines**: each hub with the machines
+//! that sync to it under it, then the machines that sync to none. **Providers**: each
+//! machine's provider accounts. A hub's page and a machine's are a click away.
 //! Its one **Add** asks what to add: **A device of yours** shows the link of every machine for
 //! it ([`crate::add_device`]); **A machine** signs this device in, as [`crate::machines`] does.
 
@@ -16,6 +18,7 @@ use herder_protocol::{
     WireGuardSettings,
 };
 
+use crate::design;
 use crate::directory::Directory;
 use crate::hub_page;
 use crate::machine_page::Sections;
@@ -410,6 +413,95 @@ pub struct HubPage {
     add_device: adw::ActionRow,
 }
 
+/// `count` of `one` or `many`.
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// A row that opens something: its title and second line, `icon` before and a chevron after.
+fn opening_row(title: &str, subtitle: &str, icon: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(glib::markup_escape_text(title))
+        .subtitle(glib::markup_escape_text(subtitle))
+        .activatable(true)
+        .build();
+    row.add_prefix(&design::mark(Some(icon), ""));
+    row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    row
+}
+
+/// A section's mark, as Overview lists it.
+fn section_icon(section: Section) -> &'static str {
+    match section {
+        Section::Overview => "go-home-symbolic",
+        Section::Devices => "phone-symbolic",
+        Section::Machines => "network-server-symbolic",
+        Section::Providers => "dialog-password-symbolic",
+    }
+}
+
+/// Hub's sections, as its switcher names them: one place for what the hub holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Section {
+    #[default]
+    Overview,
+    Devices,
+    Machines,
+    Providers,
+}
+
+impl Section {
+    pub const ALL: [Section; 4] = [
+        Section::Overview,
+        Section::Devices,
+        Section::Machines,
+        Section::Providers,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Section::Overview => "Overview",
+            Section::Devices => "Devices",
+            Section::Machines => "Machines",
+            Section::Providers => "Providers",
+        }
+    }
+}
+
+/// One machine's provider accounts, as Providers lists them. A machine's proxy to its hub's
+/// logins is left out: those logins are listed once, under the hub that holds them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderAccounts {
+    pub host_id: HostId,
+    pub machine: String,
+    /// Each account's label, then its provider and login.
+    pub accounts: Vec<(String, String)>,
+}
+
+/// The provider accounts of `machines`, machine by machine, the ones with none left out.
+pub fn provider_accounts(machines: &[Machine]) -> Vec<ProviderAccounts> {
+    machines
+        .iter()
+        .filter_map(|machine| {
+            let accounts: Vec<(String, String)> = machine
+                .accounts
+                .iter()
+                .filter(|account| !account.hub_proxy)
+                .map(|account| {
+                    let mut about = vec![account.provider.as_str().to_owned()];
+                    about.extend(account.email.clone());
+                    (account.label.clone(), about.join(" · "))
+                })
+                .collect();
+            (!accounts.is_empty()).then(|| ProviderAccounts {
+                host_id: machine.host_id.clone(),
+                machine: machine.name.clone(),
+                accounts,
+            })
+        })
+        .collect()
+}
+
 /// What Hub's one Add adds, asked in plain words: a device of yours, which signs in as you to
 /// every machine, or a machine that runs agents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -450,6 +542,10 @@ type Drawn = (Structure, Vec<String>, String);
 #[derive(Default)]
 struct HubState {
     all: Vec<Machine>,
+    /// The section shown.
+    section: Section,
+    /// The switcher's buttons, by section.
+    switcher: Vec<(Section, gtk::ToggleButton)>,
     /// What the page draws, as last drawn.
     drawn: Option<Drawn>,
     groups: Vec<adw::PreferencesGroup>,
@@ -517,8 +613,26 @@ impl HubPage {
         header.pack_start(&titles);
         header.pack_end(&add);
         let page = adw::PreferencesPage::new();
+        let switcher = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        switcher.add_css_class("linked");
+        switcher.set_halign(gtk::Align::Center);
+        switcher.set_margin_top(6);
+        switcher.set_margin_bottom(6);
+        let mut buttons: Vec<(Section, gtk::ToggleButton)> = Vec::new();
+        for section in Section::ALL {
+            let button = gtk::ToggleButton::builder()
+                .label(section.title())
+                .active(section == Section::Overview)
+                .build();
+            if let Some((_, first)) = buttons.first() {
+                button.set_group(Some(first));
+            }
+            switcher.append(&button);
+            buttons.push((section, button));
+        }
         let root = adw::ToolbarView::new();
         root.add_top_bar(&header);
+        root.add_top_bar(&switcher);
         root.set_content(Some(&page));
         let nav = adw::NavigationView::new();
         nav.add(
@@ -538,6 +652,15 @@ impl HubPage {
             add_device: rows[0].1.clone(),
         };
         this.add_device.set_sensitive(false);
+        for (section, button) in &buttons {
+            let (shower, section) = (this.clone(), *section);
+            button.connect_toggled(move |button| {
+                if button.is_active() {
+                    shower.show_section(section);
+                }
+            });
+        }
+        this.state.borrow_mut().switcher = buttons;
         let opener = this.clone();
         this.sections
             .set_open_hub(Rc::new(move |hub: &HostId| opener.open(hub)));
@@ -638,6 +761,29 @@ impl HubPage {
         });
     }
 
+    /// Shows `section`, as its switcher button does: Hub's old places open the one that holds
+    /// them now.
+    pub fn show_section(&self, section: Section) {
+        let button = {
+            let mut state = self.state.borrow_mut();
+            if state.section == section {
+                return;
+            }
+            state.section = section;
+            // Drawn again, as the section asks.
+            state.drawn = None;
+            state
+                .switcher
+                .iter()
+                .find(|(shown, _)| *shown == section)
+                .map(|(_, button)| button.clone())
+        };
+        if let Some(button) = button.filter(|button| !button.is_active()) {
+            button.set_active(true);
+        }
+        self.refresh();
+    }
+
     /// Back to Hub from a machine's page.
     pub fn pop_to_root(&self) {
         self.nav.pop_to_tag("hub");
@@ -710,15 +856,25 @@ impl HubPage {
             .chain(&left)
             .map(|machine| self.machines.failure(&machine.fingerprint))
             .collect();
+        let section = self.state.borrow().section;
+        let providers = provider_accounts(&machines);
         let drawn = (
             structure,
             cards,
-            format!("{problems:?} {directory:?} {left:?} {failures:?}"),
+            format!("{section:?} {problems:?} {directory:?} {left:?} {failures:?} {providers:?}"),
         );
         if self.state.borrow().drawn.as_ref() == Some(&drawn) {
             return;
         }
-        self.draw(&drawn.0, &left, &reaches, &problems, directory.as_ref());
+        self.draw(
+            section,
+            &drawn.0,
+            &left,
+            &reaches,
+            &problems,
+            directory.as_ref(),
+            &providers,
+        );
         self.state.borrow_mut().drawn = Some(drawn);
     }
 
@@ -1033,18 +1189,49 @@ impl HubPage {
         });
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what one section draws comes from refresh, each part named"
+    )]
     fn draw(
+        &self,
+        section: Section,
+        structure: &Structure,
+        left: &[FleetMachine],
+        reaches: &[Reach],
+        problems: &[Problem],
+        directory: Option<&Directory>,
+        providers: &[ProviderAccounts],
+    ) {
+        let groups = std::mem::take(&mut self.state.borrow_mut().groups);
+        for group in groups {
+            self.page.remove(&group);
+        }
+        let groups = match section {
+            Section::Overview => {
+                self.overview(structure, left, reaches, problems, directory, providers)
+            }
+            Section::Devices => vec![self.devices(directory)],
+            Section::Machines => self.machine_groups(structure, left),
+            Section::Providers => vec![self.providers(providers)],
+        };
+        for group in &groups {
+            self.page.add(group);
+        }
+        self.state.borrow_mut().groups = groups;
+    }
+
+    /// Overview: what needs you, the machines this device isn't signed in to, each hub, what
+    /// the other sections hold, remote access and the updates.
+    fn overview(
         &self,
         structure: &Structure,
         left: &[FleetMachine],
         reaches: &[Reach],
         problems: &[Problem],
         directory: Option<&Directory>,
-    ) {
-        let groups = std::mem::take(&mut self.state.borrow_mut().groups);
-        for group in groups {
-            self.page.remove(&group);
-        }
+        providers: &[ProviderAccounts],
+    ) -> Vec<adw::PreferencesGroup> {
         let mut groups = Vec::new();
         let fixer = self.clone();
         let fix: Rc<dyn Fn(&Fix)> = Rc::new(move |fix: &Fix| fixer.fix(fix));
@@ -1053,6 +1240,112 @@ impl HubPage {
         if !needing.is_empty() {
             groups.push(needs_you::section(&needing, &fix));
         }
+        // A sign-in that didn't finish stays in sight, with its Try again, not only under
+        // Machines.
+        let unsigned: Vec<&FleetMachine> = structure
+            .hubs
+            .iter()
+            .flat_map(|hub| &hub.unsigned)
+            .chain(left)
+            .collect();
+        if !unsigned.is_empty() {
+            let group = adw::PreferencesGroup::builder()
+                .title("Not signed in")
+                .description("This computer isn’t signed in to these yet.")
+                .build();
+            for machine in unsigned {
+                group.add(&self.unsigned_row(machine));
+            }
+            groups.push(group);
+        }
+        if !structure.hubs.is_empty() {
+            let group = design::group(
+                if structure.hubs.len() == 1 {
+                    "This hub"
+                } else {
+                    "Hubs"
+                },
+                None,
+            );
+            for hub in &structure.hubs {
+                group.add(&self.hub_row(hub));
+            }
+            groups.push(group);
+        }
+        // Every row Machines lists: the hubs, theirs, those not signed in, and the others.
+        let machines: usize = structure
+            .hubs
+            .iter()
+            .map(|hub| 1 + hub.machines.len() + hub.unsigned.len())
+            .sum::<usize>()
+            + left.len()
+            + structure.others.len();
+        // Until the machines list their people, the devices are not known: no count is made up.
+        let devices = directory.map(|d| d.devices.len());
+        let accounts: usize = providers.iter().map(|p| p.accounts.len()).sum();
+        let held = design::group(
+            match structure.hubs.len() {
+                0 => "Everything here",
+                1 => "In this hub",
+                _ => "In your hubs",
+            },
+            None,
+        );
+        for (section, count) in [
+            (
+                Section::Devices,
+                devices.map_or_else(
+                    || "Yours, and adding one".to_owned(),
+                    |devices| plural(devices, "device", "devices"),
+                ),
+            ),
+            (Section::Machines, plural(machines, "machine", "machines")),
+            (Section::Providers, plural(accounts, "account", "accounts")),
+        ] {
+            let row = opening_row(section.title(), &count, section_icon(section));
+            let page = self.clone();
+            row.connect_activated(move |_| page.show_section(section));
+            held.add(&row);
+        }
+        groups.push(held);
+        groups.push(self.remote_group(structure, reaches));
+        if !updates.is_empty() {
+            groups.push(needs_you::updates(&updates, &fix));
+        }
+        groups
+    }
+
+    /// Devices: yours, and adding one.
+    fn devices(&self, directory: Option<&Directory>) -> adw::PreferencesGroup {
+        let group = match directory.filter(|d| !d.devices.is_empty()) {
+            Some(directory) => needs_you::devices(directory),
+            None => design::group("Your devices", None),
+        };
+        let add = adw::ActionRow::builder()
+            .title("Add a device…")
+            .subtitle("A phone, a browser or another computer")
+            .activatable(true)
+            .build();
+        // Greyed while Add's A device of yours is, as it changes.
+        self.add_device
+            .bind_property("sensitive", &add, "sensitive")
+            .sync_create()
+            .build();
+        add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+        let page = self.clone();
+        add.connect_activated(move |_| page.add(AddChoice::Device));
+        group.add(&add);
+        group
+    }
+
+    /// Machines: each hub with the machines that sync to it, those not signed in, then the
+    /// machines that sync to none.
+    fn machine_groups(
+        &self,
+        structure: &Structure,
+        left: &[FleetMachine],
+    ) -> Vec<adw::PreferencesGroup> {
+        let mut groups = Vec::new();
         for (index, hub) in structure.hubs.iter().enumerate() {
             let group = adw::PreferencesGroup::new();
             if index == 0 {
@@ -1099,17 +1392,31 @@ impl HubPage {
             }
             groups.push(group);
         }
-        groups.push(self.remote_group(structure, reaches));
-        if !updates.is_empty() {
-            groups.push(needs_you::updates(&updates, &fix));
+        groups
+    }
+
+    /// Providers: each machine's accounts; a row opens its machine's page, where they are
+    /// added and removed.
+    fn providers(&self, providers: &[ProviderAccounts]) -> adw::PreferencesGroup {
+        let group = design::group("Provider accounts", None);
+        if providers.is_empty() {
+            group.set_description(Some(
+                "No accounts yet. Add one from a machine’s page: Machines › the machine.",
+            ));
         }
-        if let Some(directory) = directory.filter(|d| !d.devices.is_empty()) {
-            groups.push(needs_you::devices(directory));
+        for machine in providers {
+            for (label, about) in &machine.accounts {
+                let row = opening_row(
+                    label,
+                    &format!("{about} · {}", machine.machine),
+                    "dialog-password-symbolic",
+                );
+                let (page, host_id) = (self.clone(), machine.host_id.clone());
+                row.connect_activated(move |_| page.open(&host_id));
+                group.add(&row);
+            }
         }
-        for group in &groups {
-            self.page.add(group);
-        }
-        self.state.borrow_mut().groups = groups;
+        group
     }
 
     fn hub_row(&self, hub: &HubEntry) -> adw::ActionRow {
@@ -1361,6 +1668,32 @@ mod tests {
     fn host(id: &str, online: bool) -> FleetHost {
         serde_json::from_value(json!({ "host_id": id, "host_name": id, "online": online, "last_seen": "2026-11-01T00:00:00Z" }))
             .expect("a host")
+    }
+
+    #[test]
+    fn providers_lists_each_machines_own_accounts_and_not_its_proxy_to_the_hub() {
+        let account = |id: &str, label: &str, proxy: bool| -> herder_protocol::Account {
+            serde_json::from_value(json!({
+                "account_id": id, "provider": "claude", "label": label, "usage": [],
+                "email": "robin@example.com", "hub_proxy": proxy,
+            }))
+            .expect("an account")
+        };
+        let mut devbox = machine("devbox", "devbox", Vec::new());
+        devbox.accounts = vec![account("a1", "work", false), account("a2", "hub", true)];
+        let mut idle = machine("idle", "idle", Vec::new());
+        idle.accounts = vec![account("a3", "hub", true)];
+        let listed = provider_accounts(&[devbox, idle]);
+        // Compared without printing them: they are logins.
+        assert!(
+            listed
+                == [ProviderAccounts {
+                    host_id: HostId::new("devbox"),
+                    machine: "devbox".to_owned(),
+                    accounts: vec![("work".to_owned(), "claude · robin@example.com".to_owned())],
+                }],
+            "devbox's own account alone, without the proxies"
+        );
     }
 
     #[test]

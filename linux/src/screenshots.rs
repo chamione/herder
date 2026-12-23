@@ -898,6 +898,7 @@ fn screenshots() {
         capture(&window.root(), &dir.join(format!("session-{name}.png")));
     }
     window.pick_for_test(crate::lists::Section::Hub);
+    window.hub_section_for_test(crate::hub::Section::Machines);
     settle(Duration::from_millis(600));
     capture(&window.root(), &dir.join("machines.png"));
     window.pick_for_test(crate::lists::Section::Board);
@@ -3625,4 +3626,33 @@ fn personal_agent_screenshots() {
         &window.root(),
         &dir.join("linux-personal-agent-settings.png"),
     );
+}
+
+/// Hub's four sections over the demo fleet, light and dark:
+/// `cargo test -p herder-gtk hub_area_screenshots -- --ignored` writes them to
+/// `docs/screenshots/linux-hub-area/`.
+#[gtk::test]
+#[ignore = "writes the PR's screenshots; needs a display"]
+fn hub_area_screenshots() {
+    let runtime = tokio::runtime::Runtime::new().expect("a tokio runtime");
+    let _runtime = runtime.enter();
+    let client = crate::app::open_demo().expect("the demo opens");
+    let dir = out_dir("linux-hub-area");
+    let window = demo_window(&client);
+    window.pick_for_test(crate::lists::Section::Hub);
+    let style = adw::StyleManager::default();
+    for (scheme, name) in [
+        (adw::ColorScheme::ForceLight, "light"),
+        (adw::ColorScheme::ForceDark, "dark"),
+    ] {
+        style.set_color_scheme(scheme);
+        for section in crate::hub::Section::ALL {
+            window.hub_section_for_test(section);
+            settle(Duration::from_millis(800));
+            capture(
+                &window.root(),
+                &dir.join(format!("hub-{}-{name}.png", section.title().to_lowercase())),
+            );
+        }
+    }
 }

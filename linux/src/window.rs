@@ -541,8 +541,7 @@ impl MainWindow {
         let opener = this.clone();
         this.integrations
             .set_open_machine(Rc::new(move |host_id: &HostId| {
-                opener.pick(Section::Hub);
-                opener.hub.open(host_id);
+                opener.open_hub_machine(host_id);
             }));
         let compact = this.clone();
         narrow.connect_apply(move |_| compact.session_view.set_compact(true));
@@ -853,6 +852,11 @@ impl MainWindow {
     /// Shows `section` in the list pane, or Hub.
     fn pick(&self, section: Section) {
         self.state.borrow_mut().section = section.clone();
+        // Hub opens on its Overview each time, as on the web, not on the section last left.
+        if matches!(section, Section::Hub) {
+            self.hub.pop_to_root();
+            self.hub.show_section(crate::hub::Section::Overview);
+        }
         self.main.set_visible_child_name(match section {
             Section::Hub => "hub",
             Section::Integrations => "integrations",
@@ -1538,7 +1542,8 @@ impl MainWindow {
         self.footer.set_visible(line.is_some());
     }
 
-    /// Opens the offline machine the stalled-work line names, or Hub when it names several.
+    /// Opens the offline machine the stalled-work line names, or Hub's Machines when it names
+    /// several.
     fn open_stalled(&self) {
         let host = {
             let state = self.state.borrow();
@@ -1547,10 +1552,21 @@ impl MainWindow {
                 _ => None,
             }
         };
-        self.pick(Section::Hub);
-        if let Some(host) = host {
-            self.hub.open(&host);
+        match host {
+            Some(host) => self.open_hub_machine(&host),
+            None => {
+                self.pick(Section::Hub);
+                self.hub.show_section(crate::hub::Section::Machines);
+            }
         }
+    }
+
+    /// Opens a machine's page from outside Hub, over Machines, which lists it: Back lands
+    /// there.
+    fn open_hub_machine(&self, host_id: &HostId) {
+        self.pick(Section::Hub);
+        self.hub.show_section(crate::hub::Section::Machines);
+        self.hub.open(host_id);
     }
 
     /// A bot's name as its machine has it, once Integrations listed its bots; else its id.
@@ -2347,6 +2363,12 @@ impl MainWindow {
         self.state.borrow().section.clone()
     }
 
+    /// Shows Hub's `section`, as its switcher does.
+    #[cfg(test)]
+    pub fn hub_section_for_test(&self, section: crate::hub::Section) {
+        self.hub.show_section(section);
+    }
+
     /// Every label's text on Hub, or the machine's page it shows, in order.
     pub fn hub_texts(&self) -> Vec<String> {
         let mut texts = Vec::new();
@@ -3056,6 +3078,39 @@ mod tests {
         assert_eq!(window.sort_menu(), None);
     }
 
+    /// Hub opens on its Overview each time it is picked, not on the section last left.
+    #[gtk::test]
+    fn hub_opens_on_its_overview() {
+        let (window, _) = open();
+        show_fleet(&window);
+        window.pick_for_test(Section::Hub);
+        window.hub_section_for_test(crate::hub::Section::Providers);
+        window.flush();
+        assert!(window.hub_texts().iter().any(|t| t == "Provider accounts"));
+        window.pick_for_test(Section::Board);
+        window.pick_for_test(Section::Hub);
+        window.flush();
+        let texts = window.hub_texts();
+        assert!(!texts.iter().any(|t| t == "Provider accounts"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Remote access"), "{texts:?}");
+        // A machine's page left open is closed too.
+        let (machines, _) = fleet();
+        window.open_machine(&machines[0].host_id);
+        window.flush();
+        assert!(!window.hub_texts().iter().any(|t| t == "Remote access"));
+        window.pick_for_test(Section::Board);
+        window.pick_for_test(Section::Hub);
+        window.flush();
+        let texts = window.hub_texts();
+        assert!(texts.iter().any(|t| t == "Remote access"), "{texts:?}");
+        // Picked again from inside Hub, too.
+        window.hub_section_for_test(crate::hub::Section::Providers);
+        window.pick_for_test(Section::Hub);
+        window.flush();
+        let texts = window.hub_texts();
+        assert!(texts.iter().any(|t| t == "Remote access"), "{texts:?}");
+    }
+
     /// The sidebar's foot says nothing while all is well, and names the offline machine
     /// open work waits on, opening its page.
     #[gtk::test]
@@ -3076,6 +3131,30 @@ mod tests {
         window.open_stalled_work();
         assert_eq!(window.main_shown().as_deref(), Some("hub"));
         assert!(window.hub_texts().iter().any(|t| t == "box"));
+        // Its page sits over Machines: Back lands where it's listed.
+        window.hub_pop_to_root_for_test();
+        window.flush();
+        let texts = window.hub_texts();
+        assert!(texts.iter().any(|t| t == "Hub and machines"), "{texts:?}");
+        // Work stalled on two machines opens Hub's Machines, which lists them both.
+        let mut other = machines[0].clone();
+        other.host_id = HostId::new("spare");
+        other.name = "spare".to_owned();
+        for head in &mut other.sessions {
+            head.host_id = None;
+        }
+        machines.push(other);
+        window.show_machines(&machines);
+        window.flush();
+        window.hub_pop_to_root_for_test();
+        window.hub_section_for_test(crate::hub::Section::Providers);
+        window.open_stalled_work();
+        let texts = window.hub_texts();
+        assert!(texts.iter().any(|t| t == "Hub and machines"), "{texts:?}");
+        assert!(
+            texts.iter().any(|t| t == "box") && texts.iter().any(|t| t == "spare"),
+            "{texts:?}"
+        );
     }
 
     /// The demo's band says it is one, and Leave demo closes its window; the splash goes once
