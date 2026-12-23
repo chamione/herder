@@ -7,8 +7,9 @@
 //! code `ABCD`. Its second account, `account-2`, runs `fixtures/web_turn.jsonl` for the session
 //! the web app starts. Beside it runs a hub, which alice owns by the same passkey; the daemon is
 //! linked to it and fetches its secrets there, so the web app can keep a bot's tokens on the
-//! hub and put the bot on the daemon. The daemon runs no bot: nothing connects to a chat. Its
-//! skill library is a folder of its own, which the web app writes skills to. The hub's
+//! hub and put the bot on the daemon. Its bots never get their tokens, so nothing connects to a
+//! chat, but their memory works. The session's repository is a project of the daemon's, whose
+//! settings the web app changes. Its skill library is a folder of its own, which the web app writes skills to. The hub's
 //! CLIProxyAPI is a stand-in whose sign-in takes a redirect address with the code `good`. The
 //! library starts with the skill `review`. The daemon discovers projects, and a folder holds the
 //! repository `web` for the web app to add as one, whose session runs
@@ -45,7 +46,7 @@ use herder_adapters::fake::FakeAdapter;
 use herder_client_core::Client;
 use herder_daemon::auth::authenticator::{self, Authenticator};
 use herder_daemon::auth::{Auth, PAIRING_TTL};
-use herder_daemon::bots::Bots;
+use herder_daemon::bots::{Bots, Runtime};
 use herder_daemon::config::{HubConfig, Retention};
 use herder_daemon::hub::cliproxyapi::Management;
 use herder_daemon::hub::{
@@ -97,11 +98,23 @@ async fn main() -> anyhow::Result<()> {
         "alice",
     )
     .await?;
+    let app = repo(&tmp.path().join("app"), "app")?;
+    // The repository is a project of the daemon's too, whose settings the web app changes.
+    let added = client
+        .send(
+            machine.host_id.clone(),
+            CommandBody::AddProject { path: app.clone() },
+        )
+        .await?;
+    anyhow::ensure!(
+        matches!(added, CommandResult::ProjectAdded { .. }),
+        "expected a project, got {added:?}"
+    );
     let created = client
         .send(
             machine.host_id.clone(),
             CommandBody::CreateSession {
-                repo: Some(repo(&tmp.path().join("app"), "app")?),
+                repo: Some(app),
                 project_id: None,
                 branch: None,
                 account_id: Some(AccountId::new("account-1")),
@@ -486,6 +499,7 @@ async fn start(
         dir.join("daemon.toml"),
         sessions.clone(),
     );
+    let bot_sessions = sessions.clone();
     let server = Server::new(
         tls,
         Arc::clone(&auth),
@@ -499,8 +513,24 @@ async fn start(
     let config = herder_daemon::Config::load_file(&dir.join("daemon.toml"))?;
     let settings = Settings::new(&config, None, shutdown.clone());
     server.manage_settings(Arc::new(settings))?;
-    // Owners list, put and remove bots; none starts.
-    server.manage_bots(Arc::new(Bots::new(&config)))?;
+    // Owners list, put and remove bots, and change what they remember. The bots run on host
+    // secrets no hub fills, so none ever reaches its chat: each waits for the hub.
+    let bots = Arc::new(Bots::new(&config));
+    let (events, _) = tokio::sync::broadcast::channel(herder_daemon::bots::EVENTS);
+    bots.start(
+        Runtime {
+            host: herder_daemon::bots::runner::Host {
+                host_id: HostId::new("browser-host"),
+                sessions: bot_sessions,
+                names: Arc::new(|_| None),
+            },
+            secrets: Arc::new(HostSecrets::default()),
+            events,
+            shutdown: shutdown.clone(),
+        },
+        &config.bots,
+    )?;
+    server.manage_bots(bots)?;
     tokio::spawn(server.run_tunneled(vec![listener], Some(tunnel), shutdown));
     Ok((addr, tunnel_addr, fingerprint, auth))
 }

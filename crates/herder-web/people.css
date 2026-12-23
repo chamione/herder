@@ -102,7 +102,8 @@
 
 /* Grouped rows */
 
-.group {
+/* A list of people or devices; settings.css styles a section .group. */
+ul.group {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -248,7 +249,8 @@ select.value-menu,
 
 /* Choices */
 
-.field {
+/* Not a settings row, which settings.css lays out. */
+.field:not(.list-row) {
   display: flex;
   flex-direction: column;
   gap: 6px;

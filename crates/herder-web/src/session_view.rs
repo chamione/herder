@@ -28,6 +28,7 @@ use crate::fetch::Attachments;
 use crate::fleet;
 use crate::inspector::{AgentPage, Inspector, SubAgentCard, Tab};
 use crate::markdown;
+use crate::passage_view::PassageComment;
 use crate::secrets::{SecretRequestCard, SecretStoreAsk};
 use crate::session::{
     Artifact, Entry, PendingApproval, PendingQuestion, Session, ToolApproval, duration, first_line,
@@ -489,6 +490,9 @@ pub fn SessionView(
     let shows_terminal = move || terminal.get() && owner.get();
     let pane = (ctx.clone(), via.clone(), session_id.clone());
 
+    // A comment on a passage of the transcript, on its way to the composer.
+    let commented = RwSignal::new(None::<String>);
+    let comment = Callback::new(move |text: String| commented.set(Some(text)));
     view! {
         <div class="session-view" class:with-inspector=side class:terminal-open=shows_terminal data-session=session_id.to_string()>
             <div class="session-main">
@@ -500,7 +504,7 @@ pub fn SessionView(
                     <TerminalPane ctx=pane.0.clone() host=pane.1.clone() session_id=pane.2.clone() />
                 </Show>
                 <div class="transcript-frame">
-                    <Transcript here=here />
+                    <Transcript here=here comment=comment />
                     <CheckpointRail here=here />
                 </div>
                 <div class="session-foot">
@@ -514,6 +518,7 @@ pub fn SessionView(
                         machine=machine
                         error=error
                         send=send
+                        comment=commented
                     />
                 </div>
             </div>
@@ -648,7 +653,7 @@ fn SessionHeader(
 /// The transcript: the window of entries, then what streams now, following the end while it
 /// is scrolled there.
 #[component]
-fn Transcript(here: Here) -> impl IntoView {
+fn Transcript(here: Here, comment: Callback<String>) -> impl IntoView {
     let live = here.live;
     let scroll = here.ui.scroll;
     let scroller = NodeRef::<leptos::html::Div>::new();
@@ -678,6 +683,7 @@ fn Transcript(here: Here) -> impl IntoView {
     };
     let earlier = move || live.start.get() > 0;
     view! {
+        <PassageComment root=scroller comment=comment />
         <div class="transcript" node_ref=scroller on:scroll=on_scroll>
             <div class="transcript-column">
                 <Show when=earlier>
@@ -1067,8 +1073,22 @@ fn SessionComposer(
     machine: Memo<Option<(String, Vec<Account>)>>,
     error: RwSignal<Option<String>>,
     send: Callback<CommandBody>,
+    comment: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let text = RwSignal::new(String::new());
+    // A passage commented on goes at the top of what the person is writing.
+    Effect::new(move |_| {
+        if let Some(quoted) = comment.get() {
+            comment.set(None);
+            text.update(|text| {
+                *text = if text.is_empty() {
+                    quoted
+                } else {
+                    format!("{quoted}\n\n{text}")
+                };
+            });
+        }
+    });
     let images = RwSignal::new(Vec::<Attached>::new());
     let sending = RwSignal::new(false);
     let session_id = opened.session_id.clone();

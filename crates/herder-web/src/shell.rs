@@ -4,9 +4,11 @@
 use herder_protocol::{AccountId, HostId, ProjectId, ScheduleId, Timestamp};
 use leptos::prelude::*;
 
+use crate::activity_view::{ActivityPanel, ActivityRow};
 use crate::app::Ctx;
 use crate::approve::{ActionRequests, ApprovePage};
 use crate::board::{Board, TaskRow};
+use crate::bots_view::BotSessions;
 use crate::fleet::{self, Kind, Place, Reach, Target};
 use crate::folder_browser::AddProject;
 use crate::hub;
@@ -22,6 +24,7 @@ use crate::lists_view::{
 use crate::machine_view::MachinePage;
 use crate::new_session::{DraftSession, NewSession};
 use crate::people_view::PeoplePage;
+use crate::project_settings_view::{ProjectList, ProjectSettingsPage};
 use crate::providers_view::{AccountPage, Providers};
 use crate::session_view::{Opened, SessionView};
 use crate::shortcuts::Shortcut;
@@ -79,6 +82,10 @@ enum Page {
     Recovery,
     /// Approving another device's sign-in.
     Approve,
+    /// The bots' conversations.
+    BotSessions,
+    /// A project's settings.
+    ProjectSettings(ProjectId),
 }
 
 /// The window: sidebar and content, under the demo's band in the demo, which `leave_demo`
@@ -102,6 +109,9 @@ pub fn Shell(ctx: Ctx, #[prop(optional)] leave_demo: Option<Callback<()>>) -> im
     // The keyboard shortcuts, and the cheat sheet that lists them.
     let shortcuts = Shortcuts::load();
     let cheat_sheet = RwSignal::new(false);
+    let activity = RwSignal::new(false);
+    let activity_ctx = ctx.clone();
+    let row_ctx = ctx.clone();
     let client = ctx.client.clone();
     shortcuts.listen(Callback::new(move |shortcut| match shortcut {
         Shortcut::NewSession => open.run(Page::New),
@@ -187,6 +197,8 @@ pub fn Shell(ctx: Ctx, #[prop(optional)] leave_demo: Option<Callback<()>>) -> im
         Page::Hub => "Hub".to_owned(),
         Page::Jobs(_) => "Scheduled jobs".to_owned(),
         Page::Job(..) => "Job".to_owned(),
+        Page::BotSessions => "Bots".to_owned(),
+        Page::ProjectSettings(_) => "Project settings".to_owned(),
         Page::HubOf(host) | Page::Machine(host) => places.with(|places| {
             places
                 .iter()
@@ -220,7 +232,16 @@ pub fn Shell(ctx: Ctx, #[prop(optional)] leave_demo: Option<Callback<()>>) -> im
         Page::Fleet => view! { <FleetPage places=places only=None open=open_session people=open /> }.into_any(),
         Page::Machine(host) => view! {
             <FleetPage places=places only=Some(host.clone()) open=open_session people=open />
-            <MachinePage ctx=ctx.clone() host_id=host />
+            <MachinePage ctx=ctx.clone() host_id=host.clone() />
+            <ProjectList ctx=ctx.clone() host_id=host open=Callback::new(move |id| page.set(Page::ProjectSettings(id))) />
+        }
+        .into_any(),
+        Page::ProjectSettings(project_id) => view! {
+            <ProjectSettingsPage
+                ctx=ctx.clone()
+                project_id=project_id
+                open_skills=Callback::new(move |()| page.set(Page::Skills))
+            />
         }
         .into_any(),
         Page::Providers => view! {
@@ -306,6 +327,7 @@ pub fn Shell(ctx: Ctx, #[prop(optional)] leave_demo: Option<Callback<()>>) -> im
         Page::Integrations => view! { <IntegrationsPage ctx=ctx.clone() /> }.into_any(),
         Page::Skills => view! { <SkillsPage ctx=ctx.clone() /> }.into_any(),
         Page::Shortcuts => view! { <ShortcutSettings shortcuts=shortcuts /> }.into_any(),
+        Page::BotSessions => view! { <BotSessions machines=machines open=open_session /> }.into_any(),
         // A session and a draft fill the pane: the transcript scrolls above the composer.
         Page::Draft(_) | Page::Session(_) => ().into_any(),
     }
@@ -346,8 +368,23 @@ pub fn Shell(ctx: Ctx, #[prop(optional)] leave_demo: Option<Callback<()>>) -> im
     let stalled = Callback::new(move |host: Option<HostId>| {
         open.run(host.map_or(Page::Fleet, Page::Machine));
     });
+    let bots = Signal::derive(move || {
+        machines.with(|m| {
+            m.iter()
+                .flat_map(|m| &m.sessions)
+                .any(|s| s.origin.is_some())
+        })
+    });
+    let activity_panel = move || {
+        activity.get().then(|| {
+            view! {
+                <ActivityPanel ctx=activity_ctx.clone() close=Callback::new(move |()| activity.set(false)) />
+            }
+        })
+    };
     view! {
         {cheat}
+        {activity_panel}
         {leave_demo.map(|leave| view! { <DemoBanner leave=leave /> })}
         <div class="shell" class:content-open=move || content.get() class:demo=leave_demo.is_some()>
             <Sidebar
@@ -357,9 +394,12 @@ pub fn Shell(ctx: Ctx, #[prop(optional)] leave_demo: Option<Callback<()>>) -> im
                 page=page
                 open=open
                 owner=owner
+                bots=bots
                 cheat_sheet=cheat_sheet
                 stalled=stalled
-            />
+            >
+                <ActivityRow ctx=row_ctx.clone() open=Callback::new(move |()| activity.set(true)) />
+            </Sidebar>
             <main class="content">
                 <Show when=headed>
                     <header class="pane-header">
@@ -390,8 +430,11 @@ fn Sidebar(
     page: RwSignal<Page>,
     open: Callback<Page>,
     owner: Signal<bool>,
+    bots: Signal<bool>,
     cheat_sheet: RwSignal<bool>,
     stalled: Callback<Option<HostId>>,
+    /// The Activity row, at the foot.
+    children: Children,
 ) -> impl IntoView {
     let machines = ctx.machines;
     // Scheduled jobs live on hubs: one hub's opens at once, several are listed first.
@@ -538,6 +581,19 @@ fn Sidebar(
                         </button>
                     </li>
                 </Show>
+                <Show when=move || bots.get()>
+                    <li>
+                        <button
+                            class="row"
+                            class:selected=move || page.get() == Page::BotSessions
+                            data-action="bot-sessions"
+                            on:click=move |_| open.run(Page::BotSessions)
+                        >
+                            <span class="row-icon" aria-hidden="true">"☺"</span>
+                            <span class="row-name">"Bots"</span>
+                        </button>
+                    </li>
+                </Show>
                 <li>
                     <button
                         class="row"
@@ -596,6 +652,7 @@ fn Sidebar(
             <ul class="rows machines">{rows}</ul>
             <div class="sidebar-foot">
                 <StalledWork ctx=ctx.clone() open=stalled />
+                {children()}
                 <button
                     class="row"
                     class:selected=move || matches!(page.get(), Page::You | Page::Recovery | Page::Approve)
