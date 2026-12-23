@@ -325,3 +325,24 @@ async fn publishing_leaves_the_checkpoints_for_children_to_their_own_push() {
         format!("refs/herder/01SESSION/01TURNA\n{gone}")
     );
 }
+
+#[tokio::test]
+async fn overlapping_pushes_of_a_run_never_lose_its_work() {
+    let repo = Repo::new();
+    let path = repo.path();
+    let bare = repo.origin();
+    let run = RunId::new("01RUN");
+    let pushed = Mutex::default();
+    for round in 0..10 {
+        write(&path, "work.txt", &format!("{round}\n"));
+        let push = || push_run(&path, &run, &pushed, Duration::from_secs(30));
+        let (a, b, c, d) = tokio::join!(push(), push(), push(), push());
+        for pushed in [a, b, c, d] {
+            assert!(pushed.unwrap());
+        }
+        assert_eq!(
+            sh(&bare, &["show", "refs/herder/runs/01RUN:work.txt"]),
+            round.to_string()
+        );
+    }
+}

@@ -54,6 +54,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use herder_protocol::{RunId, SessionId, TurnId};
+use tokio::sync::Mutex;
 
 use super::{Error, command};
 
@@ -252,20 +253,24 @@ pub fn run_ref(run_id: &RunId) -> String {
 }
 
 /// Commits the worktree at `worktree` as `run_id`'s checkpoint and force-pushes it to
-/// `origin` as [`run_ref`], within `timeout`, unless `pushed` says the same work went last.
-/// Returns what went, for the next call's `pushed`; `None` when the repository has no
+/// `origin` as [`run_ref`], within `timeout`, unless `pushed`, the work the run's last push
+/// sent, says it went already. Whether `origin` has it now; `false` when the repository has no
 /// `origin`.
+///
+/// Pushes of one run take turns on `pushed`: they share an index, and one that read the
+/// worktree earlier must not replace a later one's work.
 pub async fn push_run(
     worktree: &Path,
     run_id: &RunId,
-    pushed: Option<&str>,
+    pushed: &Mutex<Option<String>>,
     timeout: Duration,
-) -> Result<Option<String>, Error> {
+) -> Result<bool, Error> {
+    let mut pushed = pushed.lock().await;
     if git(worktree, ["remote", "get-url", "origin"])
         .await
         .is_err()
     {
-        return Ok(None);
+        return Ok(false);
     }
     let index = git(
         worktree,
@@ -283,8 +288,8 @@ pub async fn push_run(
     let tree = tree?;
     let head = head(worktree).await;
     let work = format!("{} {tree}", head.as_deref().unwrap_or("-"));
-    if pushed == Some(work.as_str()) {
-        return Ok(Some(work));
+    if pushed.as_ref() == Some(&work) {
+        return Ok(true);
     }
     let commit = commit(
         worktree,
@@ -310,7 +315,8 @@ pub async fn push_run(
     tokio::time::timeout(timeout, push)
         .await
         .map_err(|_| Error::Git(format!("pushing to origin took over {timeout:?}")))??;
-    Ok(Some(work))
+    *pushed = Some(work);
+    Ok(true)
 }
 
 /// Fetches `run_id`'s checkpoint, as another host pushed it, from `repo`'s `origin` within

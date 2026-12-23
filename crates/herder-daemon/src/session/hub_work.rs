@@ -159,6 +159,9 @@ struct Placed {
     unsent: Vec<HostMessage>,
 }
 
+/// The work a run's last checkpoint pushed.
+type Pushed = Arc<tokio::sync::Mutex<Option<String>>>;
+
 /// A run this host took.
 struct Held {
     offer: RunOffer,
@@ -172,8 +175,9 @@ struct Held {
     unsent: VecDeque<HostMessage>,
     /// Whether its session ended, or the run was released, so it needs no lease.
     ended: bool,
-    /// The work its last checkpoint pushed, as [`checkpoint::push_run`] returns it.
-    pushed: Option<String>,
+    /// The work its last checkpoint pushed, which its pushes take turns on
+    /// ([`checkpoint::push_run`]).
+    pushed: Pushed,
 }
 
 /// How a run's session ended.
@@ -463,7 +467,7 @@ impl HubWork {
                 session: None,
                 unsent: VecDeque::new(),
                 ended: false,
-                pushed: None,
+                pushed: Pushed::default(),
             },
         );
         HostMessage::AcceptRun { run_id }
@@ -591,21 +595,23 @@ impl HubWork {
     }
 
     /// The runs whose sessions work now, each with what its last checkpoint pushed.
-    fn working(&self) -> Vec<(RunId, SessionId, Option<String>)> {
+    fn working(&self) -> Vec<(RunId, SessionId, Pushed)> {
         self.lock()
             .iter()
             .filter(|(_, held)| !held.ended)
             .filter_map(|(run_id, held)| {
-                Some((run_id.clone(), held.session.clone()?, held.pushed.clone()))
+                Some((
+                    run_id.clone(),
+                    held.session.clone()?,
+                    Arc::clone(&held.pushed),
+                ))
             })
             .collect()
     }
 
-    /// Notes what `run_id`'s checkpoint pushed.
-    fn pushed(&self, run_id: &RunId, pushed: Option<String>) {
-        if let Some(held) = self.lock().get_mut(run_id) {
-            held.pushed = pushed;
-        }
+    /// What `run_id`'s last checkpoint pushed; `None` when it is not this host's any more.
+    fn pushed(&self, run_id: &RunId) -> Option<Pushed> {
+        self.lock().get(run_id).map(|held| Arc::clone(&held.pushed))
     }
 }
 
@@ -637,8 +643,7 @@ impl SessionManager {
                     () = shutdown.cancelled() => return,
                     _ = every.tick() => {
                         for (run_id, session_id, pushed) in work.working() {
-                            let pushed = sessions.push_run(&run_id, &session_id, pushed).await;
-                            work.pushed(&run_id, pushed);
+                            sessions.push_run(&run_id, &session_id, &pushed).await;
                         }
                     }
                 }
@@ -750,11 +755,15 @@ impl SessionManager {
             Ok(RunEnd::Failed(message)) | Err(message) => RunUpdate::Failed { message },
             Ok(RunEnd::NoAccount) => {
                 info!(%run_id, %session_id, "every account of the run's provider hit its limit: releasing it");
-                let pushed = self.push_run(&run_id, &session_id, None).await;
+                let pushed = match work.pushed(&run_id) {
+                    Some(pushed) => self.push_run(&run_id, &session_id, &pushed).await,
+                    // Another host may have it, and push its own work there.
+                    None => false,
+                };
                 if let Some(by) = work.auth.owner() {
                     self.stop_run_session(by, &session_id).await;
                 }
-                let checkpoint = pushed.map(|_| checkpoint::run_ref(&run_id));
+                let checkpoint = pushed.then(|| checkpoint::run_ref(&run_id));
                 work.release(&run_id, ReleaseReason::NoAccount, checkpoint);
                 return;
             }
@@ -878,25 +887,20 @@ impl SessionManager {
     }
 
     /// Pushes the worktree of `run_id`'s session as its checkpoint unless `pushed` says it
-    /// went already; what went, or `None` when nothing could.
-    async fn push_run(
-        &self,
-        run_id: &RunId,
-        session_id: &SessionId,
-        pushed: Option<String>,
-    ) -> Option<String> {
-        let path = self.run_worktree(session_id).await?;
+    /// went already; whether `origin` has it.
+    async fn push_run(&self, run_id: &RunId, session_id: &SessionId, pushed: &Pushed) -> bool {
+        let Some(path) = self.run_worktree(session_id).await else {
+            return false;
+        };
         if worktree::in_place(&path).await {
-            return None;
+            return false;
         }
-        match checkpoint::push_run(&path, run_id, pushed.as_deref(), checkpoint::PUSH_TIMEOUT).await
-        {
-            Ok(pushed) => pushed,
-            Err(err) => {
+        checkpoint::push_run(&path, run_id, pushed, checkpoint::PUSH_TIMEOUT)
+            .await
+            .unwrap_or_else(|err| {
                 warn!(%run_id, "cannot push the run's checkpoint: {err}");
-                pushed
-            }
-        }
+                false
+            })
     }
 
     /// Stops the session of a run this host no longer has, as `by`: its turn interrupted,
