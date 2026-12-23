@@ -34,6 +34,8 @@ jobs:
       # and no PR shows it.
       - name: No workflow runs on pull_request_target
         run: "! grep -nE '^ *pull_request_target:' .github/workflows/*.yml"
+      # The jobs of apple.yml that restore the bindings start only when there are some.
+      - run: python3 scripts/apple-jobs.py
       - name: Install toolchain from rust-toolchain.toml
         run: rustup show active-toolchain || rustup toolchain install
       # The Linux app (linux/) builds on GTK 4 and libadwaita, and its window tests need a
