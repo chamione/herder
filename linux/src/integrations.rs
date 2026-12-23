@@ -2802,24 +2802,7 @@ impl BotPage {
         group.add(&provider);
 
         // Model, of the provider's catalog.
-        let models: Vec<(String, String)> = defaults
-            .provider
-            .as_ref()
-            .and_then(herder_client_core::catalog_entry)
-            .map(|entry| {
-                entry
-                    .models
-                    .iter()
-                    .map(|m| (m.id.to_owned(), m.name.to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut models = models;
-        if let Some(model) = &defaults.model
-            && !models.iter().any(|(id, _)| id == model)
-        {
-            models.push((model.clone(), model.clone()));
-        }
+        let models = model_choices(defaults.provider.as_ref(), defaults.model.as_deref());
         let mut labels = vec!["Provider’s default".to_owned()];
         labels.extend(models.iter().map(|(_, name)| name.clone()));
         let at = defaults
@@ -2981,6 +2964,66 @@ fn provider_name(provider: &Provider) -> String {
     )
 }
 
+/// The models a bot's Model menu offers, as (id, name): the provider's catalog, then the bot's
+/// own model when the catalog no longer lists it.
+fn model_choices(provider: Option<&Provider>, model: Option<&str>) -> Vec<(String, String)> {
+    let mut models: Vec<(String, String)> = provider
+        .and_then(herder_client_core::catalog_entry)
+        .map(|entry| {
+            entry
+                .models
+                .iter()
+                .map(|m| (m.id.to_owned(), m.name.to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(model) = model
+        && !models.iter().any(|(id, _)| id == model)
+    {
+        models.push((model.to_owned(), model_name(provider, model)));
+    }
+    models
+}
+
+/// A model's name: the catalog's, else a Claude model's name read from its id
+/// ("claude-opus-4-5" is "Claude Opus 4.5"), else its id.
+fn model_name(provider: Option<&Provider>, id: &str) -> String {
+    provider
+        .and_then(herder_client_core::catalog_entry)
+        .and_then(|entry| entry.models.iter().find(|m| m.id == id))
+        .map(|m| m.name.to_owned())
+        .or_else(|| claude_name(id))
+        .unwrap_or_else(|| id.to_owned())
+}
+
+/// "claude-<family>-<major>[-<minor>][-<date>]" as people write it; `None` for any other id.
+fn claude_name(id: &str) -> Option<String> {
+    let mut parts: Vec<&str> = id.split('-').collect();
+    let family = match parts.get(1).copied() {
+        Some("opus") => "Opus",
+        Some("sonnet") => "Sonnet",
+        Some("haiku") => "Haiku",
+        Some("fable") => "Fable",
+        _ => return None,
+    };
+    if parts.len() < 3 || parts[0] != "claude" {
+        return None;
+    }
+    let numeric = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if parts.len() > 3
+        && parts
+            .last()
+            .is_some_and(|last| last.len() == 8 && numeric(last))
+    {
+        parts.pop();
+    }
+    let version = &parts[2..];
+    if !(1..=2).contains(&version.len()) || !version.iter().all(|part| numeric(part)) {
+        return None;
+    }
+    Some(format!("Claude {family} {}", version.join(".")))
+}
+
 pub fn mode_label(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::ReadOnly => "Read only",
@@ -3005,6 +3048,27 @@ mod tests {
             people: Some(1),
             reason: reason.map(str::to_owned),
         }
+    }
+
+    /// The Model menu names a bot's model, even one the catalog no longer lists.
+    #[test]
+    fn a_bots_model_reads_as_its_name_even_once_dropped() {
+        let claude = Provider::Claude;
+        let names = |model: &str| {
+            model_choices(Some(&claude), Some(model))
+                .into_iter()
+                .find(|(id, _)| id == model)
+                .map(|(_, name)| name)
+        };
+        assert_eq!(names("claude-opus-5-6").as_deref(), Some("Claude Opus 5.6"));
+        assert_eq!(names("claude-opus-5-5").as_deref(), Some("Claude Opus 5.5"));
+        assert_eq!(
+            names("claude-sonnet-4-20250514").as_deref(),
+            Some("Claude Sonnet 4")
+        );
+        // An id that is no Claude model stays as it is.
+        assert_eq!(names("my-model").as_deref(), Some("my-model"));
+        assert_eq!(model_name(None, "claude-opus-5-5"), "Claude Opus 5.5");
     }
 
     /// Several bots of a kind are one row, whose line counts them and says how they stand.
