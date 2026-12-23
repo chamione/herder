@@ -21,6 +21,13 @@ button.list-row-text.plain:hover .list-row-title {
   flex: 0 1 220px;
 }
 
+/* style.css stacks every form's fields; these forms are one row. */
+form.list-row.field,
+form.add-fact {
+  flex-direction: row;
+  align-items: center;
+}
+
 .list-row.field input[type="checkbox"] {
   flex: none;
 }
@@ -50,6 +57,8 @@ textarea.instructions {
   background: var(--card);
   color: var(--card-foreground);
   font: inherit;
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
 
 .field-foot {
@@ -160,6 +169,11 @@ label.file-button input[type="file"] {
   opacity: 0;
   width: 100%;
   cursor: inherit;
+}
+
+/* Under the machine's page, in the pane's column: never squeezed. */
+.projects-card {
+  flex: none;
 }
 
 .projects-card .list {
