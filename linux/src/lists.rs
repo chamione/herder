@@ -39,6 +39,8 @@ pub enum Section {
     Integrations,
     /// Skills: the library, the accounts' and the projects' skills.
     Skills,
+    /// Tasks: the Basecamp to-dos and Jira issues assigned to the user and to the agent.
+    Tasks,
 }
 
 /// A project as the sidebar lists it, merged across machines.
@@ -775,7 +777,11 @@ impl<'a> Lists<'a> {
             },
             Section::Chats => head.chat,
             Section::Project(id) => self.project_of(machine, head).as_ref() == Some(id),
-            Section::Bots(_) | Section::Hub | Section::Integrations | Section::Skills => false,
+            Section::Bots(_)
+            | Section::Hub
+            | Section::Integrations
+            | Section::Skills
+            | Section::Tasks => false,
         }
     }
 

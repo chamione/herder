@@ -429,6 +429,27 @@ linux = "linux/src/trackers.rs:source_editor"
 web = { todo = "P40.13" }
 
 [[screen]]
+id = "tasks"
+name = "Tasks: Assigned to me and For the agent, by herder project, each task with its tracker, state, links and Start"
+apple = "TasksView"
+linux = "linux/src/tasks.rs:TasksPage"
+web = { todo = "P40.9" }
+
+[[screen]]
+id = "task-start"
+name = "Start on a task; on one of an unlinked tracker project, the herder projects to run it in"
+apple = "StartTaskButton"
+linux = "linux/src/tasks.rs:start_button"
+web = { todo = "P40.9" }
+
+[[screen]]
+id = "project-task-count"
+name = "A project's count of its open agent tasks, opening Tasks filtered to it"
+apple = "ProjectTaskCount"
+linux = "linux/src/tasks.rs:count_button"
+web = { todo = "P40.9" }
+
+[[screen]]
 id = "job-page"
 name = "A job's page: Run now, Pause, Edit, Delete, its runs and its schedule"
 apple = "JobPage"

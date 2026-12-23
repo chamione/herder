@@ -28,6 +28,7 @@ use crate::session_view::{Sender, SessionView};
 use crate::shortcuts::{self, Keymap};
 use crate::skills::SkillsPage;
 use crate::splash::Splash;
+use crate::tasks::TasksPage;
 
 /// How long the lists wait to redraw after a change, so a burst redraws once.
 const REDRAW: Duration = Duration::from_millis(120);
@@ -46,7 +47,7 @@ pub struct MainWindow {
     /// `tasks`, the list and the session; or `hub`.
     main: gtk::Stack,
     split: adw::NavigationSplitView,
-    /// Sessions, Hub, Skills, Integrations and Bots.
+    /// Sessions, Tasks, Hub, Skills, Integrations and Bots.
     sections: gtk::ListBox,
     /// Each bot with conversations, under Bots.
     bots: gtk::ListBox,
@@ -80,8 +81,11 @@ pub struct MainWindow {
     /// The keys the shortcuts have, which Settings rebinds.
     keymap: Rc<RefCell<Keymap>>,
     skills: SkillsPage,
+    tasks: TasksPage,
     /// Opens the shown project's settings; only a project's list has it.
     project_settings: gtk::Button,
+    /// The shown project's count of open agent tasks, opening Tasks filtered to it.
+    project_tasks: gtk::Button,
     state: Rc<RefCell<State>>,
 }
 
@@ -143,6 +147,7 @@ impl MainWindow {
         // The sidebar: the search, the sections, then Chats and the projects; no counts.
         let sections = nav_list();
         sections.append(&nav_row("view-list-bullet-symbolic", "Sessions"));
+        sections.append(&nav_row("checkbox-checked-symbolic", "Tasks"));
         sections.append(&nav_row("network-workgroup-symbolic", "Hub"));
         sections.append(&nav_row("accessories-text-editor-symbolic", "Skills"));
         let integrations_row = nav_row("application-x-addon-symbolic", "Integrations");
@@ -256,8 +261,10 @@ impl MainWindow {
             .visible(false)
             .build();
         project_settings.add_css_class("flat");
+        let project_tasks = crate::tasks::count_button();
         list_header.pack_end(&add_session);
         list_header.pack_end(&project_settings);
+        list_header.pack_end(&project_tasks);
         let add_bot = gtk::Button::builder()
             .child(
                 &adw::ButtonContent::builder()
@@ -357,6 +364,8 @@ impl MainWindow {
         main.add_named(integrations.widget(), Some("integrations"));
         let skills = SkillsPage::new();
         main.add_named(skills.widget(), Some("skills"));
+        let tasks = TasksPage::new();
+        main.add_named(tasks.widget(), Some("tracker-tasks"));
         main.add_css_class("canvas");
 
         let shell = adw::OverlaySplitView::builder()
@@ -452,7 +461,9 @@ impl MainWindow {
             // The app's own keys are kept; a test's window keeps the defaults.
             keymap: Rc::new(RefCell::new(Keymap::load(app.map(|_| Keymap::path())))),
             skills,
+            tasks,
             project_settings,
+            project_tasks,
             state: Rc::default(),
         };
         if let Some(app) = app {
@@ -465,9 +476,10 @@ impl MainWindow {
         this.sections.connect_row_activated(move |_, row| {
             picked.pick(match row.index() {
                 0 => Section::Board,
-                1 => Section::Hub,
-                2 => Section::Skills,
-                3 => Section::Integrations,
+                1 => Section::Tasks,
+                2 => Section::Hub,
+                3 => Section::Skills,
+                4 => Section::Integrations,
                 _ => Section::Bots(None),
             });
         });
@@ -510,7 +522,7 @@ impl MainWindow {
         this.search.connect_search_changed(move |search| {
             let elsewhere = matches!(
                 searched.state.borrow().section,
-                Section::Hub | Section::Integrations | Section::Skills
+                Section::Hub | Section::Integrations | Section::Skills | Section::Tasks
             );
             if elsewhere && !search.text().is_empty() {
                 searched.pick(Section::Board);
@@ -602,6 +614,35 @@ impl MainWindow {
         let opener = this.clone();
         this.project_settings
             .connect_clicked(move |_| opener.open_project_settings());
+        let opener = this.clone();
+        this.project_tasks.connect_clicked(move |_| {
+            let section = opener.state.borrow().section.clone();
+            if let Section::Project(project) = section {
+                opener.pick(Section::Tasks);
+                opener.tasks.filter(Some(project));
+            }
+        });
+        let opener = this.clone();
+        this.tasks
+            .set_open_session(Rc::new(move |host_id, session_id| {
+                opener.open_run(host_id, session_id);
+            }));
+        let counted = this.clone();
+        this.tasks
+            .set_changed(Rc::new(move || counted.show_project_tasks()));
+        // The hubs are asked again while Tasks or a project's list shows; nothing pushes tasks.
+        let weak = Rc::downgrade(&this.state);
+        let polled = this.tasks.clone();
+        glib::timeout_add_local(crate::tasks::POLL, move || {
+            let Some(state) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let wanted = matches!(state.borrow().section, Section::Tasks | Section::Project(_));
+            if wanted {
+                polled.refresh();
+            }
+            glib::ControlFlow::Continue
+        });
         this.pick(Section::Board);
         this
     }
@@ -643,6 +684,20 @@ impl MainWindow {
                 }
             }),
         );
+    }
+
+    /// Shows the shown project's count of open agent tasks, only while it has some.
+    fn show_project_tasks(&self) {
+        let section = self.state.borrow().section.clone();
+        let count = match section {
+            Section::Project(project) => {
+                crate::tasks::open_agent_tasks(&self.tasks.tasks(), &project)
+            }
+            _ => 0,
+        };
+        self.project_tasks.set_visible(count > 0);
+        self.project_tasks
+            .set_label(&crate::tasks::count_words(count));
     }
 
     /// Opens the shown project's settings over the window.
@@ -745,6 +800,7 @@ impl MainWindow {
         self.hub.set_sender(Rc::clone(&sender));
         self.integrations.set_sender(Rc::clone(&sender));
         self.skills.set_sender(Rc::clone(&sender));
+        self.tasks.set_sender(Rc::clone(&sender));
         self.draft.set_sender(Rc::clone(&sender));
         self.session_view.set_sender(sender);
     }
@@ -801,10 +857,21 @@ impl MainWindow {
             Section::Hub => "hub",
             Section::Integrations => "integrations",
             Section::Skills => "skills",
+            Section::Tasks => "tracker-tasks",
             _ => "tasks",
         });
         self.project_settings
             .set_visible(matches!(section, Section::Project(_)));
+        match section {
+            // Tasks from the sidebar shows every task.
+            Section::Tasks => {
+                self.tasks.filter(None);
+                self.tasks.refresh();
+            }
+            Section::Project(_) => self.tasks.refresh(),
+            _ => {}
+        }
+        self.show_project_tasks();
         if self.shell.is_collapsed() {
             self.shell.set_show_sidebar(false);
         }
@@ -823,10 +890,11 @@ impl MainWindow {
         };
         let (section, chats, project) = match &state.section {
             Section::Board => (Some(0), None, None),
-            Section::Hub => (Some(1), None, None),
-            Section::Skills => (Some(2), None, None),
-            Section::Integrations => (Some(3), None, None),
-            Section::Bots(None) => (Some(4), None, None),
+            Section::Tasks => (Some(1), None, None),
+            Section::Hub => (Some(2), None, None),
+            Section::Skills => (Some(3), None, None),
+            Section::Integrations => (Some(4), None, None),
+            Section::Bots(None) => (Some(5), None, None),
             Section::Bots(Some(_)) => (None, None, None),
             Section::Chats => (None, Some(0), None),
             Section::Project(id) => (
@@ -859,7 +927,7 @@ impl MainWindow {
             let section = self.state.borrow().section.clone();
             if matches!(
                 section,
-                Section::Hub | Section::Integrations | Section::Skills
+                Section::Hub | Section::Integrations | Section::Skills | Section::Tasks
             ) {
                 self.state.borrow_mut().section = Section::Board;
                 self.main.set_visible_child_name("tasks");
@@ -1105,6 +1173,14 @@ impl MainWindow {
         });
         self.integrations.show(machines);
         self.skills.show(machines);
+        // A hub newly reachable is asked at once while its tasks show.
+        let wanted = matches!(
+            self.state.borrow().section,
+            Section::Tasks | Section::Project(_)
+        );
+        if self.tasks.show(machines) && wanted {
+            self.tasks.refresh();
+        }
         let open = self.state.borrow().project_settings.clone();
         if let Some(open) = open {
             open.show(machines);
@@ -1179,7 +1255,11 @@ impl MainWindow {
         let sort = match section {
             Section::Board => Some((state.board_sort, &Sort::BOARD)),
             Section::Chats | Section::Project(_) => Some((state.sessions_sort, &Sort::SESSIONS)),
-            Section::Bots(_) | Section::Hub | Section::Integrations | Section::Skills => None,
+            Section::Bots(_)
+            | Section::Hub
+            | Section::Integrations
+            | Section::Skills
+            | Section::Tasks => None,
         };
         self.show_sort(sort);
         let sort = sort.map_or_else(Sort::default, |(sort, _)| sort);
@@ -1191,6 +1271,7 @@ impl MainWindow {
             Section::Hub => "Hub".to_owned(),
             Section::Integrations => "Integrations".to_owned(),
             Section::Skills => "Skills".to_owned(),
+            Section::Tasks => "Tasks".to_owned(),
             Section::Project(id) => lists
                 .projects()
                 .into_iter()
@@ -1386,7 +1467,11 @@ impl MainWindow {
             match state.section {
                 Section::Board => state.board_sort = sort,
                 Section::Chats | Section::Project(_) => state.sessions_sort = sort,
-                Section::Bots(_) | Section::Hub | Section::Integrations | Section::Skills => return,
+                Section::Bots(_)
+                | Section::Hub
+                | Section::Integrations
+                | Section::Skills
+                | Section::Tasks => return,
             }
             if let Some(file) = &state.sorts_file {
                 save_sorts(file, state.board_sort, state.sessions_sort);
@@ -2225,6 +2310,7 @@ impl MainWindow {
     /// Opens addresses with `open` in place of the browser, on Integrations.
     #[cfg(test)]
     pub fn set_open_url_for_test(&self, open: crate::trackers::OpenUrl) {
+        self.tasks.set_open_url(Rc::clone(&open));
         self.integrations.set_open_url(open);
     }
 
@@ -2233,7 +2319,30 @@ impl MainWindow {
         self.integrations.open_personal_agent();
     }
 
+    /// Every label's text on Tasks, in order.
+    #[cfg(test)]
+    pub fn tasks_texts(&self) -> Vec<String> {
+        let mut texts = Vec::new();
+        collect_labels(self.tasks.widget().upcast_ref(), &mut texts);
+        texts
+    }
+
+    /// Tasks' page, to find its buttons and rows.
+    #[cfg(test)]
+    pub fn tasks_page_for_test(&self) -> gtk::Widget {
+        self.tasks.widget().clone().upcast()
+    }
+
+    /// The shown project's count of its open agent tasks, while it shows.
+    #[cfg(test)]
+    pub fn project_tasks_for_test(&self) -> Option<gtk::Button> {
+        self.project_tasks
+            .is_visible()
+            .then(|| self.project_tasks.clone())
+    }
+
     /// The section the window shows.
+    #[cfg(test)]
     pub fn section_for_test(&self) -> Section {
         self.state.borrow().section.clone()
     }
@@ -2712,6 +2821,7 @@ mod tests {
             texts,
             [
                 "Sessions",
+                "Tasks",
                 "Hub",
                 "Skills",
                 // An owner of a machine sees Integrations.
