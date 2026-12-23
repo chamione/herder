@@ -361,7 +361,8 @@ fn cloudflared_reaches_a_listener_on_every_interface_on_loopback() {
 #[tokio::test]
 async fn cloudflared_that_stops_is_started_again() {
     fn failing() -> Result<Vec<u8>> {
-        Ok(b"#!/bin/sh\necho x >> \"$0.runs\"\nexit 1\n".to_vec())
+        // It stops a moment after it says it ran.
+        Ok(b"#!/bin/sh\necho x >> \"$0.runs\"\nsleep 0.2\nexit 1\n".to_vec())
     }
     let dir = tempfile::tempdir().unwrap();
     let (run, watched) = watch::channel(Some(Run {
@@ -383,11 +384,11 @@ async fn cloudflared_that_stops_is_started_again() {
         std::fs::read_to_string(&runs).is_ok_and(|text| text.lines().count() >= 2)
     })
     .await;
-    assert!(
-        matches!(&*status.lock().unwrap(), Running::Failed(why) if why.contains("stopped")),
-        "{:?}",
-        status.lock().unwrap()
-    );
+    until(
+        "the hub says cloudflared stopped",
+        || matches!(&*status.lock().unwrap(), Running::Failed(why) if why.contains("stopped")),
+    )
+    .await;
     drop(run);
     shutdown.cancel();
 }
