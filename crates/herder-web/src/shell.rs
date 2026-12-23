@@ -113,16 +113,20 @@ pub fn Shell(ctx: Ctx, #[prop(optional)] leave_demo: Option<Callback<()>>) -> im
     let activity_ctx = ctx.clone();
     let row_ctx = ctx.clone();
     let client = ctx.client.clone();
-    shortcuts.listen(Callback::new(move |shortcut| match shortcut {
-        Shortcut::NewSession => open.run(Page::New),
-        Shortcut::Reconnect => client.wake(),
-        Shortcut::CheatSheet => cheat_sheet.update(|shown| *shown = !*shown),
-        Shortcut::Settings => open.run(Page::Shortcuts),
-        Shortcut::Board => open.run(Page::Board),
-        Shortcut::Machines => open.run(Page::Fleet),
-        Shortcut::Integrations => open.run(Page::Integrations),
-        Shortcut::Skills => open.run(Page::Skills),
-    }));
+    let shell = NodeRef::<leptos::html::Div>::new();
+    shortcuts.listen(
+        shell,
+        Callback::new(move |shortcut| match shortcut {
+            Shortcut::NewSession => open.run(Page::New),
+            Shortcut::Reconnect => client.wake(),
+            Shortcut::CheatSheet => cheat_sheet.update(|shown| *shown = !*shown),
+            Shortcut::Settings => open.run(Page::Shortcuts),
+            Shortcut::Board => open.run(Page::Board),
+            Shortcut::Machines => open.run(Page::Fleet),
+            Shortcut::Integrations => open.run(Page::Integrations),
+            Shortcut::Skills => open.run(Page::Skills),
+        }),
+    );
 
     // The lists: their sorts, kept in this browser, and when each session was seen working.
     let board_sort = RwSignal::new(lists_view::kept_sort(BOARD_SORT));
@@ -386,7 +390,7 @@ pub fn Shell(ctx: Ctx, #[prop(optional)] leave_demo: Option<Callback<()>>) -> im
         {cheat}
         {activity_panel}
         {leave_demo.map(|leave| view! { <DemoBanner leave=leave /> })}
-        <div class="shell" class:content-open=move || content.get() class:demo=leave_demo.is_some()>
+        <div class="shell" node_ref=shell class:content-open=move || content.get() class:demo=leave_demo.is_some()>
             <Sidebar
                 ctx=ctx_sidebar.clone()
                 places=places

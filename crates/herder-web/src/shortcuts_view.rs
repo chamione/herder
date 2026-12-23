@@ -40,11 +40,20 @@ impl Shortcuts {
         out
     }
 
-    /// Runs `act` with the shortcut each key pressed in the window activates, unless a text
-    /// field has the focus and the key would type there, or a key is being recorded.
-    pub fn listen(self, act: Callback<Shortcut>) {
+    /// Runs `act` with the shortcut each key pressed in the window activates while `shell` is
+    /// on the page, unless a text field has the focus and the key would type there, or a key
+    /// is being recorded.
+    pub fn listen(self, shell: NodeRef<leptos::html::Div>, act: Callback<Shortcut>) {
         let handle = window_event_listener(leptos::ev::keydown, move |ev| {
             if self.recording.get_untracked().is_some() || ev.default_prevented() || ev.repeat() {
+                return;
+            }
+            // An app taken off the page, but not yet cleaned up, leaves the keys to the one
+            // that is on it.
+            if !shell
+                .get_untracked()
+                .is_some_and(|shell| shell.is_connected())
+            {
                 return;
             }
             let Some(key) = Key::of(

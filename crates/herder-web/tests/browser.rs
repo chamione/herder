@@ -145,7 +145,16 @@ fn mount_client(
     Client,
 ) {
     let document = web_sys::window().unwrap().document().unwrap();
+    // A test that failed never unmounted its app. Taken off the page, the app leaves the
+    // keys to this one: its shortcut listener answers only while its shell is on the page.
+    let left = document.query_selector_all("[data-test-root]").unwrap();
+    for at in 0..left.length() {
+        if let Some(old) = left.item(at) {
+            old.unchecked_into::<Element>().remove();
+        }
+    }
     let root = document.create_element("div").unwrap();
+    root.set_attribute("data-test-root", "").unwrap();
     document.body().unwrap().append_child(&root).unwrap();
     let client = Client::open_with_passkey(
         profile.to_owned(),
@@ -1217,6 +1226,26 @@ async fn a_person_explores_the_demo_and_leaves_it() {
     root.remove();
 }
 
+#[wasm_bindgen_test]
+async fn an_app_taken_off_the_page_leaves_the_keys_to_the_one_on_it() {
+    // Two demo windows, no daemon needed. The first is taken off the page without being
+    // unmounted, as a test that failed leaves its app.
+    let profile = format!("herder-web-left-{}", js_sys::Date::now());
+    let (left, left_handle) = mount(&profile, passkeys("unused"));
+    click(&left, "button[data-action=explore-demo]").await;
+    find(&left, ".demo-banner").await;
+    left.remove();
+
+    let profile = format!("herder-web-kept-{}", js_sys::Date::now());
+    let (root, handle) = mount(&profile, passkeys("unused"));
+    click(&root, "button[data-action=explore-demo]").await;
+    find(&root, ".demo-banner").await;
+    press("?");
+    find(&root, "[data-sheet=cheat-sheet]").await;
+    drop((left_handle, handle));
+    root.remove();
+}
+
 /// A CBOR head of `major` type with argument `len`.
 fn cbor(major: u8, len: usize) -> Vec<u8> {
     match u8::try_from(len) {
@@ -1526,6 +1555,14 @@ async fn add_telegram_bot(root: &Element, daemon: &Daemon, now: u64) -> String {
         .query_selector("button[data-integration=telegram]")
         .unwrap()
     {
+        // The sheet closes only once the bot is listed, so the row opens its bots at once
+        // and no longer offers to set Telegram up.
+        assert!(
+            row.query_selector("[data-action=set-up]")
+                .unwrap()
+                .is_none(),
+            "Telegram still offers to set up once its bot was saved"
+        );
         row.unchecked_into::<HtmlElement>().click();
     }
     click(root, &format!("button[data-bot=\"{bot_id}\"]")).await;
