@@ -1,10 +1,11 @@
 # A merged or closed PR's checks can only hold runners another PR or a release needs, so
-# stop the ones still queued or running. pull_request_target gives the token actions: write
-# for PRs from forks too; it checks out nothing, so it runs no code from the PR.
+# stop the ones still queued or running. Only for PRs from this repository: a fork's gets no
+# token that may cancel, and GitHub blocks pull_request_target, which would give one, on
+# public repositories.
 name: cancel closed PR runs
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
 permissions:
@@ -12,6 +13,7 @@ permissions:
 
 jobs:
   cancel:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - name: Cancel the PR's runs still queued or running
