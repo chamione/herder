@@ -16,7 +16,7 @@ button.list-row-text.plain:hover .list-row-title {
 }
 
 .list-row.field input:not([type]),
-.list-row.field input[name] {
+.list-row.field input[name]:not([type="checkbox"]) {
   min-width: 0;
   flex: 0 1 220px;
 }
@@ -30,6 +30,7 @@ form.add-fact {
 
 .list-row.field input[type="checkbox"] {
   flex: none;
+  width: auto;
 }
 
 .list.memory .list-row {
@@ -223,8 +224,14 @@ label.file-button input[type="file"] {
     flex-wrap: wrap;
   }
 
+  /* The title shares its line with a switch or menu; a text field takes the next. */
+  .list-row.field .list-row-text {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
   .list-row.field input:not([type]),
-  .list-row.field input[name] {
+  .list-row.field input[name]:not([type="checkbox"]) {
     flex: 1 1 100%;
   }
 }

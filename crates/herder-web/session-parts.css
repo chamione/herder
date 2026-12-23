@@ -132,7 +132,9 @@ a.button.secondary {
   border: 1px solid var(--border);
 }
 
-.field {
+/* A text field or menu; a settings row is a .field too. */
+input.field,
+select.field {
   min-height: 36px;
   padding: 6px 10px;
   border: 1px solid var(--input);
