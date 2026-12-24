@@ -2,6 +2,7 @@
 //! terminal claims the machine with a passkey it makes, and approves with it everything an app
 //! approves with Face ID.
 
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -74,7 +75,8 @@ impl Daemon {
         });
         let daemon = Self { dir, shutdown };
         let socket = daemon.data_dir().join("control.sock");
-        until(|| socket.exists().then_some(())).await;
+        // Its file is there a moment before the daemon listens on it.
+        until(|| UnixStream::connect(&socket).ok()).await;
         daemon
     }
 

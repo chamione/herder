@@ -119,9 +119,6 @@ impl Waiting<'_> {
 
 /// The inbox action a key asks for, if the inbox handles it in the app's current state.
 pub fn for_key(key: KeyEvent, app: &App) -> Option<InboxAction> {
-    if app.prs.prompt.is_some() {
-        return None;
-    }
     let inbox = app.focus == Focus::Inbox;
     if inbox && app.inbox.answer.is_some() {
         return Some(match key.code {

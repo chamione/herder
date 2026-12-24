@@ -158,6 +158,10 @@ pub fn for_key(key: KeyEvent, app: &App) -> Option<Action> {
     if app.terminals.is_some() {
         return keys::lookup(keys::TERMINALS, key, app.focus);
     }
+    if app.prs.prompt.is_some() {
+        // The link prompt takes every key, the composer's too when it opened from there.
+        return prs::for_key(key, app).map(Action::Pr);
+    }
     let dialog = app.compose.palette.is_some() || app.compose.dialog.is_some();
     if ctrl && key.code == KeyCode::Char('p') && !dialog {
         return Some(Action::Compose(Act::Palette));
@@ -178,10 +182,6 @@ pub fn for_key(key: KeyEvent, app: &App) -> Option<Action> {
     }
     if let Some(action) = prs::for_key(key, app) {
         return Some(Action::Pr(action));
-    }
-    if app.prs.prompt.is_some() {
-        // The link prompt takes every key.
-        return None;
     }
     let in_transcript = app.focus == Focus::Transcript;
     match key.code {

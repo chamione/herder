@@ -72,7 +72,11 @@ pub fn for_key(key: KeyEvent, app: &App) -> Option<PrAction> {
                 Some(PrAction::Cancel)
             }
             KeyCode::Backspace => Some(PrAction::Erase),
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER) =>
+            {
                 Some(PrAction::Type(c))
             }
             _ => None,
@@ -535,5 +539,70 @@ mod tests {
         assert_eq!(app.focus, Focus::Composer);
         assert_eq!(app.compose.editor.lines(), ["pPLx"]);
         assert_eq!(app.prs.prompt, None);
+    }
+
+    /// [`fake::with_prs`] with `s2` open, its composer focused and `L` pressed after the leader.
+    fn linking_from_the_composer() -> App {
+        let mut app = fake::with_prs();
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.focus, Focus::Composer);
+        app.update(Msg::Key(KeyEvent::new(
+            KeyCode::Char('x'),
+            KeyModifiers::CONTROL,
+        )));
+        press(&mut app, KeyCode::Char('L'));
+        assert_eq!(app.prs.prompt.as_ref().unwrap().key, key("h1", "s2"));
+        app
+    }
+
+    fn link_s2(number: u64) -> Effect {
+        Effect::Send {
+            host_id: HostId::new("h1"),
+            command: CommandBody::LinkPr {
+                session_id: SessionId::new("s2"),
+                number,
+            },
+            origin: Origin::Session(key("h1", "s2")),
+        }
+    }
+
+    #[test]
+    fn the_prompt_takes_the_keys_when_opened_from_the_composer() {
+        let mut app = linking_from_the_composer();
+        typed(&mut app, "42");
+        assert!(app.compose.editor.is_empty());
+        // Neither the palette nor a Cmd chord reaches past the prompt or types into it.
+        app.update(Msg::Key(KeyEvent::new(
+            KeyCode::Char('p'),
+            KeyModifiers::CONTROL,
+        )));
+        assert!(app.compose.palette.is_none());
+        app.update(Msg::Key(KeyEvent::new(
+            KeyCode::Char('v'),
+            KeyModifiers::SUPER,
+        )));
+        assert_eq!(press(&mut app, KeyCode::Enter), [link_s2(42)]);
+        assert_eq!(app.prs.prompt, None);
+        assert_eq!(app.focus, Focus::Composer);
+    }
+
+    #[test]
+    fn a_paste_goes_into_the_prompt() {
+        let mut app = linking_from_the_composer();
+        app.update(Msg::Paste(
+            " https://github.com/acme/app/pull/31 \rignored".into(),
+        ));
+        assert!(app.compose.editor.is_empty());
+        assert_eq!(
+            app.prs.prompt.as_ref().unwrap().text,
+            "https://github.com/acme/app/pull/31"
+        );
+        assert_eq!(press(&mut app, KeyCode::Enter), [link_s2(31)]);
+
+        // From the session list, no editor is behind it.
+        let mut app = fake::with_prs();
+        press(&mut app, KeyCode::Char('L'));
+        app.update(Msg::Paste("#42\n".into()));
+        assert_eq!(app.prs.prompt.as_ref().unwrap().text, "#42");
     }
 }
