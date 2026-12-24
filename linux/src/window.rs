@@ -144,6 +144,10 @@ enum Latest {
 impl MainWindow {
     /// The window, in `app` unless it is a test's.
     pub fn new(app: Option<&adw::Application>) -> Self {
+        // Tests share a process under `cargo test`: a test's window starts with no machine
+        // an earlier test's sign-in left.
+        #[cfg(test)]
+        crate::machines::Left::here().forget();
         // The sidebar: the search, the sections, then Chats and the projects; no counts.
         let sections = nav_list();
         sections.append(&nav_row("view-list-bullet-symbolic", "Sessions"));

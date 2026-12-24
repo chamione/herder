@@ -1038,6 +1038,26 @@ fn a_fleet_link_signs_in_to_its_hub_through_the_pass_it_carries() {
     );
 }
 
+/// A test's window starts with no machine an earlier test's sign-in left, as tests share a
+/// process under `cargo test`.
+#[gtk::test]
+fn a_new_window_lists_no_sign_in_an_earlier_test_left() {
+    adw::init().expect("libadwaita initializes");
+    let left = herder_client_core::FleetMachine {
+        name: Some("home-hub".to_owned()),
+        ..herder_client_core::FleetMachine::at(vec!["10.0.9.8:7447".to_owned()], "aa".repeat(32))
+    };
+    crate::machines::Left::here().keep(&[left], &[]);
+    let window = MainWindow::new(None);
+    window.set_ops(Rc::new(FakeOps(Rc::default(), Rc::default())));
+    window.show_machines(&two_hubs());
+    window.pick_for_test(crate::lists::Section::Hub);
+    window.root().present();
+    settle(Duration::from_millis(50));
+    let texts = window.hub_texts();
+    assert!(!has(&texts, "Not signed in"), "{texts:?}");
+}
+
 /// A machine the hub lists that this device isn't signed in to shows on Overview too, with
 /// its Sign in, not only under Machines.
 #[gtk::test]
