@@ -459,7 +459,8 @@ fn caption(text: &str) -> gtk::Label {
     label
 }
 
-/// Asks the hub again every [`POLL`] while `widget` is shown, until it is gone.
+/// Asks the hub again every [`POLL`] while `widget` is shown, until it is gone. `reload` must
+/// not hold `widget`, or it never goes.
 fn poll(widget: &gtk::Box, reload: impl Fn() + 'static) {
     let weak = widget.downgrade();
     glib::timeout_add_local(POLL, move || {
@@ -478,7 +479,8 @@ fn poll(widget: &gtk::Box, reload: impl Fn() + 'static) {
 // screen: jobs
 #[derive(Clone)]
 pub struct JobsPage {
-    root: gtk::Box,
+    /// Weak, as the buttons in it hold the page: it goes with its place in the navigation.
+    root: glib::WeakRef<gtk::Box>,
     context: Rc<Context>,
     integration: Rc<RefCell<Load<ScheduledJobs>>>,
     jobs: Rc<RefCell<Load<Vec<ScheduleSummary>>>>,
@@ -496,8 +498,9 @@ impl JobsPage {
             context.sender.clone(),
             context.open_machine.clone(),
         );
+        let root = column();
         let page = Self {
-            root: column(),
+            root: root.downgrade(),
             context: Rc::new(context),
             integration: Rc::new(RefCell::new(Load::Asking)),
             jobs: Rc::new(RefCell::new(Load::Asking)),
@@ -509,17 +512,11 @@ impl JobsPage {
             let page = page.clone();
             reload.connect_clicked(move |_| page.reload());
         }
-        frame(
-            &page.context.nav,
-            "jobs",
-            "Scheduled jobs",
-            &page.root,
-            &reload,
-        );
+        frame(&page.context.nav, "jobs", "Scheduled jobs", &root, &reload);
         page.redraw();
         page.reload();
         let polled = page.clone();
-        poll(&page.root, move || polled.reload());
+        poll(&root, move || polled.reload());
         page
     }
 
@@ -602,35 +599,37 @@ impl JobsPage {
     }
 
     fn redraw(&self) {
-        clear(&self.root);
+        let Some(root) = self.root.upgrade() else {
+            return;
+        };
+        clear(&root);
         let integration = self.integration.borrow().clone();
         match integration {
             Load::Asking => {
-                self.root.append(&heading(
+                root.append(&heading(
                     "Scheduled jobs",
                     &format!("on {}", self.context.hub_name),
                 ));
-                self.root
-                    .append(&gtk::Spinner::builder().spinning(true).build());
+                root.append(&gtk::Spinner::builder().spinning(true).build());
             }
             Load::Failed(why) => {
-                self.root.append(&heading(
+                root.append(&heading(
                     "Scheduled jobs",
                     &format!("on {}", self.context.hub_name),
                 ));
-                self.root.append(&design::callout(
+                root.append(&design::callout(
                     Tone::Danger,
                     &format!("Couldn’t read Scheduled jobs on {}", self.context.hub_name),
                     &why,
                     &[],
                 ));
             }
-            Load::Loaded(integration) if !integration.enabled => self.setup(),
+            Load::Loaded(integration) if !integration.enabled => self.setup(&root),
             Load::Loaded(_) => {
-                self.list();
-                self.root.append(self.always_on.widget());
+                self.list(&root);
+                root.append(self.always_on.widget());
                 if self.context.owned {
-                    self.turn_off();
+                    self.turn_off(&root);
                 }
             }
         }
@@ -639,13 +638,13 @@ impl JobsPage {
     /// Scheduled jobs while it is off: for owners, what it does and Turn on; for members,
     /// that it is off.
     // screen: scheduled-jobs-setup
-    fn setup(&self) {
-        self.root.append(&heading(
+    fn setup(&self, root: &gtk::Box) {
+        root.append(&heading(
             "Scheduled jobs",
             &format!("Off on {}", self.context.hub_name),
         ));
         if !self.context.owned {
-            self.root.append(&design::callout(
+            root.append(&design::callout(
                 Tone::Neutral,
                 &format!("Scheduled jobs is off on {}", self.context.hub_name),
                 "The hub's owners turn it on.",
@@ -653,14 +652,14 @@ impl JobsPage {
             ));
             return;
         }
-        self.root.append(&caption(&format!(
+        root.append(&caption(&format!(
             "Run prompts on a schedule on your machines. {} keeps the jobs and their clock, and \
              sends each run to one of your machines marked 24/7. Mark a machine 24/7 on its \
              page.",
             self.context.hub_name
         )));
         if let Some(error) = self.error.borrow().as_ref() {
-            self.root.append(&design::callout(
+            root.append(&design::callout(
                 Tone::Danger,
                 "The hub refused",
                 error,
@@ -673,13 +672,13 @@ impl JobsPage {
         let page = self.clone();
         on.connect_clicked(move |_| page.set(true));
         row.append(&on);
-        self.root.append(&row);
+        root.append(&row);
     }
 
     /// Turn off, for owners: the jobs and their runs stay.
-    fn turn_off(&self) {
+    fn turn_off(&self, root: &gtk::Box) {
         if let Some(error) = self.error.borrow().as_ref() {
-            self.root.append(&design::callout(
+            root.append(&design::callout(
                 Tone::Danger,
                 "The hub refused",
                 error,
@@ -696,11 +695,11 @@ impl JobsPage {
         let page = self.clone();
         off.connect_clicked(move |_| page.set(false));
         row.append(&off);
-        self.root.append(&row);
+        root.append(&row);
     }
 
     /// The Jobs list, with New job for owners.
-    fn list(&self) {
+    fn list(&self, root: &gtk::Box) {
         let now = Timestamp::now();
         let jobs = self.jobs.borrow().clone();
         let status = match &jobs {
@@ -738,12 +737,12 @@ impl JobsPage {
             });
             top.append(&new);
         }
-        self.root.append(&top);
+        root.append(&top);
         let group = design::group("Jobs", None);
         match &jobs {
             Load::Asking => group.add(&gtk::Spinner::builder().spinning(true).build()),
             Load::Failed(why) => {
-                self.root.append(&design::callout(
+                root.append(&design::callout(
                     Tone::Danger,
                     &format!("Couldn’t load the jobs on {}", self.context.hub_name),
                     why,
@@ -765,9 +764,9 @@ impl JobsPage {
                 }
             }
         }
-        self.root.append(&group);
+        root.append(&group);
         if !self.context.owned {
-            self.root.append(&caption(
+            root.append(&caption(
                 "Only the hub's owners create and change jobs; you can see them and their runs.",
             ));
         }
@@ -816,7 +815,8 @@ impl JobsPage {
 // screen: job-page
 #[derive(Clone)]
 pub struct JobPage {
-    root: gtk::Box,
+    /// Weak, as the buttons in it hold the page: it goes with its place in the navigation.
+    root: glib::WeakRef<gtk::Box>,
     context: Rc<Context>,
     id: ScheduleId,
     job: Rc<RefCell<Load<JobAndRuns>>>,
@@ -827,8 +827,9 @@ pub struct JobPage {
 
 impl JobPage {
     pub fn open(context: Rc<Context>, id: ScheduleId, changed: Rc<dyn Fn()>) -> Self {
+        let root = column();
         let page = Self {
-            root: column(),
+            root: root.downgrade(),
             context,
             id,
             job: Rc::new(RefCell::new(Load::Asking)),
@@ -840,11 +841,11 @@ impl JobPage {
             let page = page.clone();
             reload.connect_clicked(move |_| page.reload());
         }
-        frame(&page.context.nav, "job", "Job", &page.root, &reload);
+        frame(&page.context.nav, "job", "Job", &root, &reload);
         page.redraw();
         page.reload();
         let polled = page.clone();
-        poll(&page.root, move || polled.reload());
+        poll(&root, move || polled.reload());
         page
     }
 
@@ -890,16 +891,18 @@ impl JobPage {
     }
 
     fn redraw(&self) {
-        clear(&self.root);
+        let Some(root) = self.root.upgrade() else {
+            return;
+        };
+        clear(&root);
         let job = self.job.borrow().clone();
         let (job, runs) = match job {
             Load::Asking => {
-                self.root
-                    .append(&gtk::Spinner::builder().spinning(true).build());
+                root.append(&gtk::Spinner::builder().spinning(true).build());
                 return;
             }
             Load::Failed(why) => {
-                self.root.append(&design::callout(
+                root.append(&design::callout(
                     Tone::Danger,
                     &format!("Couldn’t load the job on {}", self.context.hub_name),
                     &why,
@@ -918,12 +921,12 @@ impl JobPage {
         if job.schedule.paused {
             top.append(&design::badge("Paused", None, Tone::Neutral));
         }
-        self.root.append(&top);
+        root.append(&top);
         if self.context.owned {
-            self.root.append(&self.actions(&job));
+            root.append(&self.actions(&job));
         }
         if let Some(error) = self.error.borrow().as_ref() {
-            self.root.append(&design::callout(
+            root.append(&design::callout(
                 Tone::Danger,
                 "The hub refused",
                 error,
@@ -937,7 +940,7 @@ impl JobPage {
         for run in &runs {
             history.add(&self.run_row(run, &spec.timezone));
         }
-        self.root.append(&history);
+        root.append(&history);
         let schedule = design::group("Schedule", None);
         let row = |title: &str, value: &str| {
             adw::ActionRow::builder()
@@ -982,7 +985,7 @@ impl JobPage {
                 crate::hub_page::span(i64::try_from(spec.deadline_secs).unwrap_or(i64::MAX))
             ),
         ));
-        self.root.append(&schedule);
+        root.append(&schedule);
         let prompt = design::group("Prompt", None);
         let text = gtk::Label::builder()
             .label(&spec.prompt)
@@ -998,7 +1001,7 @@ impl JobPage {
         text.set_margin_bottom(10);
         framed.append(&text);
         prompt.add(&framed);
-        self.root.append(&prompt);
+        root.append(&prompt);
     }
 
     /// Run now, Pause or Resume, Edit and Delete.

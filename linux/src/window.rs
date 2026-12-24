@@ -2401,6 +2401,11 @@ impl MainWindow {
         self.integrations.pop_to_root();
     }
 
+    /// Goes back from Integrations' open page, as its back button does.
+    pub fn integrations_back_for_test(&self) {
+        self.integrations.widget().pop();
+    }
+
     /// Opens the bot's page from Integrations, as its row does.
     pub fn open_bot(&self, host_id: &HostId, bot_id: &herder_protocol::BotId) {
         self.integrations.open(host_id, bot_id);
