@@ -580,6 +580,8 @@ fn a_refused_prompt_goes_to_its_sessions_draft_when_another_is_open() {
     until("the prompt sent", || held.borrow().len() == 1);
     // Typed on A after sending, it stays in A's draft when B opens.
     view.append_prompt("Typed on A.");
+    let buffer = view.prompt_buffer();
+    buffer.place_cursor(&buffer.iter_at_offset(3));
     let docs = SessionKey {
         host_id: api().host_id,
         session_id: SessionId::new("s-docs"),
@@ -603,6 +605,11 @@ fn a_refused_prompt_goes_to_its_sessions_draft_when_another_is_open() {
     window.open(&api());
     assert_eq!(view.key(), Some(api()));
     assert_eq!(view.prompt(), "Refused on A.\n\nTyped on A.");
+    // The cursor kept its place in the typed text, after "Typ".
+    assert_eq!(
+        buffer.cursor_position(),
+        3 + "Refused on A.\n\n".chars().count() as i32
+    );
     assert_eq!(view.attached(), ["image/png"]);
     assert!(!has(&view.transcript_texts(), "Refused on A."));
     // Its image is the one sent with it.
@@ -617,6 +624,154 @@ fn a_refused_prompt_goes_to_its_sessions_draft_when_another_is_open() {
             data: Bytes(red),
         }]
     );
+}
+
+#[gtk::test]
+fn prompts_refused_together_go_back_in_the_order_sent() {
+    let docs = SessionKey {
+        host_id: api().host_id,
+        session_id: SessionId::new("s-docs"),
+    };
+    let images = [png(40, 30, 0xf776_8eff), png(30, 40, 0x7aa2_f7ff)];
+    for (away, last_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (window, _) = open("chat");
+        let view = window.session_view();
+        let (sender, held) = holding_sender();
+        window.set_sender(sender);
+        for (text, image) in ["First.", "Second."].into_iter().zip(&images) {
+            view.attach_image(image.clone());
+            until("the prompt's image", || view.attached().len() == 1);
+            view.submit(text);
+        }
+        until("both prompts sent", || held.borrow().len() == 2);
+        view.type_prompt("Third.");
+        if away {
+            window.open(&docs);
+        }
+        let mut order: Vec<usize> = (0..2).collect();
+        if last_first {
+            order.reverse();
+        }
+        for at in order {
+            held.borrow()[at]
+                .reply
+                .answer(Err("the session is archived and read-only".to_owned()));
+        }
+        let whole = "First.\n\nSecond.\n\nThird.";
+        if away {
+            until("the refusals in A's draft", || {
+                view.draft_text(&api()).as_deref() == Some(whole)
+            });
+            assert_eq!(view.prompt(), "");
+            window.open(&api());
+        } else {
+            until("the refusals back", || view.prompt() == whole);
+        }
+        assert_eq!(view.prompt(), whole, "{away} {last_first}");
+        assert_eq!(view.attached().len(), 2, "{away} {last_first}");
+        view.press_in_prompt(gdk::Key::Return);
+        until("the prompts sent again", || held.borrow().len() == 3);
+        let held = held.borrow();
+        let image = |data: &[u8]| Image {
+            media_type: "image/png".to_owned(),
+            data: Bytes(data.to_vec()),
+        };
+        assert_eq!(held[2].text, whole, "{away} {last_first}");
+        assert_eq!(
+            held[2].images,
+            [image(&images[0]), image(&images[1])],
+            "{away} {last_first}"
+        );
+        window.root().close();
+    }
+}
+
+/// What was put back and then changed stays as the user has it: a prompt refused later goes
+/// ahead of edited text, and its image ahead of those attached since.
+#[gtk::test]
+fn a_later_refusal_keeps_what_was_changed_in_one_put_back() {
+    for edited in [true, false] {
+        let (window, _) = open("chat");
+        let view = window.session_view();
+        let (sender, held) = holding_sender();
+        window.set_sender(sender);
+        let images = [
+            png(40, 30, 0xf776_8eff),
+            png(30, 40, 0x7aa2_f7ff),
+            png(20, 20, 0x9ece_6aff),
+        ];
+        for (text, image) in ["First.", "Second."].into_iter().zip(&images) {
+            view.attach_image(image.clone());
+            until("the prompt's image", || view.attached().len() == 1);
+            view.submit(text);
+        }
+        until("both prompts sent", || held.borrow().len() == 2);
+        let refuse = |at: usize| {
+            held.borrow()[at]
+                .reply
+                .answer(Err("the session is archived and read-only".to_owned()));
+        };
+        refuse(0);
+        until("the first prompt back", || view.prompt() == "First.");
+        view.remove_attached(0);
+        view.attach_image(images[2].clone());
+        until("the new image", || view.attached().len() == 1);
+        if edited {
+            view.append_prompt(" Please.");
+        }
+        refuse(1);
+        let whole = if edited {
+            "Second.\n\nFirst. Please."
+        } else {
+            "First.\n\nSecond."
+        };
+        until("the second prompt back", || view.prompt() == whole);
+        view.press_in_prompt(gdk::Key::Return);
+        until("the prompts sent again", || held.borrow().len() == 3);
+        let held = held.borrow();
+        let image = |data: &[u8]| Image {
+            media_type: "image/png".to_owned(),
+            data: Bytes(data.to_vec()),
+        };
+        assert_eq!(held[2].text, whole, "{edited}");
+        assert_eq!(
+            held[2].images,
+            [image(&images[1]), image(&images[2])],
+            "{edited}"
+        );
+        window.root().close();
+    }
+}
+
+/// A prompt whose Send waits for its image does not go once a refused one joins it: the two
+/// wait in the composer.
+#[gtk::test]
+fn a_refusal_stops_the_send_that_waits_for_an_image() {
+    let (window, _) = open("chat");
+    let view = window.session_view();
+    let (sender, held) = holding_sender();
+    window.set_sender(sender);
+    view.submit("First.");
+    until("the first prompt sent", || held.borrow().len() == 1);
+    // Second waits for its image; First's refusal comes before the image is in.
+    view.hold_image_loading();
+    view.submit("Second.");
+    assert_eq!(held.borrow().len(), 1, "Second waits for its image");
+    held.borrow()[0]
+        .reply
+        .answer(Err("the session is archived and read-only".to_owned()));
+    until("the first prompt back", || {
+        view.prompt() == "First.\n\nSecond."
+    });
+    view.finish_image_loading();
+    settle(Duration::from_millis(50));
+    // The image is in, but Second's Send had been called off: nothing went.
+    assert_eq!(view.prompt(), "First.\n\nSecond.");
+    assert_eq!(held.borrow().len(), 1);
+    // Sent again, both go together.
+    view.press_in_prompt(gdk::Key::Return);
+    until("both sent", || held.borrow().len() == 2);
+    assert_eq!(held.borrow()[1].text, "First.\n\nSecond.");
 }
 
 #[gtk::test]
