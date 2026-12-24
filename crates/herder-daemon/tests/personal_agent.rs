@@ -1729,10 +1729,11 @@ async fn notes_and_bot_threads_survive_restarts_and_prompts_match_by_id() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     linux.mark(&alice, true).await;
     let moved = linux.agent(&alice).await;
-    let finished = linux
-        .until(&moved, |event| note(event, &work, "finished a turn"))
+    // The first turn may have a note too, if the hub read its end only after the ledger entry.
+    let finished = "finished a turn. Its final message: Done: Later.";
+    linux
+        .until(&moved, |event| note(event, &work, finished))
         .await;
-    assert!(finished.contains("Done: Later."), "{finished}");
 }
 
 /// The agent's answer to the question `question` in its journal, and who gave it.

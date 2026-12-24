@@ -219,6 +219,15 @@ impl FakeGitHub {
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| value.clone())
         };
+        // The page of a list the request asks for; GitHub's pages hold 30 unless it says.
+        let page = |list: Vec<Value>| -> Vec<Value> {
+            let number = |name: &str, default: usize| {
+                param(name).map_or(default, |value| value.parse().unwrap())
+            };
+            let per_page = number("per_page", 30).min(100);
+            let skipped = (number("page", 1) - 1) * per_page;
+            list.into_iter().skip(skipped).take(per_page).collect()
+        };
         let parts: Vec<&str> = route.strip_prefix("repos/acme/app/")?.split('/').collect();
         let prs = self.prs.lock().unwrap().clone();
         let by_number = |number: &str| {
@@ -265,7 +274,7 @@ impl FakeGitHub {
                     .iter()
                     .map(|(user, state)| json!({"user": {"login": user}, "state": state}))
                     .collect();
-                Some(Value::Array(reviews))
+                Some(Value::Array(page(reviews)))
             }
             ["commits", sha, "check-runs"] => {
                 let runs: Vec<Value> = prs
@@ -280,7 +289,7 @@ impl FakeGitHub {
                             .collect()
                     })
                     .unwrap_or_default();
-                Some(json!({"total_count": runs.len(), "check_runs": runs}))
+                Some(json!({"total_count": runs.len(), "check_runs": page(runs)}))
             }
             ["commits", _, "status"] => Some(json!({"state": "pending", "total_count": 0})),
             _ => None,
@@ -1214,6 +1223,49 @@ async fn passing_checks_prompt_to_finish_and_count_unresolved_threads() {
     world.poll().await;
     let calls = world.github.take_calls();
     assert!(calls.iter().all(|call| call.answer == "304"), "{calls:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_check_past_the_first_hundred_fails_ci() {
+    let (world, session_id, sha) = pr_with_checks_running(true).await;
+    let text = "CI failed on #1: last. Find out why, fix it and push.";
+    world.script(&[(1, text)]);
+    world.github.change(1, |pr| {
+        pr.checks = vec![("test", "completed", Some("success")); 100];
+        pr.checks.push(("last", "completed", Some("failure")));
+    });
+    world.poll().await;
+    world.settled(&session_id, 1, SessionStatus::Idle).await;
+    assert_eq!(
+        world.follow_ups(&session_id).await,
+        [(None, follow_up(FollowUpReason::CiFailed, &sha), text.into())]
+    );
+
+    // Every page is read conditionally, and the review threads not at all.
+    world.github.take_calls();
+    world.poll().await;
+    let calls = world.github.take_calls();
+    assert!(calls.iter().all(|call| call.answer == "304"), "{calls:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reviews_past_the_first_hundred_count_and_bring_their_threads() {
+    let (world, session_id, _) = pr_with_checks_running(false).await;
+    world
+        .github
+        .change(1, |pr| pr.reviews = vec![("bob", "COMMENTED"); 101]);
+    world.poll().await;
+    world.github.change(1, |pr| {
+        pr.reviews.push(("eve", "CHANGES_REQUESTED"));
+        pr.threads = vec![false];
+    });
+    world.poll().await;
+    let events = world.pr_events(&session_id).await;
+    let Some((_, EventBody::PrUpdated { pr })) = events.last() else {
+        panic!("no update: {events:?}");
+    };
+    assert_eq!(pr.review, ReviewStatus::ChangesRequested);
+    assert_eq!(pr.unresolved_threads, Some(1));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

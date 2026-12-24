@@ -39,9 +39,11 @@
 //! every [`Config::slow`] otherwise. An archived session is polled while it has an open pull
 //! request, and keeps looking for new ones for [`ARCHIVED_DISCOVERY`] after its last event.
 //!
-//! Only the first 100 pull requests, commits, check runs, reviews and review threads of each
-//! list are read. Review threads are only in GraphQL, which has no conditional requests: they
-//! are read again only when the pull request, its checks or its reviews changed.
+//! Every check run and review of a pull request is read; of pull requests, commits and review
+//! threads, only the first 100 of each list. GitHub sums up all of a commit's statuses, but only
+//! the first 30 are read to name those that failed. Review threads are only in GraphQL, which
+//! has no conditional requests: they are read again only when the pull request, its checks or
+//! its reviews changed.
 //!
 //! # Merged
 //!
@@ -116,6 +118,9 @@ pub const ARCHIVED_DISCOVERY: jiff::SignedDuration = jiff::SignedDuration::from_
 /// Cached responses unused for this long are dropped.
 const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 
+/// How many entries of a list one request reads: the most GitHub allows.
+const PER_PAGE: usize = 100;
+
 /// Largest report a hook may send.
 const MAX_REPORT: u64 = 64 * 1024;
 
@@ -188,7 +193,8 @@ struct State {
 
 /// How many of a pull request's review threads were unresolved.
 struct Threads {
-    /// The ETags of the pull request, its head commit's check runs and its reviews when read.
+    /// The ETags of the pull request and of every page of its head commit's check runs and of
+    /// its reviews when read.
     read_with: Vec<Option<String>>,
     unresolved: Option<u32>,
 }
@@ -817,20 +823,19 @@ impl PrTracker {
             return Ok(None);
         };
         let sha = &pull.head.sha;
-        let runs_path = format!("repos/{repo}/commits/{sha}/check-runs?per_page=100");
-        let runs = self
-            .fetch::<ApiCheckRuns>(host, &runs_path)
-            .await?
-            .unwrap_or_default();
+        let runs_path = format!("repos/{repo}/commits/{sha}/check-runs");
+        let (check_runs, run_pages) = self
+            .fetch_pages(host, &runs_path, |page: ApiCheckRuns| page.check_runs)
+            .await?;
+        let runs = ApiCheckRuns { check_runs };
         let status = self
             .fetch::<ApiStatus>(host, &format!("repos/{repo}/commits/{sha}/status"))
             .await?
             .unwrap_or_default();
-        let reviews_path = format!("repos/{repo}/pulls/{number}/reviews?per_page=100");
-        let reviews = self
-            .fetch::<Vec<ApiReview>>(host, &reviews_path)
-            .await?
-            .unwrap_or_default();
+        let reviews_path = format!("repos/{repo}/pulls/{number}/reviews");
+        let (reviews, review_pages) = self
+            .fetch_pages(host, &reviews_path, |page: Vec<ApiReview>| page)
+            .await?;
         let key = (base.clone(), number);
         let threads = if matches!(github::state(&pull), PrState::Open | PrState::Draft) {
             // A new thread comes with a review; a resolved one is read again once the pull
@@ -838,8 +843,9 @@ impl PrTracker {
             let pull_path = format!("repos/{repo}/pulls/{number}");
             let etags: Vec<Option<String>> = {
                 let state = self.lock();
-                [&pull_path, &runs_path, &reviews_path]
-                    .into_iter()
+                std::iter::once(&pull_path)
+                    .chain(&run_pages)
+                    .chain(&review_pages)
                     .map(|path| {
                         let cached = state.cache.get(&format!("{host}/{path}"));
                         cached.map(|cached| cached.etag.clone())
@@ -883,6 +889,28 @@ impl PrTracker {
         Ok(Some(github::pull_request(
             &pull, &runs, &status, &reviews, threads,
         )))
+    }
+
+    /// Every entry of the list at `path`, which `entries` takes from each page, with the path of
+    /// each page read.
+    async fn fetch_pages<T: DeserializeOwned + Default, E>(
+        &self,
+        host: &str,
+        path: &str,
+        entries: impl Fn(T) -> Vec<E>,
+    ) -> Result<(Vec<E>, Vec<String>)> {
+        let mut all = Vec::new();
+        let mut pages = Vec::new();
+        loop {
+            let page = format!("{path}?per_page={PER_PAGE}&page={}", pages.len() + 1);
+            let read = entries(self.fetch::<T>(host, &page).await?.unwrap_or_default());
+            let last = read.len() < PER_PAGE;
+            all.extend(read);
+            pages.push(page);
+            if last {
+                return Ok((all, pages));
+            }
+        }
     }
 
     /// `GET`s `path`, conditionally when a response is cached; `None` on a 404.
