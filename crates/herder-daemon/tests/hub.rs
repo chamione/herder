@@ -3976,6 +3976,8 @@ async fn a_hosts_personal_agent_command_reaches_its_hub_and_brings_back_the_answ
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn accounts_and_secret_requests_work_while_a_thousand_sessions_are_blocked() {
+    /// Bytes a host sends on the backup socket, and never on control, while it catches up.
+    const CATCHING_UP: u64 = 16 * 1024;
     let tmp = tempfile::tempdir().unwrap();
     let (host_dir, hub_dir) = (tmp.path().join("host"), tmp.path().join("hub"));
     std::fs::create_dir_all(&host_dir).unwrap();
@@ -3991,35 +3993,37 @@ async fn accounts_and_secret_requests_work_while_a_thousand_sessions_are_blocked
     let gate = TcpListener::bind("127.0.0.1:0").await.unwrap();
     config.address = gate.local_addr().unwrap().to_string();
     let addr = hub.addr;
-    // Forward control, then stop forwarding the backup socket in the middle of
-    // catch-up. Leave recovery and any later connections alone.
+    // Forward everything, then stop forwarding the backup socket in the middle of catch-up:
+    // the first connection to send this much, as control sends far less. Not the second one
+    // accepted: on a loaded machine either socket may close early and dial again.
     let (blocked, stalled) = tokio::sync::oneshot::channel();
     let (resume, resumed) = tokio::sync::oneshot::channel();
+    let pause = Arc::new(std::sync::Mutex::new(Some((blocked, resumed))));
     let forward = tokio::spawn(async move {
-        let mut pause = Some((blocked, resumed));
-        let mut n = 0;
         loop {
             let (mut client, _) = gate.accept().await.unwrap();
-            n += 1;
-            let block = if n == 2 { pause.take() } else { None };
+            let pause = Arc::clone(&pause);
             tokio::spawn(async move {
                 let mut server = TcpStream::connect(addr).await.unwrap();
-                if let Some((blocked, resumed)) = block {
-                    let (mut read, mut write) = client.split();
-                    let (mut back, mut send) = server.split();
-                    let upstream = async {
-                        let mut first = (&mut read).take(16 * 1024);
-                        tokio::io::copy(&mut first, &mut send).await.unwrap();
+                let (mut read, mut write) = client.split();
+                let (mut back, mut send) = server.split();
+                let upstream = async {
+                    let mut first = (&mut read).take(CATCHING_UP);
+                    let sent = tokio::io::copy(&mut first, &mut send).await?;
+                    let paused = if sent == CATCHING_UP {
+                        pause.lock().unwrap().take()
+                    } else {
+                        None
+                    };
+                    if let Some((blocked, resumed)) = paused {
                         blocked.send(()).unwrap();
                         let _ = resumed.await;
-                        tokio::io::copy(&mut read, &mut send).await
-                    };
-                    tokio::select! {
-                        _ = upstream => {},
-                        _ = tokio::io::copy(&mut back, &mut write) => {},
                     }
-                } else {
-                    let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                    tokio::io::copy(&mut read, &mut send).await
+                };
+                tokio::select! {
+                    _ = upstream => {},
+                    _ = tokio::io::copy(&mut back, &mut write) => {},
                 }
             });
         }
