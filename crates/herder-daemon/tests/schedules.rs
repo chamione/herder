@@ -952,6 +952,41 @@ async fn scheduled_jobs_is_off_until_an_owner_turns_it_on_and_fires_nothing_whil
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_one_shot_job_resumed_after_its_time_has_no_next_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2027-01-14T12:00:00Z");
+    let hub = Hub::start(&dir.path().join("hub"), 0, &clock).await;
+    hub.enable().await;
+    let time = at("2027-01-15T09:30:00Z");
+    let once = hub.add(job("once", ScheduleTime::At(time), 3600)).await;
+    let pause = |paused| CommandBody::PauseSchedule {
+        schedule_id: once.clone(),
+        paused,
+    };
+    let next_fire = |result| match result {
+        CommandResult::Schedule { schedule, .. } => schedule.next_fire,
+        other => panic!("not a job: {other:?}"),
+    };
+    hub.send(pause(true)).await;
+    assert_eq!(next_fire(hub.send(pause(false)).await), Some(time));
+
+    hub.send(pause(true)).await;
+    clock.set("2027-01-15T12:00:00Z");
+    assert_eq!(next_fire(hub.send(pause(false)).await), None);
+    let get = CommandBody::GetSchedule {
+        schedule_id: once.clone(),
+    };
+    assert_eq!(next_fire(hub.send(get).await), None);
+    match hub.send(CommandBody::ListSchedules).await {
+        CommandResult::Schedules { schedules } => assert_eq!(schedules[0].next_fire, None),
+        other => panic!("not the jobs: {other:?}"),
+    }
+    // Nor does it run: the hub's clock ticks every second.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(hub.runs(&once).await, []);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restarted_hub_keeps_its_jobs_and_catches_up_once() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("hub");

@@ -2412,6 +2412,7 @@ async fn a_paired_host_runs_on_the_hubs_cliproxyapi_with_the_key_it_minted_until
         HostDaemon::start_with(&host_dir, hub.config(), HostSecrets::default(), adapters).await;
 
     // Pairing gives the host a key: in the proxy, and to the host for its own use.
+    // Until then the proxy holds a placeholder, which looks like one.
     let deadline = tokio::time::Instant::now() + TIMEOUT;
     let minted = loop {
         let held = proxy_keys.lock().unwrap().clone();
@@ -2421,8 +2422,8 @@ async fn a_paired_host_runs_on_the_hubs_cliproxyapi_with_the_key_it_minted_until
                 .secrets
                 .fetch_for_host("endpoint:hub", &[secret("CLIPROXYAPI_KEY")])
                 .await
+            && fetched[0].value.expose() == key
         {
-            assert_eq!(fetched[0].value.expose(), key);
             break key.clone();
         }
         assert!(
