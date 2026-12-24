@@ -931,6 +931,8 @@ async fn a_person_writes_a_skill_and_edits_it() {
         "Read the diff, then comment.",
     );
     click(&sheet, "button[data-action=save-skill]:enabled").await;
+    // Another sheet opened before the machine answers stays open once it has.
+    click(&root, "button[data-action=import-skill]").await;
     let row = format!("[data-skill=\"{name}\"]");
     find_text(
         &root,
@@ -938,6 +940,12 @@ async fn a_person_writes_a_skill_and_edits_it() {
         "Review a pull request",
     )
     .await;
+    gloo_timers::future::sleep(Duration::from_secs(1)).await;
+    let import = root
+        .query_selector("[data-sheet=skill-import]")
+        .unwrap()
+        .expect("the finished save closed the import sheet");
+    click(&import, "button[data-action=cancel]").await;
 
     // Edited, it is replaced once the person confirms what goes.
     click(&root, &format!("{row} button[data-action=edit-skill]")).await;

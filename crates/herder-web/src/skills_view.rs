@@ -520,12 +520,14 @@ fn SkillEditor(
         saving.set(true);
         let (ctx, writers) = (ctx.clone(), library.with_untracked(Library::writers));
         spawn_local(async move {
-            match write(&ctx, writers, command).await {
+            let written = write(&ctx, writers, command).await;
+            // Gone once the person closed this sheet or opened another, which stays.
+            if saving.try_set(false).is_some() {
+                return;
+            }
+            match written {
                 Ok(()) => open.set(None),
-                Err(err) => {
-                    error.set(Some(err));
-                    saving.set(false);
-                }
+                Err(err) => error.set(Some(err)),
             }
         });
     };
@@ -682,12 +684,14 @@ fn SkillImport(ctx: Ctx, library: Memo<Library>, open: RwSignal<Option<Open>>) -
         saving.set(true);
         let (ctx, writers) = (ctx.clone(), library.with_untracked(Library::writers));
         spawn_local(async move {
-            match write(&ctx, writers, command).await {
+            let written = write(&ctx, writers, command).await;
+            // Gone once the person closed this sheet or opened another, which stays.
+            if saving.try_set(false).is_some() {
+                return;
+            }
+            match written {
                 Ok(()) => open.set(None),
-                Err(err) => {
-                    error.set(Some(err));
-                    saving.set(false);
-                }
+                Err(err) => error.set(Some(err)),
             }
         });
     };

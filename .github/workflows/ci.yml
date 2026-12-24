@@ -30,6 +30,9 @@ jobs:
       # (apple/HerderKit/DESIGN.md, "Colour roles"); the baseline only goes down.
       - run: python3 scripts/colours.py --self-test
       - run: python3 scripts/colours.py
+      # herder.sh runs only scripts from this repository.
+      - run: python3 scripts/site-scripts.py --self-test
+      - run: python3 scripts/site-scripts.py
       # GitHub blocks this trigger on public repositories: the workflow fails before it starts,
       # and no PR shows it.
       - name: No workflow runs on pull_request_target

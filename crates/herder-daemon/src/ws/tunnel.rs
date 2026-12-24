@@ -11,10 +11,10 @@
 //! The listener takes nothing but WebSocket upgrades. A herder client sends no `Origin` header;
 //! a browser always does, and page code can't remove it. The listener admits the web app's
 //! origin ([`WEB_APP_ORIGIN`]) and loopback HTTP origins (for `trunk serve`), and refuses every
-//! other origin (403), so that no other site's page can open a connection. Admitting the web
-//! app grants it nothing a stranger lacks: inside, every connection still runs mutual TLS with
-//! the pinned daemon certificate and a device key no other page can reach, behind the same
-//! [`Gate`] and byte cap.
+//! other origin (403), so that no other site's page can open a connection. Inside, every
+//! connection still runs mutual TLS with the pinned daemon certificate and the browser's device
+//! key, behind the same [`Gate`] and byte cap. A browser keeps its storage per origin, not per
+//! page, so the check trusts all that the admitted origin serves, not the web app alone.
 //!
 //! Every tunneled connection comes from `cloudflared` on loopback, so the internet reaches the
 //! daemon through it as one peer. A [`Gate`] caps the connections that have not authenticated
