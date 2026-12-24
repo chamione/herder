@@ -258,7 +258,7 @@ impl HubWork {
     }
 
     /// Writes `settings` to the config file and applies them at once: the hub connection sends
-    /// the new facts straight away. Returns them as applied.
+    /// the new facts as soon as they are read. Returns them as applied.
     pub async fn set(&self, settings: HubWorkSettings) -> Result<HubWorkSettings, ErrorInfo> {
         let mut config = self.config.lock().await;
         let new = HubWorkConfig::from(settings);
@@ -424,10 +424,20 @@ impl HubWork {
 
     /// Answers the hub's offer of a run: takes it, unless this host cannot run it. The hub offers only a run this host does not hold, so a session
     /// this host still has of it is stale, and stops.
-    pub(crate) fn offered(&self, sessions: &SessionManager, offer: RunOffer) -> HostMessage {
+    /// `heard_always_on` is whether the facts the hub last heard marked this host 24/7.
+    pub(crate) fn offered(
+        &self,
+        sessions: &SessionManager,
+        offer: RunOffer,
+        heard_always_on: bool,
+    ) -> HostMessage {
         let run_id = offer.run_id.clone();
         let refusal = if self.auth.owner().is_none() {
             Some("this host has no owner to run it as")
+        } else if heard_always_on && !self.current().always_on {
+            // The offer may cross the news on its way. A host the hub knows is unmarked gets an
+            // offer only from a hub older than the mark, which picks its machines itself.
+            Some("this host is no longer marked 24/7")
         } else if offer
             .person
             .as_ref()
@@ -1060,7 +1070,7 @@ fn has_xcode() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use herder_protocol::{AccountId, UsageWindow};
+    use herder_protocol::{AccountId, ProjectId, RunFor, ScheduleId, UsageWindow};
 
     use super::*;
 
@@ -1087,6 +1097,72 @@ mod tests {
             needs_login: None,
             provided_by_hub: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_host_no_longer_marked_24_7_declines_a_late_offer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let auth = Arc::new(Auth::open(dir).unwrap());
+        crate::auth::authenticator::enroll_known(&auth, "alice", Role::Owner, "fp-alice");
+        let setup = crate::session::Setup {
+            store: herder_store::Store::open(dir.join("herder.db")).unwrap(),
+            adapters: crate::session::Adapters::new(),
+            accounts: crate::session::Accounts::new(),
+            sink: Arc::new(crate::Fanout::default()),
+            turn_ids: crate::session::ulid_turn_ids(),
+            worktrees: crate::worktree::Worktrees::new(dir.join("worktrees")),
+            attachments: dir.join("attachments"),
+            chats: dir.join("chats"),
+        };
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let sessions = SessionManager::open(setup, shutdown).await.unwrap();
+        let project_id = ProjectId::new("github.com/acme/app");
+        sessions
+            .set_projects(&[herder_protocol::Project {
+                project_id: project_id.clone(),
+                name: "app".into(),
+                paths: vec!["/home/dev/app".into()],
+                remote: None,
+                default_permission_mode: None,
+                default_account: None,
+                setup_command: None,
+                icon: None,
+                icon_uploaded: false,
+                icon_background: None,
+                private_artifacts: false,
+            }])
+            .await;
+        let offer = RunOffer {
+            run_id: RunId::new("run-1"),
+            run_for: RunFor::Job(ScheduleId::new("job-1")),
+            name: "Nightly".into(),
+            prompt: "Look around.".into(),
+            project_id,
+            provider: None,
+            model: None,
+            account_id: None,
+            permission: PermissionMode::Ask,
+            person: None,
+            checkpoint: None,
+        };
+        let answer = |heard_always_on, always_on| {
+            let config = HubWorkConfig {
+                always_on,
+                ..HubWorkConfig::default()
+            };
+            let work = HubWork::new(Arc::clone(&auth), dir.join("daemon.toml"), config);
+            work.offered(&sessions, offer.clone(), heard_always_on)
+        };
+        assert!(matches!(answer(true, true), HostMessage::AcceptRun { .. }));
+        assert!(matches!(
+            answer(true, false),
+            HostMessage::DeclineRun { .. }
+        ));
+        assert!(
+            matches!(answer(false, false), HostMessage::AcceptRun { .. }),
+            "a hub from before the mark offers to unmarked hosts"
+        );
     }
 
     #[test]

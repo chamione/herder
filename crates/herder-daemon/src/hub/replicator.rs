@@ -28,8 +28,8 @@ use herder_protocol::{
     Event, FetchedSecret, HostFacts, HostHello, HostMessage, HostSecretFetch, HubHello, HubMessage,
     Item, ItemId, JournalRecord, MAX_BATCH_EVENTS, PersonId, PersonalAgentCommand,
     PersonalAgentOutcome, PlacedSessionOutcome, PlacedSessionResult, REPLICATION_VERSION,
-    RejectReason, RelayGrant, ScheduleCommand, ScheduleCommandOutcome, SecretError, SecretFetch,
-    SecretInfo, Seq, SessionHead, SessionId, SessionStatus, SessionSummary,
+    RejectReason, RelayGrant, RunOffer, ScheduleCommand, ScheduleCommandOutcome, SecretError,
+    SecretFetch, SecretInfo, Seq, SessionHead, SessionId, SessionStatus, SessionSummary,
 };
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
@@ -276,9 +276,12 @@ impl Replicator {
         // A host that takes hub work tells the hub what it is and has, and keeps the runs it
         // holds.
         let mut working = self.sessions.hub_work().cloned().map(Working::new);
-        if let Some(working) = &mut working {
+        let mut facts = if let Some(working) = &mut working {
             working.connected(&self.sessions, &mut ws).await?;
-        }
+            working.watch_facts(&self.sessions)
+        } else {
+            tokio::sync::mpsc::channel(1).1
+        };
         // Children on other machines: what waits for the hub goes now, and as it comes.
         let children = Arc::clone(self.sessions.remote_children());
         let _carrying = children.connect();
@@ -319,9 +322,12 @@ impl Replicator {
                     }
                     () = Working::changed(&mut working) => {
                         if let Some(working) = &mut working {
-                            // An owner's change of the permission cap reaches the hub at once.
-                            working.send_facts(&self.sessions, &mut ws).await?;
                             working.send_updates(&mut ws).await?;
+                        }
+                    }
+                    Some(facts) = facts.recv() => {
+                        if let Some(working) = &mut working {
+                            working.send_facts(facts, &mut ws).await?;
                         }
                     }
                     Ok(()) = child_news.changed() => {
@@ -338,7 +344,7 @@ impl Replicator {
                             editing.send_editors(&mut ws).await?;
                         }
                         if let Some(working) = &mut working {
-                            working.tick(&self.sessions, &mut ws).await?;
+                            working.renew_due(&mut ws).await?;
                         }
                         ws.send(Message::Ping(Default::default())).await?;
                     }
@@ -382,7 +388,7 @@ impl Replicator {
                                 }
                                 HubMessage::OfferRun(offer) => {
                                     let answer = match &working {
-                                        Some(working) => working.work.offered(&self.sessions, offer),
+                                        Some(working) => working.offered(&self.sessions, offer),
                                         None => HostMessage::DeclineRun { run_id: offer.run_id },
                                     };
                                     send(&mut ws, answer).await?;
@@ -908,22 +914,53 @@ impl Working {
     /// holds renewed, and the news the last connection did not carry.
     async fn connected(&mut self, sessions: &SessionManager, ws: &mut Ws) -> Result<()> {
         self.work.fence(sessions);
-        self.send_facts(sessions, ws).await?;
+        let facts = self.work.facts(sessions).await;
+        self.send_facts(facts, ws).await?;
         self.renew(ws).await?;
         self.send_updates(ws).await
     }
 
-    /// On each keepalive: the facts when they changed, and the leases when due.
-    async fn tick(&mut self, sessions: &SessionManager, ws: &mut Ws) -> Result<()> {
-        self.send_facts(sessions, ws).await?;
+    /// Gathers the facts on each keepalive and each change, such as an owner's of the
+    /// permission cap, until the receiver drops. Beside the connection, not in its turns: they
+    /// come from the journal, and waiting for a slow disk there would pass for the hub's
+    /// silence.
+    fn watch_facts(&self, sessions: &SessionManager) -> tokio::sync::mpsc::Receiver<HostFacts> {
+        let (found, facts) = tokio::sync::mpsc::channel(1);
+        let (work, sessions) = (Arc::clone(&self.work), sessions.clone());
+        let mut changes = self.changes.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    () = found.closed() => return,
+                    _ = every.tick() => {},
+                    Ok(()) = changes.changed() => {},
+                }
+                if found.send(work.facts(&sessions).await).await.is_err() {
+                    return;
+                }
+            }
+        });
+        facts
+    }
+
+    /// On each keepalive: renews the leases when due.
+    async fn renew_due(&mut self, ws: &mut Ws) -> Result<()> {
         if self.renewed.elapsed() >= super::RENEW_EVERY {
             self.renew(ws).await?;
         }
         Ok(())
     }
 
-    async fn send_facts(&mut self, sessions: &SessionManager, ws: &mut Ws) -> Result<()> {
-        let facts = self.work.facts(sessions).await;
+    /// Answers the hub's offer of a run ([`HubWork::offered`]).
+    fn offered(&self, sessions: &SessionManager, offer: RunOffer) -> HostMessage {
+        let heard_always_on = self.facts.as_ref().is_some_and(|facts| facts.always_on);
+        self.work.offered(sessions, offer, heard_always_on)
+    }
+
+    /// Tells the hub `facts` when they changed.
+    async fn send_facts(&mut self, facts: HostFacts, ws: &mut Ws) -> Result<()> {
         if self.facts.as_ref() != Some(&facts) {
             self.facts = Some(facts.clone());
             send(ws, HostMessage::HostFacts(facts)).await?;
