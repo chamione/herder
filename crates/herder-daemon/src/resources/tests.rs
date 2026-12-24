@@ -493,6 +493,44 @@ async fn compose_containers_started_in_a_worktree_are_tracked_and_can_be_brought
     assert_eq!(calls[1], "compose --project-name app down");
 }
 
+#[tokio::test(start_paused = true)]
+async fn bringing_a_project_down_waits_out_its_containers_grace_period() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let stopped = dir.path().join("stopped");
+    let program = dir.path().join("docker");
+    let script = format!(
+        "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.01; done\n",
+        stopped.display()
+    );
+    // Copied into place by another process: one this test process wrote could still be open in
+    // a child another test forks, and then fail to run as busy.
+    let source = dir.path().join("docker.sh");
+    std::fs::write(&source, script).unwrap();
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg(&source)
+        .arg(&program)
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    // While a blocking task runs, the paused clock moves only when the test moves it.
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let hold = tokio::task::spawn_blocking(move || wait.recv());
+
+    let docker = Docker::new(program);
+    let down = tokio::spawn(async move { docker.compose_down("app").await });
+    tokio::task::yield_now().await;
+    // Docker kills a container that ignores SIGTERM after 10 s; Compose stops dependent
+    // services one after another.
+    tokio::time::advance(Duration::from_secs(45)).await;
+    std::fs::write(&stopped, "").unwrap();
+    let result = down.await.unwrap();
+    drop(done);
+    let _ = hold.await;
+    result.unwrap();
+}
+
 #[tokio::test]
 async fn without_docker_no_containers_are_tracked_and_nothing_fails() {
     let docker = Docker::new("/nonexistent/herder-test/docker");

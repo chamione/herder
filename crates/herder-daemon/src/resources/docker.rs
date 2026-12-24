@@ -21,8 +21,13 @@ use tracing::{debug, info};
 /// How often `docker ps` runs at most.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(10);
 
-/// How long one `docker` command may take.
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// How long `docker ps` may take.
+const PS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long `docker compose down` may take: Docker gives each container 10 s to stop, by
+/// default, before it kills it, and Compose stops services that depend on each other one after
+/// another.
+const DOWN_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The label Compose records the project directory in.
 const WORKING_DIR: &str = "com.docker.compose.project.working_dir";
@@ -127,7 +132,7 @@ impl Docker {
     pub async fn compose_down(&self, project: &str) -> anyhow::Result<()> {
         let mut command = Command::new(&self.program);
         command.args(["compose", "--project-name", project, "down"]);
-        let output = run(command)
+        let output = run(command, DOWN_TIMEOUT)
             .await
             .map_err(|err| anyhow::anyhow!("running docker compose down: {err}"))?;
         anyhow::ensure!(
@@ -152,7 +157,7 @@ impl Docker {
             "--format",
             FORMAT,
         ]);
-        let output = match run(command).await {
+        let output = match run(command, PS_TIMEOUT).await {
             Ok(output) => output,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(Missing),
             Err(err) => {
@@ -190,13 +195,18 @@ impl Docker {
 /// The `docker` command does not exist.
 struct Missing;
 
-async fn run(mut command: Command) -> std::io::Result<std::process::Output> {
+async fn run(mut command: Command, timeout: Duration) -> std::io::Result<std::process::Output> {
     command
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
-    tokio::time::timeout(TIMEOUT, command.output())
+    tokio::time::timeout(timeout, command.output())
         .await
-        .unwrap_or_else(|_| Err(std::io::Error::other("docker did not answer")))
+        .unwrap_or_else(|_| {
+            Err(std::io::Error::other(format!(
+                "docker did not finish within {} s",
+                timeout.as_secs()
+            )))
+        })
 }
 
 /// The containers of each session whose worktree holds their Compose project's directory.
