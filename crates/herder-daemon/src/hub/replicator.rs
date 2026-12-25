@@ -31,6 +31,7 @@ use herder_protocol::{
     RejectReason, RelayGrant, RunOffer, ScheduleCommand, ScheduleCommandOutcome, SecretError,
     SecretFetch, SecretInfo, Seq, SessionHead, SessionId, SessionStatus, SessionSummary,
 };
+use tokio::sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
@@ -38,6 +39,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+use super::artifacts::Upload;
 use super::client::{self, Ws};
 use super::host_secrets::{Ask, HostSecrets};
 use super::host_skills::SkillsSync;
@@ -174,9 +176,11 @@ impl Replicator {
         self.sessions.remote_children().link(self.host.id.clone());
         // Pair exactly once, then let each socket retry without dropping its sibling.
         let ready = Notify::new();
+        let (child_messages, received) = tokio::sync::mpsc::unbounded_channel();
         tokio::select! {
             () = shutdown.cancelled() => {},
-            () = self.control(&connector, &grants, &ready) => {},
+            () = self.control(&connector, &grants, &ready, &child_messages) => {},
+            () = self.take_child_messages(received) => {},
             () = self.backups(&connector, &ready), if self.hub.backup => {},
         }
     }
@@ -186,12 +190,13 @@ impl Replicator {
         connector: &TlsConnector,
         grants: &tokio::sync::watch::Sender<Option<RelayGrant>>,
         ready: &Notify,
+        child_messages: &UnboundedSender<HubMessage>,
     ) {
         let mut attempt = 0;
         loop {
             let mut connected = false;
             let result = self
-                .connection(connector, &mut connected, grants, ready)
+                .connection(connector, &mut connected, grants, ready, child_messages)
                 .await;
             if connected {
                 attempt = 0;
@@ -231,6 +236,7 @@ impl Replicator {
         connected: &mut bool,
         grants: &tokio::sync::watch::Sender<Option<RelayGrant>>,
         ready: &Notify,
+        child_messages: &UnboundedSender<HubMessage>,
     ) -> Result<()> {
         let (mut ws, hello) =
             tokio::time::timeout(CONNECT_TIMEOUT, self.connect(connector, false)).await??;
@@ -241,7 +247,7 @@ impl Replicator {
         let artifact_publication = hello.artifact_publication;
         let mut link = Link::default();
         let mut uploads = if artifact_publication && self.hub.backup {
-            self.sessions.hub_publications().connect()
+            self.prepare_uploads(self.sessions.hub_publications().connect())
         } else {
             tokio::sync::mpsc::channel(1).1
         };
@@ -306,14 +312,18 @@ impl Replicator {
                     Some(forward) = forwards.recv() => {
                         send(&mut ws, skills_sync.forward(forward)).await?;
                     }
-                    Some(upload) = uploads.recv() => {
-                        // Ownership must be visible before the hub accepts the publication,
-                        // even if backup hasn't reached this new session yet.
-                        if let Some(summary) = self.sessions.summaries(&self.host.id).await?.into_iter()
-                            .find(|s| s.session_id == upload.file.session_id) {
-                            send(&mut ws, HostMessage::Session(summary)).await?;
+                    Some(prepared) = uploads.recv() => {
+                        let (summary, upload) = prepared?;
+                        // The publisher may have given up while the journal was busy, and
+                        // publishes anew: this version must not land too.
+                        if !upload.answer.is_closed() {
+                            // Ownership must be visible before the hub accepts the publication,
+                            // even if backup hasn't reached this new session yet.
+                            if let Some(summary) = summary {
+                                send(&mut ws, HostMessage::Session(summary)).await?;
+                            }
+                            send(&mut ws, link.upload(upload)).await?;
                         }
-                        send(&mut ws, link.upload(upload)).await?;
                     }
                     () = Editing::changed(&mut editing) => {
                         if let Some(editing) = &mut editing {
@@ -426,7 +436,9 @@ impl Replicator {
                                 | HubMessage::ChildCommandResult(_)
                                 | HubMessage::ChildUpdate(_)
                                 | HubMessage::ChildUpdateAck(_)) => {
-                                    self.sessions.child_message(message).await;
+                                    // Taken beside the connection. The receiver lives as
+                                    // long as the replicator, so this cannot fail.
+                                    let _ = child_messages.send(message);
                                 }
                                 message @ (HubMessage::HubSessions(_)
                                 | HubMessage::SessionMessage(_)
@@ -454,6 +466,44 @@ impl Replicator {
                 .await
                 .map_err(|_| anyhow!("the hub stopped answering for {SILENCE:?}"))??;
         }
+    }
+
+    /// Takes the hub's messages about children on other machines, in the order they came. Beside
+    /// the connection, not in its turns: they write to the journal, and waiting for a slow disk
+    /// there would pass for the hub's silence. One queue outlives every connection, so an
+    /// update the hub sends again after a reconnect waits for the first and is not applied twice.
+    async fn take_child_messages(&self, mut messages: UnboundedReceiver<HubMessage>) {
+        while let Some(message) = messages.recv().await {
+            self.sessions.child_message(message).await;
+        }
+    }
+
+    /// Each of `uploads` with its session's summary, in order, until the receiver drops. The
+    /// summary comes from the journal, so it is read beside the connection, as the facts are
+    /// ([`Working::watch_facts`]).
+    fn prepare_uploads(&self, mut uploads: Receiver<Upload>) -> Receiver<Result<PreparedUpload>> {
+        let (prepared, ready) = tokio::sync::mpsc::channel(1);
+        let (sessions, host) = (self.sessions.clone(), self.host.id.clone());
+        tokio::spawn(async move {
+            let preparing = async {
+                while let Some(upload) = uploads.recv().await {
+                    let found = sessions.summaries(&host).await.map(|summaries| {
+                        let summary = summaries
+                            .into_iter()
+                            .find(|summary| summary.session_id == upload.file.session_id);
+                        (summary, upload)
+                    });
+                    if prepared.send(found).await.is_err() {
+                        return;
+                    }
+                }
+            };
+            tokio::select! {
+                () = prepared.closed() => {},
+                () = preparing => {},
+            }
+        });
+        ready
     }
 
     /// Opens this host's end of the relay stream `stream_id` on a connection of its own, and
@@ -924,7 +974,7 @@ impl Working {
     /// permission cap, until the receiver drops. Beside the connection, not in its turns: they
     /// come from the journal, and waiting for a slow disk there would pass for the hub's
     /// silence.
-    fn watch_facts(&self, sessions: &SessionManager) -> tokio::sync::mpsc::Receiver<HostFacts> {
+    fn watch_facts(&self, sessions: &SessionManager) -> Receiver<HostFacts> {
         let (found, facts) = tokio::sync::mpsc::channel(1);
         let (work, sessions) = (Arc::clone(&self.work), sessions.clone());
         let mut changes = self.changes.clone();
@@ -983,6 +1033,9 @@ impl Working {
         Ok(())
     }
 }
+
+/// A publication to send the hub, after the summary of its session.
+type PreparedUpload = (Option<SessionSummary>, Upload);
 
 /// Requests on the control connection only.
 #[derive(Default)]
@@ -1077,7 +1130,7 @@ impl Link {
         }
     }
 
-    fn upload(&mut self, upload: super::artifacts::Upload) -> HostMessage {
+    fn upload(&mut self, upload: Upload) -> HostMessage {
         let request_id = self.request(Pending::Artifact(upload.answer));
         HostMessage::PublishArtifact {
             request_id,
@@ -1334,5 +1387,276 @@ mod tests {
         let (answer, _waiting) = oneshot::channel();
         link.ask(Ask::List(answer));
         assert_eq!(link.pending.len(), 1);
+    }
+
+    /// Holds the journal up from the next event on while its mutex is locked, as a slow disk
+    /// does: it runs under the journal's lock.
+    struct Gate(Arc<tokio::sync::Mutex<()>>);
+
+    impl EventSink for Gate {
+        fn event(&self, _: &Event) {
+            drop(self.0.blocking_lock());
+        }
+        fn snapshot(&self, _: &SessionId, _: &Item) {}
+        fn delta(&self, _: &SessionId, _: &ItemId, _: &str) {}
+        fn sessions_changed(&self, _: &[SessionHead]) {}
+        fn accounts_changed(&self, _: &[Account]) {}
+    }
+
+    type HubSide =
+        tokio_tungstenite::WebSocketStream<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>;
+
+    /// A hub that takes artifacts and leaves the rest to the test: each control connection a
+    /// host makes, once greeted. It takes no backup.
+    async fn hub(dir: &Path) -> (HubConfig, Receiver<HubSide>) {
+        let tls = crate::ws::Tls::load_or_create(dir, "hub").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = HubConfig::new(
+            listener.local_addr().unwrap().to_string(),
+            tls.fingerprint().to_owned(),
+            None,
+        );
+        config.relay = false;
+        let (connected, connections) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                // Whatever else dials is turned away, so a host that dials again is still seen.
+                let Ok(stream) = tls.acceptor().accept(tcp).await else {
+                    continue;
+                };
+                let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                    continue;
+                };
+                let Some(Ok(Message::Text(hello))) = ws.next().await else {
+                    continue;
+                };
+                let HostMessage::Hello(hello) = serde_json::from_str(&hello).unwrap() else {
+                    panic!("expected a hello");
+                };
+                if hello.backup_only {
+                    continue;
+                }
+                let answer = serde_json::json!({
+                    "replication_version": REPLICATION_VERSION,
+                    "build": "test",
+                    "acked": [],
+                    "artifact_publication": true,
+                });
+                say(
+                    &mut ws,
+                    HubMessage::Hello(serde_json::from_value(answer).unwrap()),
+                )
+                .await;
+                if connected.send(ws).await.is_err() {
+                    return;
+                }
+            }
+        });
+        (config, connections)
+    }
+
+    async fn say(ws: &mut HubSide, message: HubMessage) {
+        let text = serde_json::to_string(&message).unwrap();
+        ws.send(Message::text(text)).await.unwrap();
+    }
+
+    /// The host's next message, or `None` for a keepalive.
+    async fn hear(ws: &mut HubSide) -> Option<HostMessage> {
+        loop {
+            // Longer than a keepalive, shorter than the silence that ends a connection.
+            let frame = tokio::time::timeout(Duration::from_secs(12), ws.next())
+                .await
+                .expect("the host's keepalive stopped");
+            match frame.expect("the host hung up").unwrap() {
+                Message::Text(text) => return Some(serde_json::from_str(&text).unwrap()),
+                Message::Ping(_) => return None,
+                _ => {}
+            }
+        }
+    }
+
+    /// The host's next message besides keepalives.
+    async fn told(ws: &mut HubSide) -> HostMessage {
+        loop {
+            if let Some(message) = hear(ws).await {
+                return message;
+            }
+        }
+    }
+
+    /// Two keepalives, so one that began after whatever the host was given before, and no
+    /// message: what the host was given waits for the journal.
+    async fn only_keepalives(ws: &mut HubSide) {
+        for _ in 0..2 {
+            let heard = hear(ws).await;
+            assert!(heard.is_none(), "the journal is held up: {heard:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_busy_journal_holds_up_childrens_updates_and_uploads_but_not_the_keepalive() {
+        use herder_protocol::{
+            AccountId, ArtifactId, ArtifactVersion, ArtifactVersionId, AttachmentId,
+            Bytes as FileBytes, ChildUpdate, ChildUpdateBody, EventBody, FILE_MEDIA_TYPE, HostId,
+            PermissionMode, Provider, Timestamp, TurnId,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (primary, child) = (SessionId::new("primary"), SessionId::new("child"));
+        let mut store = herder_store::Store::open(dir.join("herder.db")).unwrap();
+        let created = EventBody::SessionCreated {
+            repo: dir.display().to_string(),
+            worktree: dir.display().to_string(),
+            branch: None,
+            provider: Provider::Claude,
+            account_id: AccountId::new("fake"),
+            model: "fake".into(),
+            permission_mode: PermissionMode::Ask,
+            parent: None,
+            parent_host: None,
+            task: None,
+            failover_pin: None,
+            chat: false,
+            origin: None,
+            personal_agent: None,
+            schedule_run: None,
+        };
+        let spawned = EventBody::ChildSpawned {
+            child_session_id: child.clone(),
+            host_id: Some(HostId::new("mac")),
+            task: "Build".into(),
+        };
+        for body in [created, spawned] {
+            store
+                .append(herder_store::NewEvent {
+                    session_id: primary.clone(),
+                    at: Timestamp::now(),
+                    by: None,
+                    body,
+                })
+                .unwrap();
+        }
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let setup = crate::session::Setup {
+            store,
+            adapters: crate::session::Adapters::new(),
+            accounts: crate::session::Accounts::new(),
+            sink: Arc::new(Gate(Arc::clone(&gate))),
+            turn_ids: crate::session::ulid_turn_ids(),
+            worktrees: crate::worktree::Worktrees::new(dir.join("worktrees")),
+            attachments: dir.join("attachments"),
+            chats: dir.join("chats"),
+        };
+        let shutdown = CancellationToken::new();
+        let sessions = SessionManager::open(setup, shutdown.clone()).await.unwrap();
+        let (config, mut connections) = hub(dir).await;
+        let replicator = Replicator {
+            hub: config,
+            device: Replicator::device_key(dir).unwrap(),
+            host: Host {
+                id: HostId::new("devbox"),
+                name: "devbox".into(),
+            },
+            sessions: sessions.clone(),
+            changed: Arc::default(),
+            secrets: Arc::default(),
+            commands: Arc::default(),
+            relayed: Arc::default(),
+            route: HubRoute::new(dir.to_owned(), None),
+        };
+        tokio::spawn(replicator.run(shutdown.clone()));
+        let mut ws = tokio::time::timeout(CONNECT_TIMEOUT, connections.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Writing the first report to the primary's journal holds the journal up.
+        let held = gate.lock().await;
+        let reported = |seq| {
+            HubMessage::ChildUpdate(ChildUpdate {
+                child_session_id: child.clone(),
+                parent_session_id: primary.clone(),
+                parent_host: HostId::new("devbox"),
+                seq,
+                body: ChildUpdateBody::Reported {
+                    turn_id: TurnId::new(format!("turn-{seq}")),
+                    summary: "Done.".into(),
+                    status: SessionStatus::Idle,
+                },
+            })
+        };
+        // The hub sends the first again, as after a reconnect.
+        for seq in [1, 1, 2] {
+            say(&mut ws, reported(seq)).await;
+        }
+        only_keepalives(&mut ws).await;
+        let busy = tokio::time::timeout(Duration::from_millis(500), sessions.sessions()).await;
+        assert!(busy.is_err(), "the journal was never held up");
+
+        // One publisher gives up meanwhile, the next one waits.
+        let publish = |artifact: &str| {
+            let sessions = sessions.clone();
+            let version = ArtifactVersion {
+                artifact_id: ArtifactId::new(artifact),
+                version_id: ArtifactVersionId::new("version"),
+                base_version_id: None,
+            };
+            let file = AttachmentData {
+                session_id: primary.clone(),
+                attachment: Attachment {
+                    attachment_id: AttachmentId::new("attachment"),
+                    media_type: FILE_MEDIA_TYPE.to_owned(),
+                    size: 0,
+                    name: None,
+                },
+                data: FileBytes(Vec::new()),
+            };
+            async move {
+                let publications = sessions.hub_publications();
+                publications
+                    .publish(version, "Title".into(), file, None)
+                    .await
+            }
+        };
+        let given_up = tokio::time::timeout(Duration::from_millis(100), publish("given up")).await;
+        assert!(given_up.is_err());
+        let publishing = tokio::spawn(publish("kept"));
+        only_keepalives(&mut ws).await;
+        drop(held);
+
+        // Then all of it goes, each kind in order: updates are acknowledged as they came, and
+        // the hub learns whose session it is before its publication.
+        let (mut acknowledged, mut published) = (Vec::new(), Vec::new());
+        while acknowledged.len() < 3 || published.len() < 2 {
+            match told(&mut ws).await {
+                HostMessage::ChildUpdateAck(cursor) => acknowledged.push(cursor.after_seq),
+                HostMessage::Session(summary) => {
+                    assert_eq!(summary.session_id, primary);
+                    published.push("summary".to_owned());
+                }
+                HostMessage::PublishArtifact {
+                    request_id,
+                    version,
+                    ..
+                } => {
+                    published.push(version.artifact_id.to_string());
+                    let url = "https://web.example.com/a/kept".to_owned();
+                    say(&mut ws, HubMessage::ArtifactPublished { request_id, url }).await;
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
+        }
+        assert_eq!(acknowledged, [1, 1, 2]);
+        assert_eq!(published, ["summary", "kept"]);
+        assert!(publishing.await.unwrap().unwrap().is_some());
+        let reports = sessions.read_since(&primary, 0, 100).await.unwrap();
+        let reports = reports
+            .iter()
+            .filter(|event| matches!(event.body, EventBody::ChildReported { .. }));
+        assert_eq!(reports.count(), 2, "each report is journaled once");
+        assert!(connections.try_recv().is_err(), "the host dialled again");
+        shutdown.cancel();
     }
 }
