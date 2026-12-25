@@ -58,8 +58,12 @@ jobs:
           file: deploy/Containerfile
           platforms: linux/${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
+          # PRs build from main's layer cache but don't write their own: each PR's came to about
+          # 2.4 GB, which pushed the repo past GitHub's 10 GB of Actions cache and evicted the
+          # entries other workflows need.
           cache-from: type=gha,scope=image-${{ matrix.arch }}
-          cache-to: type=gha,scope=image-${{ matrix.arch }},mode=max
+          cache-to: >-
+            ${{ github.event_name != 'pull_request' && format('type=gha,scope=image-{0},mode=max', matrix.arch) || '' }}
           outputs: >-
             type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
       - name: Record the digest
