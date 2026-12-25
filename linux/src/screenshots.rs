@@ -62,14 +62,32 @@ fn nested(id: &str, parent: &str, body: ItemBody) -> EventBody {
     event
 }
 
-/// Runs the main loop for `time`, so the window lays out and draws.
+/// Runs the main loop for `time`, so the window lays out and draws, and then until no window is
+/// between two layouts, for at most 10 s more.
 pub fn settle(time: Duration) {
     let context = glib::MainContext::default();
     let end = Instant::now() + time;
-    while Instant::now() < end {
+    let last = end + Duration::from_secs(10);
+    while Instant::now() < end || between_layouts() {
+        assert!(
+            Instant::now() < last,
+            "a window drew no frame after changing its layout"
+        );
         while context.iteration(false) {}
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Whether a window has just crossed a breakpoint, as when a tiling compositor resizes it:
+/// libadwaita unmaps all it holds until the next frame, and draws the old layout meanwhile.
+fn between_layouts() -> bool {
+    gtk::Window::list_toplevels().iter().any(|window| {
+        let mut bins: Vec<adw::BreakpointBin> = Vec::new();
+        crate::window::find_all_for_test(window, &mut bins);
+        bins.iter().any(|bin| {
+            bin.is_mapped() && bin.child().is_some_and(|child| !child.is_child_visible())
+        })
+    })
 }
 
 fn usage(window: &str, percent: f64) -> UsageWindow {

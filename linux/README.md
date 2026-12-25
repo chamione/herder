@@ -75,7 +75,8 @@ GDK_BACKEND=broadway BROADWAY_DISPLAY=:23 cargo test -p herder-gtk
 kill $B                      # only yours: `pkill` would stop other sessions' daemons too
 ```
 
-Pick a display number no other session uses. Set `GDK_BACKEND` explicitly, as a desktop session presets it to Wayland. No browser needs to
+Pick a display number no other session uses. Set `GDK_BACKEND` explicitly, as a desktop session presets it to Wayland. The same goes for
+`xvfb-run`: without `GDK_BACKEND=x11`, GTK opens the windows on the Wayland desktop instead. No browser needs to
 be attached and `GSK_RENDERER` stays unset: a screenshot test presents its widget in a window,
 lets it settle for about a second, then `screenshots::capture` asks for frames until one comes
 (`design_gallery_screenshots` is the pattern, light and dark through
