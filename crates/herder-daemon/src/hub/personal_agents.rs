@@ -74,7 +74,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::schedules::{Machines, OFFER_TIMEOUT, Schedules, Work};
+use super::schedules::{Carries, Machines, OFFER_TIMEOUT, Schedules, Work};
 use super::store::agent_chats::AgentNote;
 use super::{HubStore, blocking};
 use crate::auth::Auth;
@@ -476,6 +476,7 @@ impl PersonalAgents {
             provider: None,
             needs: &[],
             person: Some(person),
+            carries: Carries::default(),
         };
         let host = match self.schedules.place_for(Machines::AlwaysOn, work, &passed) {
             Ok(host) => host,

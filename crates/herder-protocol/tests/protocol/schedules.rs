@@ -169,6 +169,8 @@ pub fn host() -> Vec<HostMessage> {
                 members: Vec::new(),
                 max_permission,
                 always_on: false,
+                placed_attachments: false,
+                image_providers: Vec::new(),
             })
         })
         .collect();
@@ -189,6 +191,8 @@ pub fn host() -> Vec<HostMessage> {
             members: vec![PersonId::new("4f1c2b0e-0000-4000-8000-000000000002")],
             max_permission: PermissionMode::FullAccess,
             always_on: true,
+            placed_attachments: true,
+            image_providers: vec![Provider::Claude, Provider::Codex],
         }),
         HostMessage::AcceptRun { run_id: run_id() },
         HostMessage::DeclineRun { run_id: run_id() },

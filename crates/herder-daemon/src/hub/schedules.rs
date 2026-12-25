@@ -219,6 +219,15 @@ pub(crate) struct Work<'a> {
     /// The person it runs as, who must be an owner or member of the host; absent for work
     /// that runs as the host's first owner.
     pub(crate) person: Option<&'a PersonId>,
+    /// What its first prompt carries, which the host must take.
+    pub(crate) carries: Carries,
+}
+
+/// What a placed session's first prompt carries besides its text.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Carries {
+    pub(crate) images: bool,
+    pub(crate) files: bool,
 }
 
 impl Schedules {
@@ -373,6 +382,7 @@ impl Schedules {
                     provider: spec.provider.as_ref(),
                     needs: &[],
                     person: Some(&spec.person_id),
+                    carries: Carries::default(),
                 },
             };
             let Some(host) = place(candidates, &owners, Machines::AlwaysOn, work) else {
@@ -972,6 +982,7 @@ fn work_of(spec: &ScheduleSpec) -> Work<'_> {
         provider: spec.provider.as_ref(),
         needs: &spec.needs,
         person: None,
+        carries: Carries::default(),
     }
 }
 
@@ -1429,9 +1440,20 @@ pub(crate) fn fits(
     among(facts, owners, machines)
         && has_person(facts, work)
         && meets(facts, work.needs)
+        && takes(facts, work)
         && work
             .project_id
             .is_none_or(|project| facts.projects.contains(project))
+}
+
+/// Whether the host sends all `work` carries with its first prompt.
+fn takes(facts: &HostFacts, work: Work<'_>) -> bool {
+    let Carries { images, files } = work.carries;
+    (facts.placed_attachments || !(images || files))
+        && (!images
+            || work
+                .provider
+                .is_none_or(|provider| facts.image_providers.contains(provider)))
 }
 
 /// Whether the person `work` runs as, if any, is an owner or member of the host.
@@ -1510,6 +1532,16 @@ pub(crate) fn waiting<'a>(
             WaitReason::NoAccount,
             format!("no online machine{with} has a {provider} account"),
         );
+    }
+    let current = left.iter().any(|facts| facts.placed_attachments);
+    left.retain(|facts| takes(facts, work));
+    if left.is_empty() {
+        let message = if current {
+            format!("{provider} takes no images on the online machines{with}")
+        } else {
+            format!("update herder on the online machines{with}: theirs takes no images or files")
+        };
+        return (WaitReason::Needs, message);
     }
     (
         WaitReason::NoRoom,
@@ -1674,7 +1706,47 @@ mod tests {
             members: Vec::new(),
             max_permission: PermissionMode::FullAccess,
             always_on: true,
+            placed_attachments: true,
+            image_providers: vec![Provider::Claude],
         }
+    }
+
+    /// A session with images or files goes to no host that would leave them out, and says why
+    /// it waits; one of text alone still does.
+    #[test]
+    fn work_goes_only_to_hosts_that_take_what_it_carries() {
+        let project = project();
+        let carrying = |provider, images, files| Work {
+            carries: Carries { images, files },
+            ..work(Some(provider), &[], &project)
+        };
+        let current = facts(Some(50), 0);
+        let old = HostFacts {
+            placed_attachments: false,
+            image_providers: Vec::new(),
+            ..facts(Some(90), 0)
+        };
+        let blind = HostFacts {
+            image_providers: Vec::new(),
+            ..facts(Some(90), 0)
+        };
+        let owners = [alice()];
+        let on = |facts: &HostFacts, work| fits(facts, &owners, Machines::AlwaysOn, work);
+        let why = |facts: &HostFacts, work| waiting([facts], &owners, Machines::AlwaysOn, work);
+        let claude = Provider::Claude;
+        for (images, files) in [(true, false), (false, true), (true, true)] {
+            assert!(on(&current, carrying(&claude, images, files)));
+            assert!(!on(&old, carrying(&claude, images, files)));
+            let (reason, message) = why(&old, carrying(&claude, images, files));
+            assert_eq!(reason, WaitReason::Needs);
+            assert!(message.contains("update herder"), "{message}");
+        }
+        assert!(on(&old, carrying(&claude, false, false)));
+        assert!(on(&blind, carrying(&claude, false, true)));
+        assert!(!on(&blind, carrying(&claude, true, false)));
+        let (reason, message) = why(&blind, carrying(&claude, true, false));
+        assert_eq!(reason, WaitReason::Needs);
+        assert!(message.contains("takes no images"), "{message}");
     }
 
     fn work<'a>(
@@ -1687,6 +1759,7 @@ mod tests {
             provider,
             needs,
             person: None,
+            carries: Carries::default(),
         }
     }
 

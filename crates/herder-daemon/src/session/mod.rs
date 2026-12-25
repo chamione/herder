@@ -245,7 +245,7 @@
 
 mod actor;
 pub mod artifact_edit;
-mod attachments;
+pub(crate) mod attachments;
 mod bot_agents;
 mod bot_memory;
 pub mod failover;

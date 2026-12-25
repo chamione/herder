@@ -356,6 +356,11 @@ impl HubWork {
             members: self.people(Role::Member),
             max_permission: self.max_permission(),
             always_on: self.current().always_on,
+            placed_attachments: true,
+            image_providers: runs
+                .into_iter()
+                .filter(|provider| sessions.takes_images(provider))
+                .collect(),
         }
     }
 
@@ -688,6 +693,14 @@ impl SessionManager {
         }
     }
 
+    /// Whether `provider`'s CLI takes images with a prompt.
+    fn takes_images(&self, provider: &Provider) -> bool {
+        self.inner
+            .adapters
+            .get(provider)
+            .is_some_and(|adapter| adapter.accepts_images())
+    }
+
     async fn create_placed(
         &self,
         work: &HubWork,
@@ -709,6 +722,14 @@ impl SessionManager {
             .ok_or("this machine has no clone of the project")?
             .default_permission_mode
             .unwrap_or(PermissionMode::Ask);
+        // Before the session exists: refused after, it would be left here without its prompt
+        // while the hub starts another elsewhere.
+        if !spec.images.is_empty() && !self.takes_images(&spec.provider) {
+            return Err(format!(
+                "{} cannot take images with a prompt",
+                spec.provider.as_str()
+            ));
+        }
         let mode = spec.permission_mode.unwrap_or(default);
         let create = CommandBody::CreateSession {
             repo: None,
@@ -729,14 +750,14 @@ impl SessionManager {
         let CommandResult::SessionCreated { session_id } = created else {
             return Err("the machine created no session".into());
         };
-        if let Some(text) = spec.prompt {
+        if spec.prompt.is_some() || !spec.images.is_empty() || !spec.files.is_empty() {
             self.handle(
                 by,
                 CommandBody::SendPrompt {
                     session_id: session_id.clone(),
-                    text,
-                    images: Vec::new(),
-                    files: Vec::new(),
+                    text: spec.prompt.unwrap_or_default(),
+                    images: spec.images,
+                    files: spec.files,
                 },
             )
             .await

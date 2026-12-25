@@ -216,6 +216,15 @@ pub struct HostFacts {
     /// so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub always_on: bool,
+    /// Whether the host sends the images and files of a placed session
+    /// ([`crate::PlacementSpec`]) with its first prompt. Absent from a host that would leave
+    /// them out, which the hub sends no such session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub placed_attachments: bool,
+    /// The providers the host can send images to with a prompt; the hub places a session with
+    /// images on no other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_providers: Vec<Provider>,
 }
 
 /// An account of a host and how much of its limits it has left.

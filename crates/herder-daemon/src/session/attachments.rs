@@ -19,7 +19,7 @@ use super::error;
 
 /// Checks that `images` and `files` are within the size limits, that each image is an image of
 /// its media type, by its leading bytes, and that each file has a plain name.
-pub(super) fn validate(images: &[Image], files: &[PromptFile]) -> Result<(), ErrorInfo> {
+pub(crate) fn validate(images: &[Image], files: &[PromptFile]) -> Result<(), ErrorInfo> {
     let mut total = 0;
     for image in images {
         let Some(extension) = extension(&image.media_type) else {

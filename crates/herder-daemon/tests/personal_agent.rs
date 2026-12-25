@@ -1949,6 +1949,8 @@ async fn the_agent_runs_on_a_24_7_machine_and_its_sessions_prefer_one() {
         permission_mode: None,
         needs: Vec::new(),
         prompt: Some("Ask.".into()),
+        images: Vec::new(),
+        files: Vec::new(),
     };
     let placed = hub
         .client
@@ -2033,6 +2035,8 @@ async fn the_agent_runs_on_a_24_7_machine_and_its_sessions_prefer_one() {
         permission_mode: None,
         needs: Vec::new(),
         prompt: None,
+        images: Vec::new(),
+        files: Vec::new(),
     };
     let asked = hub
         .client

@@ -32,12 +32,12 @@ use herder_daemon::session::{AccountConfig, Accounts, Adapters, EventSink, Sessi
 use herder_daemon::worktree::Worktrees;
 use herder_daemon::ws::{Host, Tls};
 use herder_protocol::{
-    AccountHeadroom, AccountId, CommandBody, CommandResult, ErrorCode, HostFacts, HostHello,
-    HostId, HostMessage, HubMessage, HubWorkSettings, PermissionMode, PersonId,
-    PlacedSessionOutcome, PlacedSessionResult, Placement, PlacementId, PlacementSpec,
-    PlacementState, Project, ProjectId, Provider, REPLICATION_VERSION, Role, RunState, RunUpdate,
-    ScheduleId, ScheduleRun, ScheduleSpec, ScheduleTime, ScheduledJobs, SessionId, SessionStatus,
-    Timestamp, TurnId, UserId, WaitReason,
+    AccountHeadroom, AccountId, Attachment, Bytes, CommandBody, CommandResult, ErrorCode,
+    EventBody, HostFacts, HostHello, HostId, HostMessage, HubMessage, HubWorkSettings, Image,
+    ItemBody, PermissionMode, PersonId, PlacedSessionOutcome, PlacedSessionResult, Placement,
+    PlacementId, PlacementSpec, PlacementState, Project, ProjectId, PromptFile, Provider,
+    REPLICATION_VERSION, Role, RunState, RunUpdate, ScheduleId, ScheduleRun, ScheduleSpec,
+    ScheduleTime, ScheduledJobs, SessionId, SessionStatus, Timestamp, TurnId, UserId, WaitReason,
 };
 use herder_store::Store;
 use rustls::pki_types::ServerName;
@@ -610,6 +610,33 @@ impl HostDaemon {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "{session_id} stayed {now:?}, not {status:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// The text and attachments of `session_id`'s first prompt, once journaled.
+    async fn first_prompt(&self, session_id: &SessionId) -> (String, Vec<Attachment>) {
+        let deadline = tokio::time::Instant::now() + TIMEOUT;
+        loop {
+            let (sessions, id) = (self.sessions.clone(), session_id.clone());
+            let events = self
+                .runtime
+                .run(async move { sessions.read_since(&id, 0, 100).await.unwrap() })
+                .await;
+            let prompt = events.into_iter().find_map(|event| match event.body {
+                EventBody::ItemAdded { item } => match item.body {
+                    ItemBody::UserMessage { text, attachments } => Some((text, attachments)),
+                    _ => None,
+                },
+                _ => None,
+            });
+            if let Some(prompt) = prompt {
+                return prompt;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the session was sent no prompt"
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -1192,6 +1219,8 @@ fn facts(hub: &Hub, headroom: u8) -> HostFacts {
         members: Vec::new(),
         max_permission: PermissionMode::AutoEdit,
         always_on: true,
+        placed_attachments: true,
+        image_providers: vec![fake()],
     }
 }
 
@@ -1860,6 +1889,8 @@ fn best_machine(project_id: ProjectId) -> PlacementSpec {
         permission_mode: None,
         needs: Vec::new(),
         prompt: Some(PROMPT.into()),
+        images: Vec::new(),
+        files: Vec::new(),
     }
 }
 
@@ -2046,4 +2077,184 @@ async fn a_session_asked_for_on_the_best_machine_lands_where_the_rules_pick() {
     };
     assert_eq!(start.placement_id, marked.placement_id);
     drop((spare, steady));
+}
+
+/// A session's first prompt carries the images and files it was asked for with, text or none;
+/// what a prompt could not carry is refused at once, not sent to one machine after another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_placed_session_starts_with_its_images_and_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2027-01-15T02:59:00Z");
+    let hub = Hub::start(&tmp.path().join("hub"), 0, &clock).await;
+    let devbox = HostDaemon::start(
+        &tmp.path().join("devbox"),
+        "devbox",
+        "alice",
+        unmarked(),
+        hub.host_config("devbox"),
+    )
+    .await;
+    hub.online(&["devbox"]).await;
+
+    let png = b"\x89PNG\r\n\x1a\nscreenshot".to_vec();
+    let image = |data: Vec<u8>| Image {
+        media_type: "image/png".into(),
+        data: Bytes(data),
+    };
+    for prompt in [Some(PROMPT.to_owned()), None] {
+        let asked = place(
+            &hub.client,
+            PlacementSpec {
+                prompt: prompt.clone(),
+                images: vec![image(png.clone())],
+                files: vec![PromptFile {
+                    name: "notes.txt".into(),
+                    data: Bytes(b"8pt, not 12".to_vec()),
+                }],
+                ..best_machine(project())
+            },
+        )
+        .await;
+        let placed = placement_when(&hub, &asked.placement_id, |state| {
+            matches!(state, PlacementState::Placed { .. })
+        })
+        .await;
+        let PlacementState::Placed { session_id, .. } = placed.state else {
+            unreachable!();
+        };
+        let (text, attachments) = devbox.first_prompt(&session_id).await;
+        assert_eq!(text, prompt.unwrap_or_default());
+        let kept: Vec<_> = attachments
+            .iter()
+            .map(|kept| (kept.name.as_deref(), kept.size))
+            .collect();
+        assert_eq!(kept, [(None, png.len() as u64), (Some("notes.txt"), 11)]);
+    }
+
+    let refused = hub
+        .client
+        .send(
+            HostId::new("hub"),
+            CommandBody::PlaceSession {
+                spec: PlacementSpec {
+                    images: vec![image(b"not a png".to_vec())],
+                    ..best_machine(project())
+                },
+            },
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(herder_client_core::Error::Rejected { info })
+            if info.code == ErrorCode::BadRequest),
+        "{refused:?}"
+    );
+    assert_eq!(devbox.sessions().await.len(), 2);
+}
+
+/// A machine too old to take a session's images and files is not sent it, which would start
+/// without them; one that takes them is. What the hub holds for those waiting is bounded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_with_files_waits_for_a_machine_that_takes_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2027-01-15T02:59:00Z");
+    let hub = Hub::start(&tmp.path().join("hub"), 0, &clock).await;
+    let mut old = replicating(&hub, "old").await;
+    let too_old = HostFacts {
+        placed_attachments: false,
+        image_providers: Vec::new(),
+        ..facts(&hub, 90)
+    };
+    say(&mut old, &HostMessage::HostFacts(too_old)).await;
+    hub.online(&["old"]).await;
+    let with_file = |bytes: usize| PlacementSpec {
+        files: vec![PromptFile {
+            name: "notes.txt".into(),
+            data: Bytes(vec![b'n'; bytes]),
+        }],
+        ..best_machine(project())
+    };
+
+    let waiting = place(&hub.client, with_file(11)).await;
+    assert!(
+        matches!(&waiting.state, PlacementState::Waiting { reason: WaitReason::Needs, message }
+            if message.contains("update herder")),
+        "{:?}",
+        waiting.state
+    );
+    // Text alone still goes there: the first thing it is sent.
+    let text = place(&hub.client, best_machine(project())).await;
+    let HubMessage::StartPlacedSession(start) = next_message(&mut old).await else {
+        panic!("the old machine was sent nothing");
+    };
+    assert_eq!(start.placement_id, text.placement_id);
+
+    let mut current = replicating(&hub, "current").await;
+    say(&mut current, &HostMessage::HostFacts(facts(&hub, 5))).await;
+    let HubMessage::StartPlacedSession(start) = next_message(&mut current).await else {
+        panic!("the machine that takes files was sent nothing");
+    };
+    assert_eq!(start.placement_id, waiting.placement_id);
+    assert_eq!(start.spec.files, with_file(11).files);
+    drop(current);
+    hub.online(&["old"]).await;
+
+    // 60 MB waits; 10 more is over what the hub holds, and text is not.
+    let ask = |spec| {
+        hub.client
+            .send(HostId::new("hub"), CommandBody::PlaceSession { spec })
+    };
+    for _ in 0..6 {
+        ask(with_file(10 * 1024 * 1024)).await.unwrap();
+    }
+    let refused = ask(with_file(10 * 1024 * 1024)).await;
+    assert!(
+        matches!(&refused, Err(herder_client_core::Error::Rejected { info })
+            if info.code == ErrorCode::Unavailable),
+        "{refused:?}"
+    );
+    ask(best_machine(project())).await.unwrap();
+}
+
+/// A host that answers after the hub gave up on it still started the session: the request is
+/// placed there, and sent to no host again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_started_late_is_still_placed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2027-01-15T02:59:00Z");
+    let hub = Hub::start(&tmp.path().join("hub"), 0, &clock).await;
+    let mut slow = replicating(&hub, "slow").await;
+    say(&mut slow, &HostMessage::HostFacts(facts(&hub, 90))).await;
+    hub.online(&["slow"]).await;
+    let asked = place(&hub.client, best_machine(project())).await;
+    let HubMessage::StartPlacedSession(start) = next_message(&mut slow).await else {
+        panic!("the machine was sent nothing");
+    };
+    assert_eq!(start.placement_id, asked.placement_id);
+    placement_when(&hub, &asked.placement_id, |state| {
+        matches!(state, PlacementState::Waiting { .. })
+    })
+    .await;
+
+    let session_id = SessionId::new("late");
+    say(
+        &mut slow,
+        &HostMessage::PlacedSessionStarted(PlacedSessionResult {
+            placement_id: start.placement_id,
+            outcome: PlacedSessionOutcome::Started {
+                session_id: session_id.clone(),
+            },
+        }),
+    )
+    .await;
+    let placed = placement_when(&hub, &asked.placement_id, |state| {
+        matches!(state, PlacementState::Placed { .. })
+    })
+    .await;
+    assert_eq!(
+        placed.state,
+        PlacementState::Placed {
+            host_id: HostId::new("slow"),
+            session_id,
+        }
+    );
 }

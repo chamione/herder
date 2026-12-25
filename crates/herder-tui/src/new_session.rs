@@ -603,6 +603,8 @@ impl App {
                 permission_mode: Some(dialog.mode),
                 needs: Vec::new(),
                 prompt: None,
+                images: Vec::new(),
+                files: Vec::new(),
             };
             return vec![Effect::Send {
                 host_id: dialog.host_id.clone(),
@@ -1014,6 +1016,8 @@ mod tests {
                     permission_mode: Some(PermissionMode::Ask),
                     needs: Vec::new(),
                     prompt: None,
+                    images: Vec::new(),
+                    files: Vec::new(),
                 },
             },
             origin: Origin::Placement,

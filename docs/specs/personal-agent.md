@@ -508,6 +508,25 @@ personal agent is a separate feature.
 - **Copy.** The apps no longer say that Scheduled jobs must be on for Best machine or the
   personal agent.
 
+### Decided in P39.18a
+
+- `PlacementSpec` gains `images` and `files`, as `send_prompt` has them, sent with the session's
+  first prompt; a request may carry them with no text. This replaces P39.2's text only.
+- `HostFacts` gains `placed_attachments` and `image_providers`: whether the host sends what a
+  placed session carries, and the providers it can send images to. The hub places a session with
+  images or files only on a host that takes them; with none it waits (`needs`), saying to update
+  herder on the machines, or that the provider takes no images. So a host older than this is
+  never sent one, rather than starting it without them.
+- The hub refuses at once what `send_prompt` would refuse for its type or size, and holds at most
+  64 MB of images and files, in memory, for requests not placed yet; it refuses more
+  (`unavailable`). It drops a request's once it is placed.
+- A host has ten seconds to answer, as before, and a second more for each 256 KB it is sent,
+  with the requests before it. A session it says it started later still counts, unless another
+  host was first: the request goes to no other. Bytes
+  of a message still coming count as the hub being heard, so a slow link brings a large one
+  without the host hanging up.
+- A hub older than this ignores the images and files, so a client sends them only to a newer one.
+
 ## Contract changes
 
 | Contract | Change |

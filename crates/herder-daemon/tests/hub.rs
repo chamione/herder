@@ -3634,6 +3634,8 @@ fn facts(owners: &[&UserId]) -> HostMessage {
         members: Vec::new(),
         max_permission: PermissionMode::FullAccess,
         always_on: false,
+        placed_attachments: false,
+        image_providers: Vec::new(),
     })
 }
 

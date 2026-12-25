@@ -8378,7 +8378,7 @@
           "const": "no_machine"
         },
         {
-          "description": "None of those meets the `needs`.",
+          "description": "None of those meets the `needs`, or none takes the images or files sent along.",
           "type": "string",
           "const": "needs"
         },

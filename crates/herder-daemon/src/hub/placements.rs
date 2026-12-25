@@ -8,7 +8,7 @@
 //!
 //! Each turn of [`Placements::run`], every [`TICK`] and on every change, each waiting request
 //! goes to the host the placement picks, which creates the session as the person and answers.
-//! A host that refuses, or does not answer within [`OFFER_TIMEOUT`], is passed over for that
+//! A host that refuses, or does not answer in time ([`answer_within`]), is passed over for that
 //! request for [`PASSED_FOR`], and the request waits again. While no host fits, the request
 //! waits with the first placement rule no host passes, for the person to see.
 //!
@@ -30,15 +30,24 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
-use super::schedules::{Machines, OFFER_TIMEOUT, Schedules, Work};
+use super::schedules::{Carries, Machines, OFFER_TIMEOUT, Schedules, Work};
 use crate::auth::Auth;
 use crate::fanout::Fanout;
+use crate::session::attachments;
 
 /// How often waiting requests are looked at besides when something changed.
 const TICK: Duration = Duration::from_secs(1);
 
 /// How long a host that refused a request, or did not answer, is passed over for it.
 const PASSED_FOR: Duration = Duration::from_secs(60);
+
+/// How fast a host is taken to receive a prompt's images and files at least, in bytes a
+/// second: it has that much longer than [`OFFER_TIMEOUT`] to answer, so a request is not sent
+/// to a second host while the first still reads it.
+const UPLOAD_RATE: u64 = 256 * 1024;
+
+/// The most bytes of images and files the hub holds, in memory, for requests not placed yet.
+const MAX_HELD: u64 = 64 * 1024 * 1024;
 
 /// How long a placed request stays listed.
 const KEPT_FOR: Duration = Duration::from_secs(10 * 60);
@@ -61,6 +70,8 @@ struct Request {
     answer_by: Option<Instant>,
     /// The hosts passed over for it, each until when.
     passed: HashMap<HostId, Instant>,
+    /// The hosts it was sent to: one may answer after the hub gave up on it.
+    sent_to: HashSet<HostId>,
     /// When it was placed.
     placed_at: Option<Instant>,
 }
@@ -100,6 +111,13 @@ impl Placements {
         let now = Instant::now();
         let mut requests = self.lock();
         requests.retain(|request| request.placed_at.is_none_or(|at| now < at + KEPT_FOR));
+        // What each host is still being sent: a request goes to it after those before.
+        let mut sending: HashMap<HostId, u64> = HashMap::new();
+        for request in requests.iter() {
+            if let PlacementState::Starting { host_id } = &request.placement.state {
+                *sending.entry(host_id.clone()).or_default() += attached(&request.spec);
+            }
+        }
         for request in requests.iter_mut() {
             if let PlacementState::Starting { host_id } = &request.placement.state {
                 if request.answer_by.is_some_and(|by| by > now) {
@@ -119,6 +137,10 @@ impl Placements {
                 provider: Some(&request.spec.provider),
                 needs: &request.spec.needs,
                 person: Some(&request.placement.person_id),
+                carries: Carries {
+                    images: !request.spec.images.is_empty(),
+                    files: !request.spec.files.is_empty(),
+                },
             };
             match self.schedules.place_for(Machines::Usable, work, &passed) {
                 Ok(host) => {
@@ -132,8 +154,11 @@ impl Placements {
                         .send_to(&host, HubMessage::StartPlacedSession(start))
                     {
                         info!(placement_id = %request.placement.placement_id, host_id = %host, "session placed on a host");
+                        let bytes = sending.entry(host.clone()).or_default();
+                        *bytes += attached(&request.spec);
+                        request.answer_by = Some(now + answer_within(*bytes));
+                        request.sent_to.insert(host.clone());
                         request.placement.state = PlacementState::Starting { host_id: host };
-                        request.answer_by = Some(now + OFFER_TIMEOUT);
                     }
                 }
                 Err((reason, message)) => {
@@ -146,13 +171,19 @@ impl Placements {
         self.fanout.placements(listed);
     }
 
-    /// `host`'s answer to a placed session it was sent.
+    /// `host`'s answer to a placed session it was sent. One it started counts however late it
+    /// says so, unless another host was first: it runs, so the request goes to no other.
     pub(crate) fn started(&self, host: &HostId, result: PlacedSessionResult) {
         let now = Instant::now();
         let mut requests = self.lock();
         let Some(request) = requests.iter_mut().find(|request| {
             request.placement.placement_id == result.placement_id
-                && matches!(&request.placement.state, PlacementState::Starting { host_id } if host_id == host)
+                && match (&request.placement.state, &result.outcome) {
+                    (PlacementState::Placed { .. }, _) => false,
+                    (_, PlacedSessionOutcome::Started { .. }) => request.sent_to.contains(host),
+                    (PlacementState::Starting { host_id }, _) => host_id == host,
+                    _ => false,
+                }
         }) else {
             info!(placement_id = %result.placement_id, host_id = %host, "a host answered a placed session not its own");
             return;
@@ -166,6 +197,9 @@ impl Placements {
                 };
                 request.answer_by = None;
                 request.placed_at = Some(now);
+                // The host has them now; the request stays listed without them.
+                request.spec.images = Vec::new();
+                request.spec.files = Vec::new();
             }
             PlacedSessionOutcome::Refused { message } => {
                 info!(placement_id = %result.placement_id, host_id = %host, %message, "a host refused a placed session");
@@ -212,6 +246,7 @@ impl Placements {
                 "a session's first prompt has some text, or is left out".into(),
             ));
         }
+        attachments::validate(&spec.images, &spec.files)?;
         let person_id = self.person(by)?;
         let placement = Placement {
             placement_id: PlacementId::new(ulid::Ulid::generate().to_string()),
@@ -227,13 +262,27 @@ impl Placements {
         };
         let placement_id = placement.placement_id.clone();
         info!(%placement_id, project_id = %spec.project_id, "a person asked for a session on the best machine");
-        self.lock().push(Request {
-            placement,
-            spec,
-            answer_by: None,
-            passed: HashMap::new(),
-            placed_at: None,
-        });
+        {
+            let mut requests = self.lock();
+            let held: u64 = requests.iter().map(|request| attached(&request.spec)).sum();
+            let asked = attached(&spec);
+            if asked > 0 && held + asked > MAX_HELD {
+                return Err(error(
+                    ErrorCode::Unavailable,
+                    "the hub holds too many images and files for sessions still waiting for a \
+                     machine; try again once they start, or pick a machine"
+                        .into(),
+                ));
+            }
+            requests.push(Request {
+                placement,
+                spec,
+                answer_by: None,
+                passed: HashMap::new(),
+                sent_to: HashSet::new(),
+                placed_at: None,
+            });
+        }
         self.dispatch();
         let placement = self
             .lock()
@@ -291,6 +340,19 @@ impl Request {
             message: "the machine picked did not start it; trying another".into(),
         };
     }
+}
+
+/// How long a host has to answer a request that comes with `bytes` of images and files, those
+/// of the requests sent to it before included: a third more on the wire, as base64.
+fn answer_within(bytes: u64) -> Duration {
+    OFFER_TIMEOUT + Duration::from_secs(bytes * 4 / 3 / UPLOAD_RATE)
+}
+
+/// The bytes of the images and files of `spec`.
+fn attached(spec: &PlacementSpec) -> u64 {
+    let images = spec.images.iter().map(|image| image.data.0.len() as u64);
+    let files = spec.files.iter().map(|file| file.data.0.len() as u64);
+    images.chain(files).sum()
 }
 
 fn error(code: ErrorCode, message: String) -> ErrorInfo {

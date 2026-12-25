@@ -424,6 +424,8 @@ impl SessionManager {
             )),
             needs: Vec::new(),
             prompt: Some(input.prompt),
+            images: Vec::new(),
+            files: Vec::new(),
         };
         let placed = control
             .schedule(

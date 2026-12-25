@@ -40,7 +40,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use super::artifacts::Upload;
-use super::client::{self, Ws};
+use super::client::{self, LastHeard, Ws};
 use super::host_secrets::{Ask, HostSecrets};
 use super::host_skills::SkillsSync;
 use super::hub_commands::{self, HubCommands};
@@ -299,11 +299,12 @@ impl Replicator {
         let mut keepalive = tokio::time::interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
 
         let mut heard = Instant::now();
+        let bytes_heard = LastHeard::of(&ws);
         loop {
             // Every turn on the connection ends by the time the hub has been silent for
             // `SILENCE`, so a link that died without a word, a write waiting on it included, is
             // noticed and dialled again.
-            let deadline = heard + SILENCE;
+            let mut deadline = heard + SILENCE;
 
             let turn = async {
                 tokio::select! {
@@ -462,9 +463,19 @@ impl Replicator {
                 }
                 anyhow::Ok(())
             };
-            tokio::time::timeout_at(deadline, turn)
-                .await
-                .map_err(|_| anyhow!("the hub stopped answering for {SILENCE:?}"))??;
+            let mut turn = std::pin::pin!(turn);
+            loop {
+                if let Ok(turned) = tokio::time::timeout_at(deadline, &mut turn).await {
+                    turned?;
+                    break;
+                }
+                // Part of a message too large to come whole in time is a sign of life too.
+                let until = bytes_heard.at() + SILENCE;
+                if until <= deadline {
+                    bail!("the hub stopped answering for {SILENCE:?}");
+                }
+                deadline = until;
+            }
         }
     }
 
@@ -1492,6 +1503,73 @@ mod tests {
             let heard = hear(ws).await;
             assert!(heard.is_none(), "the journal is held up: {heard:?}");
         }
+    }
+
+    /// A message that takes a slow link longer than the silence that ends a connection to
+    /// bring, as a placed session's images can, comes whole on the same connection.
+    #[tokio::test]
+    async fn a_message_that_comes_slowly_is_no_silence() {
+        use tokio::io::AsyncWriteExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let setup = crate::session::Setup {
+            store: herder_store::Store::open(dir.join("herder.db")).unwrap(),
+            adapters: crate::session::Adapters::new(),
+            accounts: crate::session::Accounts::new(),
+            sink: Arc::new(Gate(Arc::default())),
+            turn_ids: crate::session::ulid_turn_ids(),
+            worktrees: crate::worktree::Worktrees::new(dir.join("worktrees")),
+            attachments: dir.join("attachments"),
+            chats: dir.join("chats"),
+        };
+        let shutdown = CancellationToken::new();
+        let sessions = SessionManager::open(setup, shutdown.clone()).await.unwrap();
+        let (config, mut connections) = hub(dir).await;
+        let replicator = Replicator {
+            hub: config,
+            device: Replicator::device_key(dir).unwrap(),
+            host: Host {
+                id: herder_protocol::HostId::new("devbox"),
+                name: "devbox".into(),
+            },
+            sessions,
+            changed: Arc::default(),
+            secrets: Arc::default(),
+            commands: Arc::default(),
+            relayed: Arc::default(),
+            route: HubRoute::new(dir.to_owned(), None),
+        };
+        tokio::spawn(replicator.run(shutdown.clone()));
+        let mut ws = tokio::time::timeout(CONNECT_TIMEOUT, connections.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // One text frame, a tenth of it every two seconds; the spaces after the JSON are part
+        // of it.
+        let mut text =
+            serde_json::to_string(&HubMessage::ProviderLogins { logins: Vec::new() }).unwrap();
+        while text.len() < 1000 {
+            text.push(' ');
+        }
+        let mut frame = vec![0x81, 126];
+        frame.extend(1000_u16.to_be_bytes());
+        frame.extend(text.as_bytes());
+        let started = Instant::now();
+        for part in frame.chunks(frame.len().div_ceil(10)) {
+            let stream = ws.get_mut();
+            stream.write_all(part).await.unwrap();
+            stream.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        assert!(started.elapsed() > SILENCE);
+        // More keepalives than came meanwhile, so the connection still stands.
+        for _ in 0..started.elapsed().as_secs() / KEEPALIVE.as_secs() + 2 {
+            hear(&mut ws).await;
+        }
+        assert!(connections.try_recv().is_err(), "the host dialled again");
+        shutdown.cancel();
     }
 
     #[tokio::test]
