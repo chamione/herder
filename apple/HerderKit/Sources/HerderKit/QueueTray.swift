@@ -14,6 +14,8 @@ struct QueueTray: View {
     let running: Bool
     /// The order a drag left, shown until the machine's queue catches up.
     @State private var moved: [PromptId]?
+    /// Whether a merge is on its way to the machine, which takes it once within reach.
+    @State private var merging = false
 
     #if os(iOS)
     private static let rowHeight: CGFloat = 44
@@ -29,6 +31,7 @@ struct QueueTray: View {
                 if !mergeable.isEmpty {
                     Button("Merge into one", systemImage: "arrow.triangle.merge") { merge(mergeable) }
                         .buttonStyle(.ghost)
+                        .disabled(merging)
                         .help("Merge your queued messages into one, so they run as one turn")
                 }
             }
@@ -84,6 +87,7 @@ struct QueueTray: View {
             Button { merge(mergeable) } label: {
                 Label("Merge into one message", systemImage: "arrow.triangle.merge")
             }
+            .disabled(merging)
         }
         Divider()
         Button(role: .destructive) { remove(prompt) } label: { Label("Remove from queue", systemImage: "trash") }
@@ -96,7 +100,11 @@ struct QueueTray: View {
     /// Merges `promptIds` into one on the machine; the tray shows the merged message once its
     /// queue arrives.
     private func merge(_ promptIds: [PromptId]) {
-        Task { await fleet.mergeQueued(promptIds, in: key) }
+        merging = true
+        Task {
+            await fleet.mergeQueued(promptIds, in: key)
+            merging = false
+        }
     }
 
     /// Moves the message at `source` to `destination`, an index in the order before the move,
