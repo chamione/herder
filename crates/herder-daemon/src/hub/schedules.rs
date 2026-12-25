@@ -52,6 +52,8 @@ use herder_protocol::{
     ScheduleSummary, ScheduleTime, ScheduledJobs, Timestamp, Tracker, UserId, WaitReason,
 };
 use jiff::SignedDuration;
+use jiff::civil::DateTime;
+use jiff::tz::{AmbiguousOffset, TimeZone};
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -1240,12 +1242,7 @@ pub(crate) fn next_fire(
 ) -> Result<Option<Timestamp>, String> {
     match when {
         ScheduleTime::At(at) => Ok((*at > after).then_some(*at)),
-        ScheduleTime::Cron(cron) => {
-            let next = crontab(cron, timezone)?
-                .find_next(cronexpr::MakeTimestamp(after))
-                .map_err(|err| err.to_string())?;
-            Ok(Some(next.timestamp()))
-        }
+        ScheduleTime::Cron(cron) => Ok(Some(CronTimes::new(cron, timezone)?.next_after(after)?)),
     }
 }
 
@@ -1267,11 +1264,8 @@ pub(crate) fn due_fire(
             let Some(after) = after else {
                 return Ok(None);
             };
-            let crontab = crontab(cron, timezone)?;
-            let first = crontab
-                .find_next(cronexpr::MakeTimestamp(after))
-                .map_err(|err| err.to_string())?
-                .timestamp();
+            let times = CronTimes::new(cron, timezone)?;
+            let first = times.next_after(after)?;
             if first > now {
                 return Ok(None);
             }
@@ -1282,46 +1276,101 @@ pub(crate) fn due_fire(
                 .checked_sub(SignedDuration::from_hours(48))
                 .unwrap_or(after)
                 .max(first);
-            let latest = match latest_fire(&crontab, recent, now)? {
+            let latest = match times.latest(recent, now)? {
                 Some(latest) => latest,
-                None => latest_fire(&crontab, first, now)?.unwrap_or(first),
+                None => times.latest(first, now)?.unwrap_or(first),
             };
             Ok(Some(latest))
         }
     }
 }
 
-/// The latest fire of `crontab` after `after`, up to `now`.
-fn latest_fire(
-    crontab: &cronexpr::Crontab,
-    after: Timestamp,
-    now: Timestamp,
-) -> Result<Option<Timestamp>, String> {
-    let mut latest = None;
-    for fire in crontab
-        .iter_after(cronexpr::MakeTimestamp(after))
-        .map_err(|err| err.to_string())?
-    {
-        let fire = fire.map_err(|err| err.to_string())?.timestamp();
-        if fire > now {
-            break;
-        }
-        latest = Some(fire);
-    }
-    Ok(latest)
+/// The times a cron expression fires at in a timezone, each once a day also on the days the
+/// clocks change. A job that fires in every hour follows real time. Any other fires once, right
+/// after the change, for its times in the hour the clocks skip, and only the first time round
+/// in the hour they repeat.
+struct CronTimes {
+    crontab: cronexpr::Crontab,
+    /// The zone of a job that does not fire in every hour, whose `crontab` is read in UTC to
+    /// give the times on that zone's clock, skipped ones included.
+    clock: Option<TimeZone>,
 }
 
-/// `cron`, a 5-field expression, read in `timezone`.
-fn crontab(cron: &str, timezone: &str) -> Result<cronexpr::Crontab, String> {
-    let fields: Vec<&str> = cron.split_whitespace().collect();
-    if fields.len() != 5 {
-        return Err(format!(
-            "`{cron}` is not a cron expression of 5 fields: minute, hour, day of month, month, \
-             day of week"
-        ));
+impl CronTimes {
+    /// `cron`, a 5-field expression, read in `timezone`.
+    fn new(cron: &str, timezone: &str) -> Result<Self, String> {
+        let fields: Vec<&str> = cron.split_whitespace().collect();
+        let [_, hour, _, _, _] = fields[..] else {
+            return Err(format!(
+                "`{cron}` is not a cron expression of 5 fields: minute, hour, day of month, \
+                 month, day of week"
+            ));
+        };
+        let parse = |fields: &str, zone: &str| {
+            cronexpr::parse_crontab(&format!("{fields} {zone}"))
+                .map_err(|err| format!("`{cron}` is not a cron expression herder reads: {err}"))
+        };
+        let hours = parse(&format!("0 {hour} * * *"), "UTC")?;
+        let every_hour = (0..24).all(|hour| {
+            let hour = Timestamp::UNIX_EPOCH + SignedDuration::from_hours(hour);
+            hours
+                .matches(cronexpr::MakeTimestamp(hour))
+                .unwrap_or(false)
+        });
+        let (clock, zone) = if every_hour {
+            (None, timezone)
+        } else {
+            let clock = TimeZone::get(timezone).map_err(|err| err.to_string())?;
+            (Some(clock), "UTC")
+        };
+        let crontab = parse(&fields.join(" "), zone)?;
+        Ok(Self { crontab, clock })
     }
-    cronexpr::parse_crontab(&format!("{} {timezone}", fields.join(" ")))
-        .map_err(|err| format!("`{cron}` is not a cron expression herder reads: {err}"))
+
+    /// The first fire after `after`.
+    fn next_after(&self, after: Timestamp) -> Result<Timestamp, String> {
+        let find = |after| {
+            self.crontab
+                .find_next(cronexpr::MakeTimestamp(after))
+                .map_err(|err| err.to_string())
+        };
+        let Some(clock) = &self.clock else {
+            return Ok(find(after)?.timestamp());
+        };
+        let mut shown = TimeZone::UTC
+            .to_timestamp(clock.to_datetime(after))
+            .map_err(|err| err.to_string())?;
+        loop {
+            let next = find(shown)?;
+            let fire = first_shown(clock, next.datetime()).map_err(|err| err.to_string())?;
+            // Within a repeated hour, the clock's next times were already shown once.
+            if fire > after {
+                return Ok(fire);
+            }
+            shown = next.timestamp();
+        }
+    }
+
+    /// The latest fire after `after`, up to `now`.
+    fn latest(&self, after: Timestamp, now: Timestamp) -> Result<Option<Timestamp>, String> {
+        let mut latest = None;
+        let mut fire = self.next_after(after)?;
+        while fire <= now {
+            latest = Some(fire);
+            fire = self.next_after(fire)?;
+        }
+        Ok(latest)
+    }
+}
+
+/// When a clock in `zone` first shows `time`, or skips past it.
+fn first_shown(zone: &TimeZone, time: DateTime) -> Result<Timestamp, jiff::Error> {
+    let shown = zone.to_ambiguous_timestamp(time);
+    let skipped = matches!(shown.offset(), AmbiguousOffset::Gap { .. });
+    // For a skipped time, `earlier` is before the change that skips it.
+    let earlier = shown.earlier()?;
+    let change = skipped.then(|| zone.following(earlier).next()).flatten();
+    Ok(change.map_or(earlier, |change| change.timestamp()))
 }
 
 /// Refuses a job herder cannot run: an empty name or prompt, a name of several lines, an
@@ -1342,10 +1391,10 @@ pub(crate) fn validate(spec: &ScheduleSpec, now: Timestamp) -> Result<(), ErrorI
         ));
     }
     if let ScheduleTime::Cron(cron) = &spec.when {
-        let crontab = crontab(cron, &spec.timezone)
+        let times = CronTimes::new(cron, &spec.timezone)
             .map_err(|message| error(ErrorCode::BadRequest, message))?;
         // It looks four years ahead, so it finds a 29 February.
-        if crontab.find_next(cronexpr::MakeTimestamp(now)).is_err() {
+        if times.next_after(now).is_err() {
             return bad(format!(
                 "`{cron}` does not fire on any date in the next four years"
             ));
@@ -1698,6 +1747,104 @@ mod tests {
             Some(at("2027-01-01T00:00:00Z")),
             "a rare fire older than two days is found too"
         );
+    }
+
+    /// The fires of `expr` in Vilnius from `from` up to `to`, as the hub's clock finds them.
+    fn fires(expr: &str, from: &str, to: &str) -> Vec<String> {
+        let (mut last, mut now, to) = (at(from), at(from), at(to));
+        let mut fires = Vec::new();
+        while now <= to {
+            if let Some(fire) = due_fire(&cron(expr), "Europe/Vilnius", Some(last), now).unwrap() {
+                assert_eq!(
+                    next_fire(&cron(expr), "Europe/Vilnius", last).unwrap(),
+                    Some(fire),
+                    "the next fire shown is the one that comes"
+                );
+                fires.push(fire.strftime("%d %H:%M").to_string());
+                last = fire;
+            }
+            now += SignedDuration::from_mins(10);
+        }
+        fires
+    }
+
+    /// On 2027-03-28 Vilnius goes from 03:00 to 04:00, at 01:00 UTC.
+    #[test]
+    fn a_job_in_the_hour_the_clocks_skip_fires_once_right_after() {
+        let fires = |expr| fires(expr, "2027-03-26T22:00:00Z", "2027-03-29T03:00:00Z");
+        assert_eq!(fires("0 3 * * *"), ["27 01:00", "28 01:00", "29 00:00"]);
+        assert_eq!(fires("30 3 * * *"), ["27 01:30", "28 01:00", "29 00:30"]);
+        assert_eq!(fires("0,30 3 28 * *"), ["28 01:00"], "once for the hour");
+        assert_eq!(fires("0 3,4 28 * *"), ["28 01:00"], "with the job's next");
+        assert_eq!(fires("30 2,4 28 * *"), ["28 00:30", "28 01:30"]);
+    }
+
+    /// On 2027-10-31 Vilnius goes from 04:00 back to 03:00, at 01:00 UTC.
+    #[test]
+    fn a_job_in_the_hour_the_clocks_repeat_fires_the_first_time_only() {
+        let fires = |expr| fires(expr, "2027-10-29T22:00:00Z", "2027-11-01T03:00:00Z");
+        assert_eq!(fires("0 3 * * *"), ["30 00:00", "31 00:00", "01 01:00"]);
+        assert_eq!(fires("0,30 3 31 * *"), ["31 00:00", "31 00:30"]);
+        assert_eq!(fires("30 2,4 31 * *"), ["30 23:30", "31 02:30"]);
+        assert_eq!(
+            next_fire(
+                &cron("30 3 * * *"),
+                "Europe/Vilnius",
+                at("2027-10-31T01:10:00Z")
+            )
+            .unwrap(),
+            Some(at("2027-11-01T01:30:00Z")),
+            "a job made in the repeated hour waits for the next day"
+        );
+    }
+
+    #[test]
+    fn a_hub_down_as_the_clocks_change_catches_up_the_latest_fire() {
+        let due = |last, now| {
+            due_fire(
+                &cron("0,30 3 * * *"),
+                "Europe/Vilnius",
+                Some(at(last)),
+                at(now),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            due("2027-03-27T01:30:00Z", "2027-03-28T09:00:00Z"),
+            Some(at("2027-03-28T01:00:00Z"))
+        );
+        assert_eq!(
+            due("2027-10-30T00:30:00Z", "2027-10-31T09:00:00Z"),
+            Some(at("2027-10-31T00:30:00Z"))
+        );
+    }
+
+    /// On 2027-10-03 Lord Howe goes from 02:00 to 02:30, at 15:30 UTC the day before.
+    #[test]
+    fn a_half_hour_change_skips_no_job() {
+        assert_eq!(
+            next_fire(
+                &cron("15 2 * * *"),
+                "Australia/Lord_Howe",
+                at("2027-10-02T00:00:00Z")
+            )
+            .unwrap(),
+            Some(at("2027-10-02T15:30:00Z"))
+        );
+    }
+
+    #[test]
+    fn an_hourly_job_follows_real_time_as_the_clocks_change() {
+        for expr in ["0 * * * *", "0 0-23/1 * * *", "0 0-11,12-23 * * *"] {
+            assert_eq!(
+                fires(expr, "2027-03-27T23:30:00Z", "2027-03-28T02:30:00Z"),
+                ["28 00:00", "28 01:00", "28 02:00"]
+            );
+            assert_eq!(
+                fires(expr, "2027-10-30T23:30:00Z", "2027-10-31T02:30:00Z"),
+                ["31 00:00", "31 01:00", "31 02:00"]
+            );
+        }
     }
 
     #[test]
