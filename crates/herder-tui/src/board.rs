@@ -132,9 +132,6 @@ pub struct Board {
 
 /// The board action a key asks for, if the board handles it in the app's current state.
 pub fn for_key(key: KeyEvent, app: &App) -> Option<BoardAction> {
-    if app.prs.prompt.is_some() {
-        return None;
-    }
     // Outside the board, its key is NAVIGATE's (`crate::keys`).
     if app.focus != Focus::Board {
         return None;

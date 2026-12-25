@@ -18,7 +18,7 @@ use herder_protocol::{
 };
 use serde::Deserialize;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{self, Message};
@@ -43,6 +43,10 @@ const REPLAY_PAGE: usize = 256;
 /// Messages read from a client ahead of the one being handled; with that many waiting, its
 /// socket is left unread until the daemon catches up.
 const WAITING: usize = 16;
+
+/// Commands that [take minutes](takes_minutes) one connection runs beside its other messages.
+/// With that many running, one more waits in the queue for one of them to finish.
+pub(super) const LONG_COMMANDS: usize = 8;
 
 /// How long a client's socket may be idle before the kernel asks the peer whether it is
 /// still there, and how often it asks again; [`KEEPALIVE_PROBES`] unanswered close it.
@@ -470,6 +474,7 @@ async fn read<B: Backend>(
     // the commands sent after it. The task ends with the connection: once its outbox closes.
     let (replays, queue) = mpsc::unbounded_channel();
     tokio::spawn(replay(Arc::clone(shared), Arc::clone(outbox), queue));
+    let long = Arc::new(Semaphore::new(LONG_COMMANDS));
     let mut waiting = VecDeque::new();
     let mut handling = None;
     // How reading ended, once it did; what was read by then is still handled.
@@ -478,8 +483,17 @@ async fn read<B: Backend>(
         if handling.is_none() {
             match resume.next().or_else(|| waiting.pop_front()) {
                 Some(message) => {
-                    handling =
-                        Some(handle(shared, outbox, &replays, &identity, &hello, message).boxed());
+                    handling = Some(
+                        handle(
+                            shared,
+                            outbox,
+                            (&replays, &long),
+                            &identity,
+                            &hello,
+                            message,
+                        )
+                        .boxed(),
+                    );
                 }
                 None => {
                     if let Some(ended) = ended.take() {
@@ -511,7 +525,7 @@ async fn read<B: Backend>(
 async fn handle<B: Backend>(
     shared: &Arc<Shared<B>>,
     outbox: &Arc<Outbox>,
-    replays: &mpsc::UnboundedSender<Replay>,
+    (replays, long): (&mpsc::UnboundedSender<Replay>, &Arc<Semaphore>),
     identity: &Identity,
     hello: &ClientHello,
     message: Result<ClientMessage, Undecodable>,
@@ -563,6 +577,7 @@ async fn handle<B: Backend>(
             };
             let key = (identity.user_id.clone(), id.clone());
             let query = session::changes_nothing(&body);
+            let takes_minutes = takes_minutes(&body);
             let apply = {
                 let shared = Arc::clone(shared);
                 let identity = identity.clone();
@@ -581,6 +596,19 @@ async fn handle<B: Backend>(
                         Ok(()) => shared.commands.apply(key, apply).await,
                         Err(error) => Err(error),
                     };
+                    outbox.push(answered(id, answer));
+                });
+                return;
+            }
+            if takes_minutes {
+                // It holds up no other message. Like one waiting for an approval, it outlives
+                // the connection, and a resend on the next one gets its answer.
+                let running = Arc::clone(long).acquire_owned().await;
+                let shared = Arc::clone(shared);
+                let outbox = Arc::clone(outbox);
+                tokio::spawn(async move {
+                    let _running = running;
+                    let answer = shared.commands.apply(key, apply).await;
                     outbox.push(answered(id, answer));
                 });
                 return;
@@ -621,6 +649,15 @@ async fn handle<B: Backend>(
             }
         }
     }
+}
+
+/// Whether `command` may take minutes, so that it runs beside the connection's other messages
+/// rather than in their order.
+fn takes_minutes(command: &CommandBody) -> bool {
+    matches!(
+        command,
+        CommandBody::CloneProject { .. } | CommandBody::ComposeDown { .. }
+    )
 }
 
 /// A frame that is not a client message: why, and the id of the command it carries when it

@@ -52,6 +52,8 @@ use herder_protocol::{
     ScheduleSummary, ScheduleTime, ScheduledJobs, Timestamp, Tracker, UserId, WaitReason,
 };
 use jiff::SignedDuration;
+use jiff::civil::DateTime;
+use jiff::tz::{AmbiguousOffset, TimeZone};
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -217,6 +219,15 @@ pub(crate) struct Work<'a> {
     /// The person it runs as, who must be an owner or member of the host; absent for work
     /// that runs as the host's first owner.
     pub(crate) person: Option<&'a PersonId>,
+    /// What its first prompt carries, which the host must take.
+    pub(crate) carries: Carries,
+}
+
+/// What a placed session's first prompt carries besides its text.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Carries {
+    pub(crate) images: bool,
+    pub(crate) files: bool,
 }
 
 impl Schedules {
@@ -294,10 +305,7 @@ impl Schedules {
     /// and tells clients.
     async fn tick(&self) -> anyhow::Result<()> {
         let now = self.now();
-        let (since, enabled_at) = {
-            let state = self.lock();
-            (state.since.clone(), state.enabled_at)
-        };
+        let (since, enabled_at) = self.since();
         // Off, the clock fires, ends and offers no job's run; a tracker task's runs go on while
         // its tracker's integration is on.
         let Advanced { ended, pending } = blocking(&self.store, move |store| {
@@ -310,6 +318,13 @@ impl Schedules {
         self.dispatch(pending);
         self.publish().await;
         Ok(())
+    }
+
+    /// The time each resumed or edited job fires from again, and since when the integration is
+    /// on, `None` while off.
+    fn since(&self) -> (HashMap<ScheduleId, Timestamp>, Option<Timestamp>) {
+        let state = self.lock();
+        (state.since.clone(), state.enabled_at)
     }
 
     /// Takes back the offer of `run_id`, and tells the host that has it or was offered it.
@@ -367,6 +382,7 @@ impl Schedules {
                     provider: spec.provider.as_ref(),
                     needs: &[],
                     person: Some(&spec.person_id),
+                    carries: Carries::default(),
                 },
             };
             let Some(host) = place(candidates, &owners, Machines::AlwaysOn, work) else {
@@ -430,7 +446,12 @@ impl Schedules {
     /// Sends clients every job with its next fire and latest run, if that changed.
     async fn publish(&self) {
         let now = self.now();
-        match blocking(&self.store, move |store| summaries(store, now)).await {
+        let (since, enabled_at) = self.since();
+        let enabled_at = enabled_at.unwrap_or(now);
+        let listed = blocking(&self.store, move |store| {
+            summaries(store, now, &since, enabled_at)
+        });
+        match listed.await {
             Ok(schedules) => self.fanout.schedules(schedules),
             Err(err) => warn!("cannot list the scheduled jobs: {err:#}"),
         }
@@ -698,12 +719,12 @@ impl Schedules {
             }
             _ => {}
         }
-        if self.lock().enabled_at.is_none() {
+        let (since, Some(enabled_at)) = self.since() else {
             return Err(error(ErrorCode::Unsupported, OFF.into()));
-        }
+        };
         let result = match command {
             CommandBody::AddSchedule { spec } => {
-                validate(&spec)?;
+                validate(&spec, now)?;
                 let schedule = Schedule {
                     schedule_id: ScheduleId::new(ulid::Ulid::generate().to_string()),
                     spec,
@@ -715,30 +736,34 @@ impl Schedules {
                 info!(schedule_id = %id, name = %schedule.spec.name, "job scheduled");
                 self.store_call(move |store| {
                     store.add_schedule(&schedule)?;
-                    detail(store, &id, now)
+                    detail(store, &id, now, enabled_at)
                 })
                 .await?
             }
             CommandBody::ListSchedules => {
-                let schedules = self.store_call(move |store| summaries(store, now)).await?;
+                let schedules = self
+                    .store_call(move |store| summaries(store, now, &since, enabled_at))
+                    .await?;
                 return Ok(CommandResult::Schedules { schedules });
             }
             CommandBody::GetSchedule { schedule_id } => {
+                let since = since_for(&schedule_id, &since, enabled_at);
                 return self
-                    .store_call(move |store| detail(store, &schedule_id, now))
+                    .store_call(move |store| detail(store, &schedule_id, now, since))
                     .await?
                     .ok_or_else(no_job);
             }
             CommandBody::EditSchedule { schedule_id, spec } => {
-                validate(&spec)?;
+                validate(&spec, now)?;
                 let cron = matches!(spec.when, ScheduleTime::Cron(_));
                 let id = schedule_id.clone();
+                let since = since_for(&id, &since, enabled_at);
                 let edited = self
                     .store_call(move |store| {
                         if !store.edit_schedule(&id, &spec)? {
                             return Ok(None);
                         }
-                        detail(store, &id, now)
+                        detail(store, &id, now, since)
                     })
                     .await?;
                 if edited.is_some() && cron {
@@ -756,7 +781,8 @@ impl Schedules {
                         if !store.pause_schedule(&id, paused)? {
                             return Ok(None);
                         }
-                        detail(store, &id, now)
+                        // Resumed, it fires from now on; paused, not at all.
+                        detail(store, &id, now, now)
                     })
                     .await?;
                 if changed.is_some() && !paused {
@@ -956,6 +982,7 @@ fn work_of(spec: &ScheduleSpec) -> Work<'_> {
         provider: spec.provider.as_ref(),
         needs: &spec.needs,
         person: None,
+        carries: Carries::default(),
     }
 }
 
@@ -989,20 +1016,8 @@ fn advance(
             .runs(&job.schedule_id)?
             .first()
             .map(|run| run.fired_at);
-        let since = since
-            .get(&job.schedule_id)
-            .map_or(enabled_at, |since| (*since).max(enabled_at));
-        let base = [Some(job.created_at), last, Some(since)]
-            .into_iter()
-            .flatten()
-            .max();
-        let after = match job.spec.when {
-            // A one-shot job fires once, however late, unless resumed, or the integration
-            // turned on, past its time.
-            ScheduleTime::At(_) => [last, Some(since)].into_iter().flatten().max(),
-            ScheduleTime::Cron(_) => base,
-        };
-        match due_fire(&job.spec.when, &job.spec.timezone, after, now) {
+        let after = fires_after(job, last, since_for(&job.schedule_id, since, enabled_at));
+        match due_fire(&job.spec.when, &job.spec.timezone, Some(after), now) {
             Ok(Some(fired_at)) => {
                 let run = fire(store, job, fired_at, now)?;
                 info!(schedule_id = %job.schedule_id, run_id = %run.run_id, state = ?run.state, "job fired");
@@ -1083,6 +1098,29 @@ fn advance(
     Ok(Advanced { ended, pending })
 }
 
+/// Since when fires of the job `id` are caught up: its time in `since`, when it was resumed or
+/// its cron edited, or `enabled_at`, when the integration came on, if later.
+fn since_for(
+    id: &ScheduleId,
+    since: &HashMap<ScheduleId, Timestamp>,
+    enabled_at: Timestamp,
+) -> Timestamp {
+    since
+        .get(id)
+        .map_or(enabled_at, |since| (*since).max(enabled_at))
+}
+
+/// The time only fires of `job` after which count, with `last` its last fire and `since` as
+/// [`since_for`] tells. A one-shot job fires once, however late, unless resumed, or the
+/// integration turned on, past its time.
+fn fires_after(job: &Schedule, last: Option<Timestamp>, since: Timestamp) -> Timestamp {
+    let after = last.map_or(since, |last| last.max(since));
+    match job.spec.when {
+        ScheduleTime::At(_) => after,
+        ScheduleTime::Cron(_) => after.max(job.created_at),
+    }
+}
+
 /// Records a run of `job` fired at `fired_at`: pending, or skipped while the job's previous
 /// run is pending or running.
 fn fire(
@@ -1146,40 +1184,54 @@ fn note(run: &mut ScheduleRun, note: String) {
     });
 }
 
-/// Every job with its next fire and latest run, ordered by name, then id.
-fn summaries(store: &mut HubStore, now: Timestamp) -> super::store::Result<Vec<ScheduleSummary>> {
+/// Every job with its next fire and latest run, ordered by name, then id; `since` and
+/// `enabled_at` as in [`since_for`].
+fn summaries(
+    store: &mut HubStore,
+    now: Timestamp,
+    since: &HashMap<ScheduleId, Timestamp>,
+    enabled_at: Timestamp,
+) -> super::store::Result<Vec<ScheduleSummary>> {
     store
         .schedules()?
         .into_iter()
         .map(|job| {
             let runs = store.runs(&job.schedule_id)?;
-            Ok(summary(job, runs.into_iter().next(), now))
+            let since = since_for(&job.schedule_id, since, enabled_at);
+            Ok(summary(job, runs.into_iter().next(), now, since))
         })
         .collect()
 }
 
-/// A job's `schedule` answer: it with its runs, newest first; `None` without the job.
+/// A job's `schedule` answer: it with its runs, newest first; `None` without the job. `since`
+/// is the job's, as [`since_for`] tells.
 fn detail(
     store: &mut HubStore,
     id: &ScheduleId,
     now: Timestamp,
+    since: Timestamp,
 ) -> super::store::Result<Option<CommandResult>> {
     let Some(job) = store.schedule(id)? else {
         return Ok(None);
     };
     let runs = store.runs(id)?;
     Ok(Some(CommandResult::Schedule {
-        schedule: Box::new(summary(job, runs.first().cloned(), now)),
+        schedule: Box::new(summary(job, runs.first().cloned(), now, since)),
         runs,
     }))
 }
 
-fn summary(job: Schedule, last_run: Option<ScheduleRun>, now: Timestamp) -> ScheduleSummary {
+fn summary(
+    job: Schedule,
+    last_run: Option<ScheduleRun>,
+    now: Timestamp,
+    since: Timestamp,
+) -> ScheduleSummary {
     let next_fire = match (&job.spec.when, job.paused) {
         (_, true) => None,
         (ScheduleTime::At(at), false) => {
-            let fired = last_run.as_ref().is_some_and(|run| run.fired_at >= *at);
-            (!fired).then_some(*at)
+            let last = last_run.as_ref().map(|run| run.fired_at);
+            (fires_after(&job, last, since) < *at).then_some(*at)
         }
         (ScheduleTime::Cron(_), false) => {
             next_fire(&job.spec.when, &job.spec.timezone, now).unwrap_or_default()
@@ -1201,12 +1253,7 @@ pub(crate) fn next_fire(
 ) -> Result<Option<Timestamp>, String> {
     match when {
         ScheduleTime::At(at) => Ok((*at > after).then_some(*at)),
-        ScheduleTime::Cron(cron) => {
-            let next = crontab(cron, timezone)?
-                .find_next(cronexpr::MakeTimestamp(after))
-                .map_err(|err| err.to_string())?;
-            Ok(Some(next.timestamp()))
-        }
+        ScheduleTime::Cron(cron) => Ok(Some(CronTimes::new(cron, timezone)?.next_after(after)?)),
     }
 }
 
@@ -1228,11 +1275,8 @@ pub(crate) fn due_fire(
             let Some(after) = after else {
                 return Ok(None);
             };
-            let crontab = crontab(cron, timezone)?;
-            let first = crontab
-                .find_next(cronexpr::MakeTimestamp(after))
-                .map_err(|err| err.to_string())?
-                .timestamp();
+            let times = CronTimes::new(cron, timezone)?;
+            let first = times.next_after(after)?;
             if first > now {
                 return Ok(None);
             }
@@ -1243,51 +1287,107 @@ pub(crate) fn due_fire(
                 .checked_sub(SignedDuration::from_hours(48))
                 .unwrap_or(after)
                 .max(first);
-            let latest = match latest_fire(&crontab, recent, now)? {
+            let latest = match times.latest(recent, now)? {
                 Some(latest) => latest,
-                None => latest_fire(&crontab, first, now)?.unwrap_or(first),
+                None => times.latest(first, now)?.unwrap_or(first),
             };
             Ok(Some(latest))
         }
     }
 }
 
-/// The latest fire of `crontab` after `after`, up to `now`.
-fn latest_fire(
-    crontab: &cronexpr::Crontab,
-    after: Timestamp,
-    now: Timestamp,
-) -> Result<Option<Timestamp>, String> {
-    let mut latest = None;
-    for fire in crontab
-        .iter_after(cronexpr::MakeTimestamp(after))
-        .map_err(|err| err.to_string())?
-    {
-        let fire = fire.map_err(|err| err.to_string())?.timestamp();
-        if fire > now {
-            break;
-        }
-        latest = Some(fire);
-    }
-    Ok(latest)
+/// The times a cron expression fires at in a timezone, each once a day also on the days the
+/// clocks change. A job that fires in every hour follows real time. Any other fires once, right
+/// after the change, for its times in the hour the clocks skip, and only the first time round
+/// in the hour they repeat.
+struct CronTimes {
+    crontab: cronexpr::Crontab,
+    /// The zone of a job that does not fire in every hour, whose `crontab` is read in UTC to
+    /// give the times on that zone's clock, skipped ones included.
+    clock: Option<TimeZone>,
 }
 
-/// `cron`, a 5-field expression, read in `timezone`.
-fn crontab(cron: &str, timezone: &str) -> Result<cronexpr::Crontab, String> {
-    let fields: Vec<&str> = cron.split_whitespace().collect();
-    if fields.len() != 5 {
-        return Err(format!(
-            "`{cron}` is not a cron expression of 5 fields: minute, hour, day of month, month, \
-             day of week"
-        ));
+impl CronTimes {
+    /// `cron`, a 5-field expression, read in `timezone`.
+    fn new(cron: &str, timezone: &str) -> Result<Self, String> {
+        let fields: Vec<&str> = cron.split_whitespace().collect();
+        let [_, hour, _, _, _] = fields[..] else {
+            return Err(format!(
+                "`{cron}` is not a cron expression of 5 fields: minute, hour, day of month, \
+                 month, day of week"
+            ));
+        };
+        let parse = |fields: &str, zone: &str| {
+            cronexpr::parse_crontab(&format!("{fields} {zone}"))
+                .map_err(|err| format!("`{cron}` is not a cron expression herder reads: {err}"))
+        };
+        let hours = parse(&format!("0 {hour} * * *"), "UTC")?;
+        let every_hour = (0..24).all(|hour| {
+            let hour = Timestamp::UNIX_EPOCH + SignedDuration::from_hours(hour);
+            hours
+                .matches(cronexpr::MakeTimestamp(hour))
+                .unwrap_or(false)
+        });
+        let (clock, zone) = if every_hour {
+            (None, timezone)
+        } else {
+            let clock = TimeZone::get(timezone).map_err(|err| err.to_string())?;
+            (Some(clock), "UTC")
+        };
+        let crontab = parse(&fields.join(" "), zone)?;
+        Ok(Self { crontab, clock })
     }
-    cronexpr::parse_crontab(&format!("{} {timezone}", fields.join(" ")))
-        .map_err(|err| format!("`{cron}` is not a cron expression herder reads: {err}"))
+
+    /// The first fire after `after`.
+    fn next_after(&self, after: Timestamp) -> Result<Timestamp, String> {
+        let find = |after| {
+            self.crontab
+                .find_next(cronexpr::MakeTimestamp(after))
+                .map_err(|err| err.to_string())
+        };
+        let Some(clock) = &self.clock else {
+            return Ok(find(after)?.timestamp());
+        };
+        let mut shown = TimeZone::UTC
+            .to_timestamp(clock.to_datetime(after))
+            .map_err(|err| err.to_string())?;
+        loop {
+            let next = find(shown)?;
+            let fire = first_shown(clock, next.datetime()).map_err(|err| err.to_string())?;
+            // Within a repeated hour, the clock's next times were already shown once.
+            if fire > after {
+                return Ok(fire);
+            }
+            shown = next.timestamp();
+        }
+    }
+
+    /// The latest fire after `after`, up to `now`.
+    fn latest(&self, after: Timestamp, now: Timestamp) -> Result<Option<Timestamp>, String> {
+        let mut latest = None;
+        let mut fire = self.next_after(after)?;
+        while fire <= now {
+            latest = Some(fire);
+            fire = self.next_after(fire)?;
+        }
+        Ok(latest)
+    }
+}
+
+/// When a clock in `zone` first shows `time`, or skips past it.
+fn first_shown(zone: &TimeZone, time: DateTime) -> Result<Timestamp, jiff::Error> {
+    let shown = zone.to_ambiguous_timestamp(time);
+    let skipped = matches!(shown.offset(), AmbiguousOffset::Gap { .. });
+    // For a skipped time, `earlier` is before the change that skips it.
+    let earlier = shown.earlier()?;
+    let change = skipped.then(|| zone.following(earlier).next()).flatten();
+    Ok(change.map_or(earlier, |change| change.timestamp()))
 }
 
 /// Refuses a job herder cannot run: an empty name or prompt, a name of several lines, an
-/// unknown timezone, a cron expression that is not 5 fields, or no deadline.
-pub(crate) fn validate(spec: &ScheduleSpec) -> Result<(), ErrorInfo> {
+/// unknown timezone, a cron expression that is not 5 fields or does not fire in the four years
+/// after `now`, as on 30 February, or no deadline.
+pub(crate) fn validate(spec: &ScheduleSpec, now: Timestamp) -> Result<(), ErrorInfo> {
     let bad = |message: String| Err(error(ErrorCode::BadRequest, message));
     if spec.name.trim().is_empty() || spec.name.contains('\n') {
         return bad("a job needs a name, on one line".into());
@@ -1302,7 +1402,14 @@ pub(crate) fn validate(spec: &ScheduleSpec) -> Result<(), ErrorInfo> {
         ));
     }
     if let ScheduleTime::Cron(cron) = &spec.when {
-        crontab(cron, &spec.timezone).map_err(|message| error(ErrorCode::BadRequest, message))?;
+        let times = CronTimes::new(cron, &spec.timezone)
+            .map_err(|message| error(ErrorCode::BadRequest, message))?;
+        // It looks four years ahead, so it finds a 29 February.
+        if times.next_after(now).is_err() {
+            return bad(format!(
+                "`{cron}` does not fire on any date in the next four years"
+            ));
+        }
     }
     if spec.deadline_secs == 0 {
         return bad("a job's deadline is at least a second".into());
@@ -1333,9 +1440,20 @@ pub(crate) fn fits(
     among(facts, owners, machines)
         && has_person(facts, work)
         && meets(facts, work.needs)
+        && takes(facts, work)
         && work
             .project_id
             .is_none_or(|project| facts.projects.contains(project))
+}
+
+/// Whether the host sends all `work` carries with its first prompt.
+fn takes(facts: &HostFacts, work: Work<'_>) -> bool {
+    let Carries { images, files } = work.carries;
+    (facts.placed_attachments || !(images || files))
+        && (!images
+            || work
+                .provider
+                .is_none_or(|provider| facts.image_providers.contains(provider)))
 }
 
 /// Whether the person `work` runs as, if any, is an owner or member of the host.
@@ -1414,6 +1532,16 @@ pub(crate) fn waiting<'a>(
             WaitReason::NoAccount,
             format!("no online machine{with} has a {provider} account"),
         );
+    }
+    let current = left.iter().any(|facts| facts.placed_attachments);
+    left.retain(|facts| takes(facts, work));
+    if left.is_empty() {
+        let message = if current {
+            format!("{provider} takes no images on the online machines{with}")
+        } else {
+            format!("update herder on the online machines{with}: theirs takes no images or files")
+        };
+        return (WaitReason::Needs, message);
     }
     (
         WaitReason::NoRoom,
@@ -1578,7 +1706,47 @@ mod tests {
             members: Vec::new(),
             max_permission: PermissionMode::FullAccess,
             always_on: true,
+            placed_attachments: true,
+            image_providers: vec![Provider::Claude],
         }
+    }
+
+    /// A session with images or files goes to no host that would leave them out, and says why
+    /// it waits; one of text alone still does.
+    #[test]
+    fn work_goes_only_to_hosts_that_take_what_it_carries() {
+        let project = project();
+        let carrying = |provider, images, files| Work {
+            carries: Carries { images, files },
+            ..work(Some(provider), &[], &project)
+        };
+        let current = facts(Some(50), 0);
+        let old = HostFacts {
+            placed_attachments: false,
+            image_providers: Vec::new(),
+            ..facts(Some(90), 0)
+        };
+        let blind = HostFacts {
+            image_providers: Vec::new(),
+            ..facts(Some(90), 0)
+        };
+        let owners = [alice()];
+        let on = |facts: &HostFacts, work| fits(facts, &owners, Machines::AlwaysOn, work);
+        let why = |facts: &HostFacts, work| waiting([facts], &owners, Machines::AlwaysOn, work);
+        let claude = Provider::Claude;
+        for (images, files) in [(true, false), (false, true), (true, true)] {
+            assert!(on(&current, carrying(&claude, images, files)));
+            assert!(!on(&old, carrying(&claude, images, files)));
+            let (reason, message) = why(&old, carrying(&claude, images, files));
+            assert_eq!(reason, WaitReason::Needs);
+            assert!(message.contains("update herder"), "{message}");
+        }
+        assert!(on(&old, carrying(&claude, false, false)));
+        assert!(on(&blind, carrying(&claude, false, true)));
+        assert!(!on(&blind, carrying(&claude, true, false)));
+        let (reason, message) = why(&blind, carrying(&claude, true, false));
+        assert_eq!(reason, WaitReason::Needs);
+        assert!(message.contains("takes no images"), "{message}");
     }
 
     fn work<'a>(
@@ -1591,6 +1759,7 @@ mod tests {
             provider,
             needs,
             person: None,
+            carries: Carries::default(),
         }
     }
 
@@ -1653,6 +1822,104 @@ mod tests {
         );
     }
 
+    /// The fires of `expr` in Vilnius from `from` up to `to`, as the hub's clock finds them.
+    fn fires(expr: &str, from: &str, to: &str) -> Vec<String> {
+        let (mut last, mut now, to) = (at(from), at(from), at(to));
+        let mut fires = Vec::new();
+        while now <= to {
+            if let Some(fire) = due_fire(&cron(expr), "Europe/Vilnius", Some(last), now).unwrap() {
+                assert_eq!(
+                    next_fire(&cron(expr), "Europe/Vilnius", last).unwrap(),
+                    Some(fire),
+                    "the next fire shown is the one that comes"
+                );
+                fires.push(fire.strftime("%d %H:%M").to_string());
+                last = fire;
+            }
+            now += SignedDuration::from_mins(10);
+        }
+        fires
+    }
+
+    /// On 2027-03-28 Vilnius goes from 03:00 to 04:00, at 01:00 UTC.
+    #[test]
+    fn a_job_in_the_hour_the_clocks_skip_fires_once_right_after() {
+        let fires = |expr| fires(expr, "2027-03-26T22:00:00Z", "2027-03-29T03:00:00Z");
+        assert_eq!(fires("0 3 * * *"), ["27 01:00", "28 01:00", "29 00:00"]);
+        assert_eq!(fires("30 3 * * *"), ["27 01:30", "28 01:00", "29 00:30"]);
+        assert_eq!(fires("0,30 3 28 * *"), ["28 01:00"], "once for the hour");
+        assert_eq!(fires("0 3,4 28 * *"), ["28 01:00"], "with the job's next");
+        assert_eq!(fires("30 2,4 28 * *"), ["28 00:30", "28 01:30"]);
+    }
+
+    /// On 2027-10-31 Vilnius goes from 04:00 back to 03:00, at 01:00 UTC.
+    #[test]
+    fn a_job_in_the_hour_the_clocks_repeat_fires_the_first_time_only() {
+        let fires = |expr| fires(expr, "2027-10-29T22:00:00Z", "2027-11-01T03:00:00Z");
+        assert_eq!(fires("0 3 * * *"), ["30 00:00", "31 00:00", "01 01:00"]);
+        assert_eq!(fires("0,30 3 31 * *"), ["31 00:00", "31 00:30"]);
+        assert_eq!(fires("30 2,4 31 * *"), ["30 23:30", "31 02:30"]);
+        assert_eq!(
+            next_fire(
+                &cron("30 3 * * *"),
+                "Europe/Vilnius",
+                at("2027-10-31T01:10:00Z")
+            )
+            .unwrap(),
+            Some(at("2027-11-01T01:30:00Z")),
+            "a job made in the repeated hour waits for the next day"
+        );
+    }
+
+    #[test]
+    fn a_hub_down_as_the_clocks_change_catches_up_the_latest_fire() {
+        let due = |last, now| {
+            due_fire(
+                &cron("0,30 3 * * *"),
+                "Europe/Vilnius",
+                Some(at(last)),
+                at(now),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            due("2027-03-27T01:30:00Z", "2027-03-28T09:00:00Z"),
+            Some(at("2027-03-28T01:00:00Z"))
+        );
+        assert_eq!(
+            due("2027-10-30T00:30:00Z", "2027-10-31T09:00:00Z"),
+            Some(at("2027-10-31T00:30:00Z"))
+        );
+    }
+
+    /// On 2027-10-03 Lord Howe goes from 02:00 to 02:30, at 15:30 UTC the day before.
+    #[test]
+    fn a_half_hour_change_skips_no_job() {
+        assert_eq!(
+            next_fire(
+                &cron("15 2 * * *"),
+                "Australia/Lord_Howe",
+                at("2027-10-02T00:00:00Z")
+            )
+            .unwrap(),
+            Some(at("2027-10-02T15:30:00Z"))
+        );
+    }
+
+    #[test]
+    fn an_hourly_job_follows_real_time_as_the_clocks_change() {
+        for expr in ["0 * * * *", "0 0-23/1 * * *", "0 0-11,12-23 * * *"] {
+            assert_eq!(
+                fires(expr, "2027-03-27T23:30:00Z", "2027-03-28T02:30:00Z"),
+                ["28 00:00", "28 01:00", "28 02:00"]
+            );
+            assert_eq!(
+                fires(expr, "2027-10-30T23:30:00Z", "2027-10-31T02:30:00Z"),
+                ["31 00:00", "31 01:00", "31 02:00"]
+            );
+        }
+    }
+
     #[test]
     fn a_one_shot_job_fires_once() {
         let once = ScheduleTime::At(at("2027-01-15T09:30:00Z"));
@@ -1702,7 +1969,15 @@ mod tests {
             needs: Vec::new(),
             deadline_secs: DEFAULT_SCHEDULE_DEADLINE_SECS,
         };
-        assert!(validate(&good).is_ok());
+        let now = at("2027-01-15T00:00:00Z");
+        assert!(validate(&good, now).is_ok());
+        let leap_day = ScheduleSpec {
+            when: cron("0 0 29 2 *"),
+            ..good.clone()
+        };
+        for now in ["2027-01-15T00:00:00Z", "2028-02-29T00:00:00Z"] {
+            assert!(validate(&leap_day, at(now)).is_ok(), "rare, but it fires");
+        }
         let refusals = [
             ScheduleSpec {
                 name: " ".into(),
@@ -1733,13 +2008,17 @@ mod tests {
                 ..good.clone()
             },
             ScheduleSpec {
+                when: cron("0 0 30 2 *"),
+                ..good.clone()
+            },
+            ScheduleSpec {
                 deadline_secs: 0,
                 ..good.clone()
             },
         ];
         for spec in refusals {
             assert_eq!(
-                validate(&spec).unwrap_err().code,
+                validate(&spec, now).unwrap_err().code,
                 ErrorCode::BadRequest,
                 "{spec:?}"
             );

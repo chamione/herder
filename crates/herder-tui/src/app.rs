@@ -620,6 +620,7 @@ impl App {
                     dialog.paste(&text);
                 } else if !self.paste_accounts(&text)
                     && !self.paste_link(&text)
+                    && !self.paste_field(&text)
                     && !self.paste_inbox(&text)
                 {
                     return self.paste(&text);
@@ -658,6 +659,30 @@ impl App {
                 Vec::new()
             }
         }
+    }
+
+    /// Inserts the first line of pasted text into the link prompt, or the switch picker's
+    /// search or model; whether one was open.
+    fn paste_field(&mut self, text: &str) -> bool {
+        // Terminals paste a line break as a lone `\r`, which `str::lines` keeps.
+        let line = text.trim().split(['\r', '\n']).next().unwrap_or("").trim();
+        if let Some(prompt) = &mut self.prs.prompt {
+            prompt.text.push_str(line);
+        } else if let Some(switch) = &mut self.switch {
+            if line.is_empty() {
+                return true;
+            }
+            switch.error = None;
+            if switch.editing {
+                switch.model.push_str(line);
+            } else {
+                switch.selected = 0;
+                switch.search.push_str(line);
+            }
+        } else {
+            return false;
+        }
+        true
     }
 
     /// Whether `msg` leaves every transcript as it is: time passing, the wheel, and keys
@@ -1765,5 +1790,30 @@ mod tests {
         let (primary, _) = app.primary(&key("h1", "s3")).unwrap();
         assert_eq!(primary, key("h1", "s2"));
         assert!(app.primary(&key("h1", "s2")).is_none());
+    }
+
+    #[test]
+    fn a_paste_goes_into_the_switch_pickers_field() {
+        let mut app = fake::tree();
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.focus, Focus::Composer);
+        app.update(Msg::Key(KeyEvent::new(
+            KeyCode::Char('x'),
+            KeyModifiers::CONTROL,
+        )));
+        press(&mut app, KeyCode::Char('s'));
+        // Pasting only an image comes as no text: the cursor stays.
+        app.switch.as_mut().unwrap().selected = 1;
+        app.update(Msg::Paste(String::new()));
+        assert_eq!(app.switch.as_ref().unwrap().selected, 1);
+        app.update(Msg::Paste(" work\rignored".into()));
+        press(&mut app, KeyCode::Tab);
+        app.update(Msg::Paste("claude-sonnet\n".into()));
+        let switch = app.switch.as_ref().unwrap();
+        assert_eq!(
+            (switch.search.as_str(), switch.model.as_str()),
+            ("work", "claude-sonnet")
+        );
+        assert!(app.compose.editor.is_empty());
     }
 }

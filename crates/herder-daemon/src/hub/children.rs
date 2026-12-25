@@ -27,7 +27,7 @@ use herder_protocol::{
 };
 use tracing::{debug, info};
 
-use super::schedules::{OFF, Schedules, Unplaced, Work};
+use super::schedules::{Carries, OFF, Schedules, Unplaced, Work};
 use super::{HubStore, blocking};
 
 /// Seconds a primary's host is told to wait when no host can take its child now, or the
@@ -172,6 +172,7 @@ impl Children {
             provider: Some(&spawn.provider),
             needs: &spawn.needs,
             person: None,
+            carries: Carries::default(),
         };
         let target = match self.schedules.place_now(work, host) {
             Ok(target) => target,

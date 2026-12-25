@@ -792,6 +792,36 @@ async fn owners_add_projects_and_set_their_settings_into_the_config_file() {
     task.await.unwrap();
 }
 
+#[test]
+fn clones_added_at_once_are_all_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("daemon.toml");
+    let icons = tmp.path().join("icons");
+    let overrides = Overrides::new(file.clone(), icons, ProjectsConfig::default());
+    let origin = "[remote \"origin\"]\n\turl = git@github.com:org/app.git\n";
+    let clones: Vec<PathBuf> = (0..8).map(|n| tmp.path().join(format!("app{n}"))).collect();
+    for clone in &clones {
+        git_repo(clone, origin);
+    }
+    // Adds that overlap go wrong only at times, hence the rounds.
+    for _ in 0..20 {
+        fs::write(
+            &file,
+            "[[project]]\nremotes = [\"https://github.com/org/other\"]\n\n\
+             [[project]]\nremotes = [\"https://github.com/org/app\"]\n",
+        )
+        .unwrap();
+        std::thread::scope(|scope| {
+            for clone in &clones {
+                scope.spawn(|| overrides.add(&host(), clone).unwrap());
+            }
+        });
+        let mut listed = overrides.config().entries[1].paths.clone();
+        listed.sort();
+        assert_eq!(listed, clones);
+    }
+}
+
 #[tokio::test]
 async fn owners_remove_projects_without_live_sessions_and_keep_their_clones() {
     let tmp = tempfile::tempdir().unwrap();

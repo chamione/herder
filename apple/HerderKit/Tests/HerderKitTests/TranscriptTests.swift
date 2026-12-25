@@ -512,6 +512,22 @@ struct DefaultAccountTests {
         #expect(Transcript.summary(calls("WebFetch", ["u"])) == "Fetched 1 page")
     }
 
+    /// Of two queued messages with the same words, the one journaled is off the queue.
+    @Test func aQueuedMessageIsTakenByItsIdNotItsWords() {
+        var script = Script()
+        var model = script.model([.turnStarted(turnId: "t1")])
+        let queue = ["p1", "p2"].map {
+            QueuedPrompt(promptId: $0, text: "continue", images: 0, by: "sample", agentMessage: nil)
+        }
+        let head = model.lastSeq
+        #expect(model.untaken(queue, since: head) == queue)
+        model.apply(SessionUpdate(events: [script.event(.itemAdded(item: Item(
+            agentMessage: nil, parentCallId: nil, id: "p2", turnId: "t2",
+            body: .userMessage(text: "continue", attachments: []))))], streaming: []))
+        #expect(model.untaken(queue, since: head).map(\.promptId) == ["p1"])
+        #expect(model.untaken(queue, since: model.lastSeq) == queue)
+    }
+
     @Test func onlyTheQueuedCopyOfADeliveredMessageSettlesIt() {
         var model = SessionModel(key: SessionKey(hostId: "h", sessionId: "s"))
         model.turn = "t1"

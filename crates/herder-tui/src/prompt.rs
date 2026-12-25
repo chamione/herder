@@ -404,13 +404,16 @@ impl App {
 
     /// Inserts a paste into the prompt; a long one as `[pasted ~N lines]`.
     pub(crate) fn paste_prompt(&mut self, text: &str) {
-        let text = text.replace("\r\n", "\n");
+        self.compose.recall = None;
+        // Terminals send a pasted line break as a lone `\r`.
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let lines = text.lines().count();
         if lines < PASTE_LINES && text.chars().count() <= PASTE_CHARS {
             self.compose.editor.insert_str(text);
             return;
         }
-        let mut token = format!("[pasted ~{lines} lines]");
+        let unit = if lines == 1 { "line" } else { "lines" };
+        let mut token = format!("[pasted ~{lines} {unit}]");
         let same = self
             .compose
             .pastes
@@ -418,7 +421,7 @@ impl App {
             .filter(|(known, _)| known.starts_with(token.trim_end_matches(']')))
             .count();
         if same > 0 {
-            token = format!("[pasted ~{lines} lines #{}]", same + 1);
+            token = format!("[pasted ~{lines} {unit} #{}]", same + 1);
         }
         self.compose.editor.insert_str(&token);
         self.compose.pastes.push((token, text));
@@ -941,6 +944,69 @@ mod tests {
         // A short one goes in as it is.
         app.update(Msg::Paste("short".into()));
         assert_eq!(text(&app), "short");
+    }
+
+    #[test]
+    fn a_paste_keeps_line_breaks_a_terminal_sends_as_carriage_returns() {
+        let mut app = writing(vec![]);
+        app.update(Msg::Paste("a\rb".into()));
+        assert_eq!(app.compose.editor.lines(), ["a", "b"]);
+        app.compose.clear();
+        app.update(Msg::Paste("a\rb\r\nc\nd".into()));
+        assert_eq!(text(&app), "[pasted ~4 lines]");
+        assert_eq!(app.expand_pastes(&text(&app)), "a\nb\nc\nd");
+    }
+
+    #[test]
+    fn a_long_one_line_paste_collapses_to_one_line() {
+        let mut app = writing(vec![]);
+        let (first, second) = ("a".repeat(151), "b".repeat(151));
+        app.update(Msg::Paste(first.clone()));
+        app.update(Msg::Paste(second.clone()));
+        assert_eq!(text(&app), "[pasted ~1 line][pasted ~1 line #2]");
+        assert_eq!(app.expand_pastes(&text(&app)), first + &second);
+    }
+
+    #[test]
+    fn down_keeps_a_recalled_prompt_edited_by_a_paste_or_a_new_line() {
+        let mut app = writing(vec![]);
+        type_text(&mut app, "one");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Up);
+        app.update(Msg::Paste(" more".into()));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(text(&app), "one more");
+
+        app.compose.clear();
+        press(&mut app, KeyCode::Up);
+        app.update(Msg::Key(KeyEvent::new(
+            KeyCode::Char('j'),
+            KeyModifiers::CONTROL,
+        )));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(text(&app), "one\n");
+    }
+
+    #[test]
+    fn a_command_takes_a_collapsed_paste_in_full() {
+        let mut app = writing(vec![]);
+        type_text(&mut app, "/rename ");
+        app.update(Msg::Paste("t".repeat(151)));
+        // Too long for a title: refused, not renamed to the paste's placeholder.
+        assert_eq!(press(&mut app, KeyCode::Enter), []);
+        assert!(app.compose.errors[&key("h1", "s2")].contains("a title is one line"));
+        assert_eq!(text(&app), "/rename [pasted ~1 line]");
+
+        app.compose.clear();
+        type_text(&mut app, "/rename ");
+        app.update(Msg::Paste("Health\n\n\n".into()));
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            [on_s2(CommandBody::RenameSession {
+                session_id: SessionId::new("s2"),
+                title: "Health".into(),
+            })]
+        );
     }
 
     #[test]

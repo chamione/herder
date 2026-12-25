@@ -593,7 +593,7 @@ public final class Fleet {
         }
         for machine in machines {
             for head in machine.sessions where !head.queue.isEmpty {
-                settle(SessionKey(hostId: machine.hostId, sessionId: head.sessionId), head.queue, head: head.headSeq)
+                settle(SessionKey(hostId: machine.hostId, sessionId: head.sessionId))
             }
         }
         // A copy another copy stands for is not followed: a hub's copy of every session would
@@ -688,8 +688,7 @@ public final class Fleet {
         }
         observe(key, before: before.status, wasLoaded: before.loaded)
         // A fold that caught up with its machine hands what it queued over to the tray.
-        let queue = queue(of: key)
-        if !queue.isEmpty { settle(key, queue, head: head(of: key)) }
+        settle(key)
         // The request lists show it at once too.
         if urgent { refreshLists() }
         return true
@@ -1040,7 +1039,7 @@ public final class Fleet {
             if let index = outbox.firstIndex(where: { $0.id == outgoing.id }) { outbox[index].state = state }
         }
         // The queue may have listed it before the machine answered.
-        settle(key, queue(of: key), head: head(of: key))
+        settle(key)
     }
 
     /// Sends a reply typed or dictated in a notification to `key`'s session, as `submit`
@@ -1075,24 +1074,31 @@ public final class Fleet {
     }
 
     /// Hands what was sent to `key` over to its machine's queue, on each copy; see
-    /// `SessionModel.settle`.
-    private func settle(_ key: SessionKey, _ queue: [QueuedPrompt], head: UInt64) {
-        guard let settled = boxes[key].map({ box in
-            let before = Set(box.model.outbox.map(\.id))
-            change(key) { $0.settle(queue, head: head) }
-            return before.subtracting(box.model.outbox.map(\.id))
-        }), !settled.isEmpty else { return }
+    /// `SessionModel.settle`. The copy a view shows tells, as the furthest along.
+    private func settle(_ key: SessionKey) {
+        let source = source(for: key)
+        guard let box = boxes[source], !box.model.outbox.isEmpty, let head = hostHead(of: key),
+              !head.queue.isEmpty else { return }
+        let before = Set(box.model.outbox.map(\.id))
+        change(source) { $0.settle($0.untaken(head.queue, since: head.headSeq), head: head.headSeq) }
+        let settled = before.subtracting(box.model.outbox.map(\.id))
+        guard !settled.isEmpty else { return }
         changeOutbox(of: key) { $0.removeAll { settled.contains($0.id) } }
     }
 
-    /// The journal's last event as `key`'s machine lists it.
-    private func head(of key: SessionKey) -> UInt64 {
-        current.first { $0.hostId == key.hostId }?.sessions.first { $0.sessionId == key.sessionId }?.headSeq ?? 0
+    /// `key`'s session as the host that runs it lists it, or last did.
+    private func hostHead(of key: SessionKey) -> SessionHead? {
+        let origin = origin(of: key)
+        return liveMachines.first { $0.hostId == origin.hostId }?.sessions.first { $0.sessionId == origin.sessionId }
     }
 
-    /// The prompts waiting in a session's queue on its machine, in the order they will run.
+    /// The prompts waiting in a session's queue on its machine, in the order they will run: the
+    /// same whichever copy of it `key` is. A hub lists none, so while the session shows from
+    /// there it is what its host last listed, less what the session took since: it neither
+    /// empties nor goes back to the transcript as the connections drop and come back.
     func queue(of key: SessionKey) -> [QueuedPrompt] {
-        liveMachines.first { $0.hostId == key.hostId }?.sessions.first { $0.sessionId == key.sessionId }?.queue ?? []
+        guard let head = hostHead(of: key) else { return [] }
+        return session(key)?.untaken(head.queue, since: head.headSeq) ?? head.queue
     }
 
     /// Drops a queued prompt without running it.
@@ -1116,10 +1122,11 @@ public final class Fleet {
         await editQueue(.mergeQueued(sessionId: key.sessionId, promptIds: promptIds), of: key)
     }
 
-    /// Sends a queue edit; a prompt that started meanwhile is refused as such.
+    /// Sends a queue edit to the host that runs the session, as a hub refuses it; a prompt that
+    /// started meanwhile is refused as such.
     private func editQueue(_ command: CommandBody, of key: SessionKey) async {
         do {
-            _ = try await client.send(hostId: key.hostId, command: command)
+            try await deliver(command, about: key)
             refusals[key] = nil
         } catch HerderError.Rejected(let info) where info.code == .conflict {
             refusals[key] = "That message has already started."

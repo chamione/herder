@@ -14,8 +14,8 @@ use herder_protocol::{
     Cursor, DaemonSettings, DeviceId, ErrorCode, ErrorInfo, Event, EventBody, HostId, Item,
     ItemBody, ItemId, LATEST_EVENTS, LATEST_EVENTS_BYTES, LeftoverDecision, MAX_MESSAGE_BYTES,
     NewPerson, PROTOCOL_VERSION, PasskeyAssertion, PasskeyChallenge, PasskeyCreation, PasskeyKey,
-    PermissionMode, PersonId, PersonPasskey, Provider, Role, Seq, ServerHello, ServerMessage,
-    SessionHead, SessionId, SignIn, Terminal, TerminalPurpose, TurnId, UserId,
+    PermissionMode, PersonId, PersonPasskey, ProjectId, Provider, Role, Seq, ServerHello,
+    ServerMessage, SessionHead, SessionId, SignIn, Terminal, TerminalPurpose, TurnId, UserId,
 };
 use herder_store::{NewEvent, Store};
 use rustls::pki_types::ServerName;
@@ -138,6 +138,9 @@ impl Backend for TestBackend {
             CommandBody::ListDirectory { path } => Ok(CommandResult::Directory {
                 path,
                 entries: Vec::new(),
+            }),
+            CommandBody::CloneProject { .. } => Ok(CommandResult::ProjectAdded {
+                project_id: ProjectId::new("github.com/org/app"),
             }),
             CommandBody::GetProjectIcon { .. } => Ok(CommandResult::ProjectIcon {
                 icon: "ab".into(),
@@ -1069,6 +1072,95 @@ async fn a_ping_is_answered_while_a_command_is_applied() {
         client.recv().await,
         ServerMessage::Synced { token: "t".into() }
     );
+}
+
+fn clone_of_app() -> CommandBody {
+    CommandBody::CloneProject {
+        url: "org/app".into(),
+        path: None,
+    }
+}
+
+/// `body` as the command `id`.
+fn command(id: &str, body: CommandBody) -> ClientMessage {
+    ClientMessage::Command(Command {
+        id: CommandId::new(id),
+        body,
+        trace: None,
+    })
+}
+
+/// A clone or a `compose_down` takes minutes; what the client sends after it does not wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn other_messages_are_answered_while_a_long_command_runs() {
+    let down = CommandBody::ComposeDown {
+        session_id: SessionId::new("s1"),
+        project: "app".into(),
+    };
+    for long in [clone_of_app(), down] {
+        let daemon = Daemon::start().await;
+        let mut client = daemon.client().await;
+        client.hello(Vec::new()).await;
+        let busy = daemon.busy.write().await;
+        client.send(&command("long", long)).await;
+        client.send(&command("c1", CommandBody::ListPeople)).await;
+        // The first answer, while the backend still holds the long command.
+        assert!(matches!(
+            client.recv().await,
+            ServerMessage::CommandAccepted { command_id, .. } if command_id == CommandId::new("c1")
+        ));
+        assert_eq!(daemon.commands.load(Ordering::SeqCst), 0);
+        drop(busy);
+        answer_to(&mut client, "long").await;
+        assert_eq!(daemon.commands.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_command_resent_on_the_next_connection_runs_once() {
+    let daemon = Daemon::start().await;
+    let busy = daemon.busy.write().await;
+    let mut client = daemon.client().await;
+    client.hello(Vec::new()).await;
+    client.send(&command("long", clone_of_app())).await;
+    // Answered, so the clone before it was taken up.
+    client.answer("c1", CommandBody::ListPeople).await;
+    drop(client);
+
+    let mut client = daemon.client().await;
+    client.hello(Vec::new()).await;
+    client.send(&command("long", clone_of_app())).await;
+    client.answer("c2", CommandBody::ListPeople).await;
+    drop(busy);
+    assert!(matches!(
+        answer_to(&mut client, "long").await,
+        ServerMessage::CommandAccepted {
+            result: CommandResult::ProjectAdded { .. },
+            ..
+        }
+    ));
+    assert_eq!(daemon.commands.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connection_runs_only_so_many_long_commands_at_once() {
+    let daemon = Daemon::start().await;
+    let mut client = daemon.client().await;
+    client.hello(Vec::new()).await;
+    let busy = daemon.busy.write().await;
+    for n in 0..super::conn::LONG_COMMANDS {
+        client
+            .send(&command(&format!("long{n}"), clone_of_app()))
+            .await;
+    }
+    client.answer("c1", CommandBody::ListPeople).await;
+    // One more waits for its turn, and what follows it too.
+    client.send(&command("more", clone_of_app())).await;
+    client.send(&command("c2", CommandBody::ListPeople)).await;
+    let early = tokio::time::timeout(Duration::from_millis(300), client.recv()).await;
+    assert!(early.is_err(), "{early:?}");
+    drop(busy);
+    answer_to(&mut client, "c2").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

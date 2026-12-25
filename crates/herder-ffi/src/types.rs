@@ -2313,6 +2313,10 @@ pub struct PlacementSpec {
     pub permission_mode: Option<PermissionMode>,
     pub needs: Vec<Need>,
     pub prompt: Option<String>,
+    #[uniffi(default)]
+    pub images: Vec<Image>,
+    #[uniffi(default)]
+    pub files: Vec<PromptFile>,
 }
 
 #[uniffi::remote(Record)]

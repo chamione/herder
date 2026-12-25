@@ -1177,6 +1177,8 @@ impl DraftPage {
                 permission_mode: state.mode,
                 needs: Vec::new(),
                 prompt: Some(prompt.clone()),
+                images: Vec::new(),
+                files: Vec::new(),
             };
             (hub.host_id.clone(), spec, sender)
         };

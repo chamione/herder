@@ -32,7 +32,7 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -113,6 +113,8 @@ pub struct Overrides {
     icons: PathBuf,
     config: RwLock<ProjectsConfig>,
     changed: Notify,
+    /// Held while an edit runs ([`Self::edit`]).
+    editing: Mutex<()>,
 }
 
 impl Overrides {
@@ -124,6 +126,7 @@ impl Overrides {
             icons,
             config: RwLock::new(config),
             changed: Notify::new(),
+            editing: Mutex::new(()),
         }
     }
 
@@ -177,6 +180,7 @@ impl Overrides {
     /// adds it to the paths of the entry its remote already belongs to, else to a new entry;
     /// nothing when an entry lists it already. Returns its project. Blocks on the file system.
     pub fn add(&self, host: &HostId, repo: &Path) -> anyhow::Result<ProjectId> {
+        let _editing = self.edit();
         let current = crate::config::read_projects(&self.file)?;
         let entries = &current.entries;
         let declared = entries
@@ -215,6 +219,7 @@ impl Overrides {
             .map(str::trim)
             .filter(|name| !name.is_empty() && *name != default_name(&project.project_id))
             .map(str::to_owned);
+        let _editing = self.edit();
         let current = crate::config::read_projects(&self.file)?;
         let clone = project
             .paths
@@ -234,6 +239,7 @@ impl Overrides {
         &self,
         replaced: &std::collections::BTreeMap<AccountId, AccountId>,
     ) -> anyhow::Result<()> {
+        let _editing = self.edit();
         let config = crate::config::use_hub_accounts(&self.file, replaced)?;
         self.replace(config);
         Ok(())
@@ -244,6 +250,7 @@ impl Overrides {
     /// Nothing on disk but the config file changes. Blocks on the file system.
     pub fn remove(&self, project: &Project) -> anyhow::Result<()> {
         let clones: Vec<PathBuf> = project.paths.iter().map(PathBuf::from).collect();
+        let _editing = self.edit();
         let config = crate::config::remove_project(&self.file, &clones)?;
         self.replace(config);
         Ok(())
@@ -255,6 +262,12 @@ impl Overrides {
         icon::upload(&self.icons, project, icon)?;
         self.changed.notify_one();
         Ok(())
+    }
+
+    /// Held from reading the entries until the edited ones replace them, so that an edit finds
+    /// the entry it picked where it was.
+    fn edit(&self) -> MutexGuard<'_, ()> {
+        self.editing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn replace(&self, config: ProjectsConfig) {

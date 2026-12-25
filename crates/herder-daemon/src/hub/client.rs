@@ -5,8 +5,11 @@
 //! protocol: hello, then `sync`, which the hub answers once the lists are sent. Nothing is
 //! subscribed. A host never reads other hosts' journals.
 
+use std::io;
 use std::net::SocketAddr;
-use std::sync::{Arc, LazyLock};
+use std::pin::Pin;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::task::{Context as TaskContext, Poll, ready};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -17,7 +20,9 @@ use herder_protocol::{
     SessionHead,
 };
 use rustls::pki_types::ServerName;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::WebSocketStream;
@@ -32,7 +37,75 @@ use crate::config::HubConfig;
 use crate::ws::tunnel::{self, Frames, Io};
 
 /// A connection to the hub.
-pub(super) type Ws = WebSocketStream<TlsStream<Box<dyn Io>>>;
+pub(super) type Ws = WebSocketStream<TlsStream<Heard>>;
+
+/// The byte stream to the hub, noting when bytes last came. A large message takes a slow
+/// link long to bring, and shows as a frame only once it is whole.
+pub(super) struct Heard {
+    io: Box<dyn Io>,
+    last: LastHeard,
+}
+
+/// When bytes last came from the hub.
+#[derive(Clone)]
+pub(super) struct LastHeard(Arc<Mutex<Instant>>);
+
+impl LastHeard {
+    /// Of the connection `ws`.
+    pub(super) fn of(ws: &Ws) -> Self {
+        ws.get_ref().get_ref().0.last.clone()
+    }
+
+    pub(super) fn at(&self) -> Instant {
+        // One assignment changes it, so a poisoned one is whole.
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl AsyncRead for Heard {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        ready!(Pin::new(&mut self.io).poll_read(cx, buf))?;
+        if buf.filled().len() > before {
+            *self.last.0.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Heard {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
 
 /// Outer TLS, for a hub behind a `wss://` tunnel: the public web PKI, as a browser checks
 /// it. The hub's own certificate is pinned inside.
@@ -132,6 +205,10 @@ async fn upgrade(
 ) -> Result<(Ws, SocketAddr)> {
     // The certificate is pinned by fingerprint, so the name is never checked.
     let name = ServerName::try_from("herder").context("the TLS server name")?;
+    let stream = Heard {
+        io: stream,
+        last: LastHeard(Arc::new(Mutex::new(Instant::now()))),
+    };
     let tls = connector.connect(name, stream).await.context("TLS")?;
     // The hub reads only the path of the URL.
     let request = format!("wss://herder{path}").into_client_request()?;

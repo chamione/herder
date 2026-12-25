@@ -1390,6 +1390,26 @@ fn a_fleet_link_signs_in_to_its_hub_through_the_pass_it_carries() {
     );
 }
 
+/// A test's window starts with no machine an earlier test's sign-in left, as tests share a
+/// process under `cargo test`.
+#[gtk::test]
+fn a_new_window_lists_no_sign_in_an_earlier_test_left() {
+    adw::init().expect("libadwaita initializes");
+    let left = herder_client_core::FleetMachine {
+        name: Some("home-hub".to_owned()),
+        ..herder_client_core::FleetMachine::at(vec!["10.0.9.8:7447".to_owned()], "aa".repeat(32))
+    };
+    crate::machines::Left::here().keep(&[left], &[]);
+    let window = MainWindow::new(None);
+    window.set_ops(Rc::new(FakeOps(Rc::default(), Rc::default())));
+    window.show_machines(&two_hubs());
+    window.pick_for_test(crate::lists::Section::Hub);
+    window.root().present();
+    settle(Duration::from_millis(50));
+    let texts = window.hub_texts();
+    assert!(!has(&texts, "Not signed in"), "{texts:?}");
+}
+
 /// A machine the hub lists that this device isn't signed in to shows on Overview too, with
 /// its Sign in, not only under Machines.
 #[gtk::test]
@@ -5695,6 +5715,58 @@ fn scheduled_jobs_is_a_row_of_integrations_turned_on_and_off() {
             .iter()
             .any(|(_, command)| *command == CommandBody::SetScheduledJobs { enabled: false })
     );
+}
+
+/// Goes back from Integrations' open page, and waits for its buttons to be freed, whose
+/// handlers hold the page: the timer that asks the hub again ends once they are.
+fn back_frees_the_page(window: &MainWindow) {
+    let held: Vec<glib::WeakRef<gtk::Button>> = {
+        let page = window
+            .integrations_page_for_test()
+            .expect("Integrations' open page");
+        let mut buttons: Vec<gtk::Button> = Vec::new();
+        crate::window::find_all_for_test(page.upcast_ref(), &mut buttons);
+        buttons.iter().map(|button| button.downgrade()).collect()
+    };
+    // The header's Reload and at least one in the column.
+    assert!(held.len() > 1, "the page's buttons: {}", held.len());
+    window.integrations_back_for_test();
+    until("the page's buttons to be freed", || {
+        held.iter().all(|button| button.upgrade().is_none())
+    });
+}
+
+#[gtk::test]
+fn a_jobs_page_and_the_jobs_list_are_freed_on_going_back() {
+    let (window, _) = jobs_window();
+    window.open_jobs_for_test(&HostId::new("home-hub"));
+    until("the 24/7 machines", || {
+        has(&window.integrations_texts(), "Nightly fixes")
+            && window.integrations_row("devbox").is_some()
+    });
+    activate_jobs_row(&window, "Nightly fixes");
+    until("the job", || has(&window.integrations_texts(), "Run now"));
+    back_frees_the_page(&window);
+    // The list is still there, and still redraws.
+    press(&window, "Turn off");
+    until("the setup", || {
+        has(&window.integrations_texts(), "Off on home-hub")
+    });
+    press(&window, "Turn on");
+    until("the jobs again", || {
+        has(&window.integrations_texts(), "Nightly fixes")
+    });
+    back_frees_the_page(&window);
+}
+
+#[gtk::test]
+fn a_trackers_page_is_freed_on_going_back() {
+    let (window, _, _) = trackers_window();
+    window.open_tracker_for_test(&HostId::new("home-hub"), herder_protocol::Tracker::Basecamp);
+    until("the page", || {
+        has(&window.integrations_texts(), "Ada Admin")
+    });
+    back_frees_the_page(&window);
 }
 
 /// Whether Integrations' open page has no checkbox: Scheduled jobs ticks no machine.

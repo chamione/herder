@@ -62,6 +62,9 @@ jobs:
           manifest-path: linux/packaging/flatpak/sh.herder.Herder.yml
           bundle: sh.herder.Herder.flatpak
           cache-key: flatpak-builder-${{ hashFiles('Cargo.lock') }}
+          # Saved from main alone, as PRs restore main's: a PR's own entry, about 116 MB, counts
+          # against GitHub's 10 GB of Actions cache.
+          save-cache: ${{ github.event_name == 'push' }}
           # As Flathub builds it, so the repo lint passes: the screenshots go into the repo
           # under Flathub's media URL. Release bundles keep the upstream URLs instead.
           mirror-screenshots-url: https://dl.flathub.org/media

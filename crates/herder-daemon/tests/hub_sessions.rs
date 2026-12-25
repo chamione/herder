@@ -15,7 +15,9 @@ use herder_client_core::Client as HubClient;
 use herder_daemon::auth::{Auth, PAIRING_TTL, authenticator};
 use herder_daemon::config::{HubConfig, HubWorkConfig, Retention};
 use herder_daemon::hub::route::HubRoute;
-use herder_daemon::hub::{HubStore, LIVENESS_TIMEOUT, Replicator, Server, WakeOnEvent};
+use herder_daemon::hub::{
+    HostSecrets, HubStore, LIVENESS_TIMEOUT, Replicator, Server, WakeOnEvent,
+};
 use herder_daemon::mcp;
 use herder_daemon::session::hub_work::{HubWork, Platform};
 use herder_daemon::session::{
@@ -211,10 +213,14 @@ impl Hub {
     }
 }
 
-struct Quiet;
+struct Quiet(Arc<tokio::sync::Mutex<()>>);
 
 impl EventSink for Quiet {
-    fn event(&self, _: &Event) {}
+    /// Runs under the journal's lock, so whoever holds the mutex holds the journal up, as a
+    /// slow disk does.
+    fn event(&self, _: &Event) {
+        drop(self.0.blocking_lock());
+    }
     fn snapshot(&self, _: &SessionId, _: &Item) {}
     fn delta(&self, _: &SessionId, _: &ItemId, _: &str) {}
     fn sessions_changed(&self, _: &[herder_protocol::SessionHead]) {}
@@ -262,6 +268,10 @@ struct Daemon {
     data_dir: PathBuf,
     auth: Arc<Auth>,
     shutdown: CancellationToken,
+    /// Where the host says why its hub connection last failed.
+    secrets: Arc<HostSecrets>,
+    /// Locked, it blocks the journal from the next event on.
+    journal_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Daemon {
@@ -292,8 +302,10 @@ impl Daemon {
             },
         );
         let changed = Arc::new(Notify::new());
+        let journal_gate = Arc::default();
+        let secrets = Arc::new(HostSecrets::default());
         let sink = Arc::new(WakeOnEvent {
-            next: Arc::new(Quiet) as Arc<dyn EventSink>,
+            next: Arc::new(Quiet(Arc::clone(&journal_gate))) as Arc<dyn EventSink>,
             notify: Arc::clone(&changed),
         });
         let setup = Setup {
@@ -357,7 +369,7 @@ impl Daemon {
                 },
                 sessions: sessions.clone(),
                 changed,
-                secrets: Arc::default(),
+                secrets: Arc::clone(&secrets),
                 commands: Arc::default(),
                 relayed: Arc::default(),
                 route: HubRoute::new(dir.to_owned(), None),
@@ -369,6 +381,8 @@ impl Daemon {
             data_dir,
             auth,
             shutdown,
+            secrets,
+            journal_gate,
         }
     }
 
@@ -788,4 +802,42 @@ async fn without_a_hub_both_tools_stay_on_this_machine() {
         )
         .await;
     assert_eq!(missing["code"], "not_found", "{missing}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_busy_journal_does_not_drop_the_hub_connection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = Hub::start(&tmp.path().join("hub"), &[]).await;
+    let config = hub.host_config("linux-box");
+    let linux = Daemon::start(&tmp.path().join("linux"), "linux-box", &[], Some(config)).await;
+    let session_id = linux.session("alice", PermissionMode::Ask).await;
+    hub.online(&["linux-box"]).await;
+
+    let held = linux.journal_gate.lock().await;
+    let (sessions, by) = (linux.sessions.clone(), linux.user("alice"));
+    let switch = CommandBody::SetModel {
+        session_id,
+        model: "other".into(),
+    };
+    let writing = tokio::spawn(async move { sessions.handle(by, switch).await });
+    // The write holds the journal: reads wait.
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    while tokio::time::timeout(Duration::from_millis(500), linux.sessions.sessions())
+        .await
+        .is_ok()
+    {
+        assert!(tokio::time::Instant::now() < deadline, "never held up");
+    }
+    // Longer than a keepalive and the 15 s of silence after which a host gives the hub up.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(21);
+    while tokio::time::Instant::now() < deadline {
+        let link = linux.secrets.hub_account_missing("main");
+        assert!(
+            !link.contains("has not answered"),
+            "the host gave up a hub that answers"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    drop(held);
+    writing.await.unwrap().unwrap();
 }

@@ -346,7 +346,10 @@ impl App {
                 self.compose.recall = None;
                 return self.list_wanted();
             }
-            Act::Newline => self.compose.editor.insert_newline(),
+            Act::Newline => {
+                self.compose.editor.insert_newline();
+                self.compose.recall = None;
+            }
             Act::Completion(step) => self.move_completion(isize::from(step)),
             Act::Complete => return self.accept_completion(),
             Act::HidePopup => {
@@ -710,7 +713,7 @@ impl App {
         }
         // A `/command` runs; `//` sends a literal `/`.
         if typed.starts_with('/') && !typed.starts_with("//") {
-            return match self.slash(Some(&key), &typed) {
+            return match self.slash(Some(&key), &self.expand_pastes(&typed)) {
                 Ok(effects) => {
                     self.compose.clear();
                     self.compose.errors.remove(&key);

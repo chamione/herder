@@ -371,7 +371,8 @@ struct PageState {
 // screen: tracker
 #[derive(Clone)]
 pub struct TrackerPage {
-    root: gtk::Box,
+    /// Weak, as the buttons in it hold the page: it goes with its place in the navigation.
+    root: glib::WeakRef<gtk::Box>,
     context: Rc<Context>,
     state: Rc<RefCell<PageState>>,
 }
@@ -385,7 +386,7 @@ impl TrackerPage {
         root.set_margin_start(12);
         root.set_margin_end(12);
         let page = Self {
-            root,
+            root: root.downgrade(),
             context: Rc::new(context),
             state: Rc::default(),
         };
@@ -401,12 +402,7 @@ impl TrackerPage {
         view.set_content(Some(
             &gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
-                .child(
-                    &adw::Clamp::builder()
-                        .maximum_size(920)
-                        .child(&page.root)
-                        .build(),
-                )
+                .child(&adw::Clamp::builder().maximum_size(920).child(&root).build())
                 .build(),
         ));
         page.context.nav.push(
@@ -418,10 +414,9 @@ impl TrackerPage {
         );
         page.redraw();
         page.reload();
-        let weak = page.root.downgrade();
         let polled = page.clone();
         glib::timeout_add_local(POLL, move || {
-            let Some(root) = weak.upgrade() else {
+            let Some(root) = polled.root.upgrade() else {
                 return glib::ControlFlow::Break;
             };
             if root.is_mapped() {
@@ -586,20 +581,22 @@ impl TrackerPage {
     }
 
     fn redraw(&self) {
-        clear(&self.root);
+        let Some(root) = self.root.upgrade() else {
+            return;
+        };
+        clear(&root);
         let tracker = name(self.context.tracker);
         let hub = &self.context.hub_name;
         let state = self.state.borrow();
         let integration = match state.integration.clone() {
             None => {
-                self.root.append(&heading(tracker, &format!("on {hub}")));
-                self.root
-                    .append(&gtk::Spinner::builder().spinning(true).build());
+                root.append(&heading(tracker, &format!("on {hub}")));
+                root.append(&gtk::Spinner::builder().spinning(true).build());
                 return;
             }
             Some(Load::Failed(why)) => {
-                self.root.append(&heading(tracker, &format!("on {hub}")));
-                self.root.append(&design::callout(
+                root.append(&heading(tracker, &format!("on {hub}")));
+                root.append(&design::callout(
                     Tone::Danger,
                     &format!("Couldn’t read {tracker} on {hub}"),
                     &why,
@@ -611,30 +608,29 @@ impl TrackerPage {
         };
         drop(state);
         if !integration.enabled {
-            self.setup();
+            self.setup(&root);
             return;
         }
         let stands = HubTracker::stands(&integration);
-        self.root
-            .append(&heading(tracker, &format!("{} · on {hub}", stands.label())));
+        root.append(&heading(tracker, &format!("{} · on {hub}", stands.label())));
         if let Some(error) = &integration.error {
-            self.root.append(&design::callout(
+            root.append(&design::callout(
                 Tone::Warning,
                 &format!("The hub’s last check of {tracker} failed"),
                 &format!("{error}. It tries again within a minute."),
                 &[],
             ));
         }
-        self.notices();
-        self.root.append(
+        self.notices(&root);
+        root.append(
             &self.connection_group(ConnectionScope::Yours, integration.your_connection.as_ref()),
         );
-        self.root.append(&self.connection_group(
+        root.append(&self.connection_group(
             ConnectionScope::Project,
             integration.project_connection.as_ref(),
         ));
         if self.context.owned {
-            self.root.append(&self.app_guide());
+            root.append(&self.app_guide());
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
             let said = caption(&format!(
                 "Turning it off stops finding and running {tracker} tasks. The connections and \
@@ -652,15 +648,15 @@ impl TrackerPage {
                 });
             });
             row.append(&off);
-            self.root.append(&row);
+            root.append(&row);
         }
     }
 
     /// Where to finish signing in, and why the last change failed.
-    fn notices(&self) {
+    fn notices(&self, root: &gtk::Box) {
         let state = self.state.borrow();
         if let Some(note) = &state.note {
-            self.root.append(&design::callout(
+            root.append(&design::callout(
                 Tone::Info,
                 "Finish in your browser",
                 note,
@@ -668,7 +664,7 @@ impl TrackerPage {
             ));
         }
         if let Some(error) = &state.error {
-            self.root.append(&design::callout(
+            root.append(&design::callout(
                 Tone::Danger,
                 "The hub refused",
                 error,
@@ -679,13 +675,12 @@ impl TrackerPage {
 
     /// The tracker while it is off: for owners, what it does and Turn on; for members, that it
     /// is off.
-    fn setup(&self) {
+    fn setup(&self, root: &gtk::Box) {
         let tracker = name(self.context.tracker);
         let hub = &self.context.hub_name;
-        self.root
-            .append(&heading(tracker, &format!("Off on {hub}")));
+        root.append(&heading(tracker, &format!("Off on {hub}")));
         if !self.context.owned {
-            self.root.append(&design::callout(
+            root.append(&design::callout(
                 Tone::Neutral,
                 &format!("{tracker} is off on {hub}"),
                 "The hub’s owners turn it on.",
@@ -697,12 +692,12 @@ impl TrackerPage {
             Tracker::Basecamp => "to-dos assigned to herder",
             Tracker::Jira => "issues your projects’ JQL matches",
         };
-        self.root.append(&caption(&format!(
+        root.append(&caption(&format!(
             "Take work from {tracker}. {hub} checks it every minute and starts a session on \
              the {what}, on one of your machines marked 24/7, then posts the pull request back. \
              Everyone sees the tasks assigned to them and starts one with Start."
         )));
-        self.notices();
+        self.notices(root);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         row.set_halign(gtk::Align::End);
         let on = design::button("Turn on", Kind::Primary);
@@ -715,7 +710,7 @@ impl TrackerPage {
             });
         });
         row.append(&on);
-        self.root.append(&row);
+        root.append(&row);
     }
 
     /// Your connection or the project connection: who it is and how it stands, with Connect

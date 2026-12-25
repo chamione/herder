@@ -17,6 +17,10 @@ a PR for each one. Fixes to the Apple apps need a Mac, so they run as children o
   (both default to the project's) and `needs` (below).
 - The schedule is a standard 5-field cron expression or a one-shot `at` time, with an IANA
   timezone stored on the job. The timezone defaults to the creator's.
+- **Daylight saving:** a job still runs once on the days the clocks change. A cron time in the
+  hour they skip fires right after the change, one run for all such times; one in the hour they
+  repeat fires only the first time. A job that fires in every hour, such as one
+  with `*` as its hour field, follows real time instead.
 - Each run is a **new session** on a fresh worktree from the project's default branch. The
   agent decides what to do. It may open PRs freely and follows AGENTS.md: one issue, one
   branch, one PR.

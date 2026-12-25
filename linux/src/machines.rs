@@ -698,6 +698,13 @@ impl Left {
         Self { path }
     }
 
+    /// Forgets every machine kept.
+    #[cfg(test)]
+    pub fn forget(&self) {
+        // None kept is already forgotten.
+        let _ = std::fs::remove_file(&self.path);
+    }
+
     /// The machines kept, the first left first.
     pub fn load(&self) -> Vec<FleetMachine> {
         let text = std::fs::read_to_string(&self.path).unwrap_or_default();

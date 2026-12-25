@@ -10,6 +10,14 @@ fn spec() -> PlacementSpec {
         permission_mode: Some(PermissionMode::AutoEdit),
         needs: vec![Need::Macos, Need::Xcode],
         prompt: Some("Fix the padding on the session list.".into()),
+        images: vec![Image {
+            media_type: "image/png".into(),
+            data: Bytes(vec![0x89, b'P', b'N', b'G']),
+        }],
+        files: vec![PromptFile {
+            name: "notes.txt".into(),
+            data: Bytes(b"8pt, not 12".to_vec()),
+        }],
     }
 }
 
@@ -21,6 +29,8 @@ fn bare() -> PlacementSpec {
         permission_mode: None,
         needs: Vec::new(),
         prompt: None,
+        images: Vec::new(),
+        files: Vec::new(),
     }
 }
 

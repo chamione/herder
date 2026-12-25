@@ -8,8 +8,10 @@
 //! `gh`'s credentials when the host has `gh`, kept in the clone's config for its pushes, else
 //! as anyone, which a public repository takes. Both URLs name the same project.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use herder_protocol::{ErrorCode, ErrorInfo};
@@ -29,6 +31,14 @@ pub(crate) async fn clone(url: &str, into: &Path) -> Result<(), ErrorInfo> {
             "the repository needs a git URL",
         ));
     }
+    // Held until this returns: of two clones into one folder at once, the second is refused
+    // here, and never removes the first's as its own failure.
+    let _taken = Taken::new(into).ok_or_else(|| {
+        error(
+            ErrorCode::Conflict,
+            format!("{} is being cloned already", into.display()),
+        )
+    })?;
     if into.symlink_metadata().is_ok() {
         return Err(error(
             ErrorCode::Conflict,
@@ -92,6 +102,28 @@ pub(crate) async fn clone(url: &str, into: &Path) -> Result<(), ErrorInfo> {
             redact_in(&failed, &url)
         ),
     ))
+}
+
+/// The folders clones are running into.
+static CLONING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// A folder in [`CLONING`], until dropped.
+struct Taken<'a>(&'a Path);
+
+impl<'a> Taken<'a> {
+    /// `None` while a clone runs into `folder`.
+    fn new(folder: &'a Path) -> Option<Self> {
+        let mut cloning = CLONING.lock().unwrap_or_else(PoisonError::into_inner);
+        // Built only when taken: dropping one releases the folder.
+        cloning.insert(folder.to_owned()).then(|| Self(folder))
+    }
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        let mut cloning = CLONING.lock().unwrap_or_else(PoisonError::into_inner);
+        cloning.remove(self.0);
+    }
 }
 
 /// `gh`'s credentials for GitHub over HTTPS, set in a clone's config.
@@ -174,7 +206,9 @@ fn error(code: ErrorCode, message: impl Into<String>) -> ErrorInfo {
 mod tests {
     use std::path::Path;
 
-    use super::{folder, git_url, github_https, without_password};
+    use herder_protocol::ErrorCode;
+
+    use super::{clone, folder, git_url, github_https, without_password};
 
     #[test]
     fn a_github_ssh_url_has_an_https_one_to_fall_back_to() {
@@ -199,6 +233,27 @@ mod tests {
         ] {
             assert_eq!(github_https(url), None, "{url}");
         }
+    }
+
+    #[tokio::test]
+    async fn of_two_clones_into_one_folder_at_once_one_is_refused_and_the_other_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upstream = tmp.path().join("upstream.git");
+        let init = std::process::Command::new("git")
+            .args(["init", "--quiet", "--bare"])
+            .arg(&upstream)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let url = upstream.to_str().unwrap();
+        let into = tmp.path().join("clone");
+        let (one, other) = tokio::join!(clone(url, &into), clone(url, &into));
+        let refused = match (one, other) {
+            (Ok(()), Err(refused)) | (Err(refused), Ok(())) => refused,
+            both => panic!("expected one clone: {both:?}"),
+        };
+        assert_eq!(refused.code, ErrorCode::Conflict, "{}", refused.message);
+        assert!(into.join(".git").is_dir());
     }
 
     #[test]
